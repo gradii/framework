@@ -72,8 +72,21 @@ func (r *OrmBuilder) whereKey(id any, not bool) contractsorm.Query {
 	return r.Where(column, operator, key)
 }
 
-// qualifiedPrimaryKeyColumn returns the model's first primary key column prefixed with its table,
-// unquoted ("users.id"), or "" when the model declares none.
+// tableQualifier returns the active table qualifier for the builder's model: the self-join alias
+// when this builder scopes an aliased existence subquery (mirroring Laravel's
+// getRelationExistenceQueryForSelfRelation calling $query->getModel()->setTable($hash)), or table
+// otherwise.
+func (r *OrmBuilder) tableQualifier(table string) string {
+	if r.conditions.existenceAlias != "" {
+		return r.conditions.existenceAlias
+	}
+
+	return table
+}
+
+// qualifiedPrimaryKeyColumn returns the model's first primary key column prefixed with its active
+// table qualifier (the self-join alias inside an aliased existence subquery, otherwise the model's
+// table), unquoted ("users.id"), or "" when the model declares none.
 func (r *OrmBuilder) qualifiedPrimaryKeyColumn() string {
 	model := r.parentModel()
 	if model == nil {
@@ -85,7 +98,7 @@ func (r *OrmBuilder) qualifiedPrimaryKeyColumn() string {
 		return ""
 	}
 
-	return schema.Table + "." + schema.PrimaryFields[0].DBName
+	return r.tableQualifier(schema.Table) + "." + schema.PrimaryFields[0].DBName
 }
 
 // keyValues reads the key(s) an argument stands for. A model yields its primary key, read through
@@ -675,7 +688,7 @@ func (r *OrmBuilder) qualifyColumn(column string) string {
 		return column
 	}
 
-	return schema.Table + "." + resolveColumn(schema, column)
+	return r.tableQualifier(schema.Table) + "." + resolveColumn(schema, column)
 }
 
 // applyPendingAttributes writes the recorded attributes onto a model about to be created, as

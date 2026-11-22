@@ -209,13 +209,17 @@ func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) co
 
 	// Builder::whereKey inlines an integer key list through whereIntegerInRaw - the oracle's
 	// `in (49)` carries no binding - and binds any other list through whereIn; the qualified
-	// column is the related model's, as getQualifiedKeyName qualifies it.
-	column := desc.RelatedTable + "." + keyColumn
+	// column is the related model's active qualifier (its self-join alias when the many-to-many
+	// relation targets the parent's own table), as getQualifiedKeyName qualifies it.
 	callback := func(query contractsorm.Query) contractsorm.Query {
-		if inner, ok := query.(*OrmBuilder); ok && allIntegerKeys(keys) {
-			inner.query.WhereIntegerInRaw(column, keys, core.BooleanAnd, false)
+		column := desc.RelatedTable + "." + keyColumn
+		if inner, ok := query.(*OrmBuilder); ok {
+			column = inner.tableQualifier(desc.RelatedTable) + "." + keyColumn
+			if allIntegerKeys(keys) {
+				inner.query.WhereIntegerInRaw(column, keys, core.BooleanAnd, false)
 
-			return inner
+				return inner
+			}
 		}
 
 		return query.WhereIn(column, keys)
@@ -572,7 +576,7 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 	// clauses after the caller's closure: Laravel merges the join inside getRelationExistenceQuery
 	// but mergeConstraintsFrom appends the relation's own wheres after callScope has run the
 	// closure, so the closure's clauses bind first.
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel)
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias)
 	if err != nil {
 		return nil, "", err
 	}
@@ -603,7 +607,9 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 			if desc.Nested.Nested == nil {
 				operator, count = leafOperator, leafCount
 			}
-			applyExistenceClause(builder, nested, operator, count, core.BooleanAnd)
+			if err := applyExistenceClause(builder, nested, operator, count, core.BooleanAnd); err != nil {
+				return nil, "", err
+			}
 		}
 	}
 	if relationScoped != nil {
@@ -621,7 +627,10 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
 		r.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
 	}
-	builder, removals = r.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
+	builder, removals, err = r.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
+	if err != nil {
+		return nil, "", err
+	}
 
 	// A soft-deletable through model filters the through table inside the existence body too, after
 	// the related predicate - performJoin adds its named scope to the existence subquery (oracle,
@@ -635,10 +644,17 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 	// nested level's exists. Only pivot-scoped relations carry the callback.
 	if desc.OnPivotQuery != nil {
 		scoped := r.fresh()
-		if returned, ok := applyOnPivotQueryToQuery(r.queryGrammar, scoped, desc).(*OrmBuilder); ok {
+		if returned, ok := applyOnPivotQueryToQuery(r.queryGrammar, scoped, desc).(*OrmBuilder); ok && returned != nil {
 			scoped = returned
 		}
-		appendWhereClauses(builder, scoped.flushWheres().query)
+		scoped = scoped.flushWheres()
+		if scoped.conditions.err != nil {
+			return nil, "", scoped.conditions.err
+		}
+		if err := scoped.query.Error(); err != nil {
+			return nil, "", err
+		}
+		appendWhereClauses(builder, scoped.query)
 	}
 
 	// The body selects `*`, the shape Relation::getRelationExistenceQuery's `$columns = ['*']`
@@ -661,21 +677,23 @@ func existenceLevelAliases(kind relationKind) bool {
 
 // compileMorphExistenceSubquery is the morph-specific variant. The morph_type column is pinned on the
 // related table, inside the subquery, and the type comparison the caller needs lives in the subquery.
-func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, morphValue string, callback contractsorm.RelationCallback) *querybuilder.Builder {
+func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, morphValue string, callback contractsorm.RelationCallback) (*querybuilder.Builder, error) {
 	builder := r.subqueryBuilder(desc.RelatedTable)
 	for _, ref := range desc.References {
 		builder.WhereRaw(r.ident(ref.PrimaryTable, ref.PrimaryColumn)+" = "+r.ident(ref.ForeignTable, ref.ForeignColumn), nil, core.BooleanAnd)
 	}
 	builder.WhereRaw(r.ident(desc.RelatedTable, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
-	// This variant reports no error of its own, so a nested clause a callback could not render is
-	// carried on the query (conditions.err) for the statement to report.
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, desc.RelatedTable, desc.RelatedModel)
-	r.keepFirstError(err)
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, desc.RelatedTable, desc.RelatedModel, "")
+	if err != nil {
+		return nil, err
+	}
 	if joinSQL != "" {
 		builder.JoinRaw(joinSQL, joinArgs, "inner")
 	}
 	callbackScoped, err := r.applyRelationScope(builder, callback, desc.RelatedTable, desc.RelatedModel, "")
-	r.keepFirstError(err)
+	if err != nil {
+		return nil, err
+	}
 	if relationScoped != nil {
 		appendWhereClauses(builder, relationScoped.query)
 	}
@@ -683,9 +701,12 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
 		r.applySubquerySoftDelete(builder, desc.RelatedTable, desc.RelatedModel, removals)
 	}
-	builder, _ = r.applySubqueryMountedScopes(builder, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
+	builder, _, err = r.applySubqueryMountedScopes(builder, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
+	if err != nil {
+		return nil, err
+	}
 
-	return builder
+	return builder, nil
 }
 
 // compileAggregateSubquery returns the framework builder for the inner SELECT of an aggregate. The
@@ -1092,9 +1113,7 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 		return nil
 	}
 
-	applyExistenceClause(builder, inner, outerOperator, outerCount, boolean)
-
-	return nil
+	return applyExistenceClause(builder, inner, outerOperator, outerCount, boolean)
 }
 
 // applyMorphRelation adds a polymorphic existence condition. Each requested type is a table of its
@@ -1138,13 +1157,14 @@ func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent an
 		}
 	}
 
+	var altErr error
 	builder.WhereNested(func(group *querybuilder.Builder) *querybuilder.Builder {
-		r.addMorphAlternatives(group, desc, item, item.morphTypes)
+		altErr = r.addMorphAlternatives(group, desc, item, item.morphTypes)
 
 		return group
 	}, boolean)
 
-	return nil
+	return altErr
 }
 
 // applyAutoMorphRelation adds the `types = ['*']` form: the morph values are read from the parent
@@ -1180,8 +1200,12 @@ func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, paren
 		samples = append(samples, sample)
 	}
 
+	var altErr error
 	builder.WhereNested(func(group *querybuilder.Builder) *querybuilder.Builder {
-		r.addMorphAlternatives(group, desc, item, samples)
+		altErr = r.addMorphAlternatives(group, desc, item, samples)
+		if altErr != nil {
+			return group
+		}
 
 		// The negated forms carry Laravel's null-morph alternative: without it a row that stores no
 		// morph type at all could never match a "not having the relation" condition (oracle:
@@ -1195,28 +1219,41 @@ func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, paren
 		return group
 	}, boolean)
 
-	return nil
+	return altErr
 }
 
 // addMorphAlternatives adds one set of clauses per type to the group, joining every type after the
 // first with an "or" conjunction. A type the lax path cannot resolve contributes nothing rather
 // than failing the query, which is what the GORM path does: it skips the type and keeps the
 // others. An unmapped model under strict mode never reaches this skip — applyMorphRelation's
-// pre-flight has already raised the class violation.
-func (r *OrmBuilder) addMorphAlternatives(group *querybuilder.Builder, desc *relationDescriptor, item relationExistence, types []any) {
+// pre-flight has already raised the class violation. Subquery/callback compilation errors for a
+// resolved type propagate back to the caller rather than being swallowed.
+func (r *OrmBuilder) addMorphAlternatives(group *querybuilder.Builder, desc *relationDescriptor, item relationExistence, types []any) error {
 	first := true
 	for _, typeModel := range types {
+		relatedTable, err := tableNameFor(typeModel)
+		if err != nil {
+			continue
+		}
+
+		morphValue, err := relations.ResolveMorphValue(typeModel, relatedTable)
+		if err != nil {
+			continue
+		}
+
 		typeBoolean := core.BooleanOr
 		if first {
 			typeBoolean = core.BooleanAnd
 		}
 
-		if err := r.applyMorphTypeClause(group, desc, typeModel, item, typeBoolean); err != nil {
-			continue
+		if err := r.applyMorphTypeClause(group, desc, typeModel, relatedTable, morphValue, item, typeBoolean); err != nil {
+			return err
 		}
 
 		first = false
 	}
+
+	return nil
 }
 
 // morphNullApplies mirrors hasMorph's `$checkMorphNull` for the auto-discovery form: the negated
@@ -1265,17 +1302,7 @@ func (r *OrmBuilder) distinctMorphTypes(parent any, desc *relationDescriptor) ([
 // related table. For the inverse kind the pair lives in a group of its own — Laravel wraps each type
 // in an orWhere closure — so it reads `(<type> = ? and exists (...))`, the shape the oracle pins for
 // `has('imageable')` over photos.
-func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *relationDescriptor, typeModel any, item relationExistence, typeBoolean string) error {
-	relatedTable, err := tableNameFor(typeModel)
-	if err != nil {
-		return err
-	}
-
-	morphValue, err := relations.ResolveMorphValue(typeModel, relatedTable)
-	if err != nil {
-		return err
-	}
-
+func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *relationDescriptor, typeModel any, relatedTable, morphValue string, item relationExistence, typeBoolean string) error {
 	callback := item.callback
 	if item.morphCallback != nil {
 		morphCallback := item.morphCallback
@@ -1285,24 +1312,29 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 	}
 
 	if desc.Kind == relKindMorphTo {
-		inner := r.compileMorphToExistenceSubquery(desc, relatedTable, typeModel, callback)
+		inner, err := r.compileMorphToExistenceSubquery(desc, relatedTable, typeModel, callback)
+		if err != nil {
+			return err
+		}
 
+		var clauseErr error
 		builder.WhereNested(func(pair *querybuilder.Builder) *querybuilder.Builder {
 			pair.WhereRaw(r.ident(desc.ParentTable, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
 
-			applyExistenceClause(pair, inner, item.operator, item.count, core.BooleanAnd)
+			clauseErr = applyExistenceClause(pair, inner, item.operator, item.count, core.BooleanAnd)
 
 			return pair
 		}, typeBoolean)
 
-		return nil
+		return clauseErr
 	}
 
-	inner := r.compileMorphExistenceSubquery(desc, morphValue, callback)
+	inner, err := r.compileMorphExistenceSubquery(desc, morphValue, callback)
+	if err != nil {
+		return err
+	}
 
-	applyExistenceClause(builder, inner, item.operator, item.count, typeBoolean)
-
-	return nil
+	return applyExistenceClause(builder, inner, item.operator, item.count, typeBoolean)
 }
 
 // compileMorphToExistenceSubquery builds the belongs-to-shaped inner query an inverse polymorphic
@@ -1313,7 +1345,7 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 // type still declaring gorm.DeletedAt is left to GORM, exactly as on every other compiled path, while
 // a type carrying the framework's own soft-delete type gets its "not deleted" predicate inside the
 // subquery - the same per-type treatment Laravel's SoftDeletingScope gives the BelongsTo it builds.
-func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, relatedTable string, relatedModel any, callback contractsorm.RelationCallback) *querybuilder.Builder {
+func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, relatedTable string, relatedModel any, callback contractsorm.RelationCallback) (*querybuilder.Builder, error) {
 	ownerKey := desc.MorphOwnerKey
 	if ownerKey == "" {
 		ownerKey = "id"
@@ -1324,15 +1356,17 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	// "photos"."imageable_id" = "posts"."id")`).
 	builder.WhereRaw(r.ident(desc.ParentTable, desc.MorphIDColumn)+" = "+r.ident(relatedTable, ownerKey), nil, core.BooleanAnd)
 
-	// As compileMorphExistenceSubquery: a nested clause a callback could not render is carried on
-	// the query (conditions.err).
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedTable, relatedModel)
-	r.keepFirstError(err)
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedTable, relatedModel, "")
+	if err != nil {
+		return nil, err
+	}
 	if joinSQL != "" {
 		builder.JoinRaw(joinSQL, joinArgs, "inner")
 	}
 	callbackScoped, err := r.applyRelationScope(builder, callback, relatedTable, relatedModel, "")
-	r.keepFirstError(err)
+	if err != nil {
+		return nil, err
+	}
 	if relationScoped != nil {
 		appendWhereClauses(builder, relationScoped.query)
 	}
@@ -1340,24 +1374,33 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
 		r.applySubquerySoftDelete(builder, relatedTable, relatedModel, removals)
 	}
-	builder, _ = r.applySubqueryMountedScopes(builder, relatedTable, relatedModel, "", mountedScopes, removals)
+	builder, _, err = r.applySubqueryMountedScopes(builder, relatedTable, relatedModel, "", mountedScopes, removals)
+	if err != nil {
+		return nil, err
+	}
 
-	return builder
+	return builder, nil
 }
 
 // applyExistenceClause adds one existence clause, or the count comparison that stands in for it when
 // EXISTS is not the matching shape. The subquery is rendered from the framework builder, so no GORM
 // statement carries it.
-func applyExistenceClause(builder *querybuilder.Builder, inner *querybuilder.Builder, operator string, count int, boolean string) {
+func applyExistenceClause(builder *querybuilder.Builder, inner *querybuilder.Builder, operator string, count int, boolean string) error {
 	if shouldUseExists(operator, count) {
 		subquery, bindings := inner.ToSelectSQL()
+		if err := inner.Error(); err != nil {
+			return err
+		}
 		builder.WhereRaw(existenceKeyword(operator, count)+" ("+subquery+")", bindings, boolean)
 
-		return
+		return nil
 	}
 
 	setSubquerySelect(inner, "count(*)")
 	subquery, bindings := inner.ToSelectSQL()
+	if err := inner.Error(); err != nil {
+		return err
+	}
 	_ = builder.AddBinding(bindings, "where")
 	// The count is inlined as a raw expression, the way Laravel's addWhereCountQuery writes
 	// new Expression($count) for a numeric count, and the comparison goes through the builder's
@@ -1366,6 +1409,8 @@ func applyExistenceClause(builder *querybuilder.Builder, inner *querybuilder.Bui
 	// comparison put a caller string into the statement verbatim.
 	applySimpleWhere(builder, querybuilder.Expression{Value: "(" + subquery + ")"},
 		[]any{operator, querybuilder.Expression{Value: strconv.Itoa(count)}}, boolean)
+
+	return nil
 }
 
 // existenceKeyword names the clause an existence condition becomes, negated when the condition asked
@@ -1537,9 +1582,9 @@ func mergeSubqueryScopes(relationScoped, callbackScoped *OrmBuilder) ([]mountedS
 // OrmBuilder wrapping builder with relatedModel and selfAlias so its wheres, deferred OnlyTrashed /
 // WhereHas entries, and boolean regrouping (addNewWheresWithinGroup) all operate on the full
 // subquery builder with no incremental where-slice copying.
-func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, table string, relatedModel any, selfAlias string, scopes []mountedScope, removals subqueryScopeRemovals) (*querybuilder.Builder, subqueryScopeRemovals) {
+func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, table string, relatedModel any, selfAlias string, scopes []mountedScope, removals subqueryScopeRemovals) (*querybuilder.Builder, subqueryScopeRemovals, error) {
 	if len(scopes) == 0 {
-		return builder, removals
+		return builder, removals, nil
 	}
 
 	subQuery := r.fresh()
@@ -1560,20 +1605,23 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 
 		originalWhereCount := len(subQuery.query.State().Wheres)
 
-		if returned, ok := mounted.scope(subQuery).(*OrmBuilder); ok {
+		if returned, ok := mounted.scope(subQuery).(*OrmBuilder); ok && returned != nil {
 			subQuery = returned
 		}
 
 		subQuery = subQuery.flushWheres()
+		if subQuery.conditions.err != nil {
+			return nil, subqueryScopeRemovals{}, subQuery.conditions.err
+		}
+		if err := subQuery.query.Error(); err != nil {
+			return nil, subqueryScopeRemovals{}, err
+		}
 		if err := subQuery.resolveDeferredWheres(subQuery.query, deferredWhereScope{
 			parent:         relatedModel,
 			trashedTable:   table,
 			existenceAlias: selfAlias,
 		}); err != nil {
-			r.keepFirstError(err)
-		}
-		if subQuery.conditions.err != nil {
-			r.keepFirstError(subQuery.conditions.err)
+			return nil, subqueryScopeRemovals{}, err
 		}
 
 		if len(subQuery.query.State().Wheres) > originalWhereCount {
@@ -1587,7 +1635,7 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 		onlyTrashed: subQuery.conditions.onlyTrashed,
 	}
 
-	return subQuery.query, updatedRemovals
+	return subQuery.query, updatedRemovals, nil
 }
 
 // subqueryBuilder starts a framework builder for a correlated subquery over table.
@@ -1630,12 +1678,22 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 	originalWhereCount := len(builder.State().Wheres)
 
 	scoped := r.fresh()
-	if returned, ok := callback(scoped).(*OrmBuilder); ok {
+	scoped.conditions.model = model
+	scoped.conditions.existenceAlias = selfAlias
+	if returned, ok := callback(scoped).(*OrmBuilder); ok && returned != nil {
 		scoped = returned
 	}
 
 	scoped = scoped.flushWheres()
-	scoped.conditions.existenceAlias = selfAlias
+	if scoped.conditions.err != nil {
+		return nil, scoped.conditions.err
+	}
+	if err := scoped.query.Error(); err != nil {
+		return nil, err
+	}
+	if scoped.conditions.existenceAlias == "" {
+		scoped.conditions.existenceAlias = selfAlias
+	}
 	if err := finishSubqueryScope(scoped, table, model); err != nil {
 		return nil, err
 	}
@@ -1668,14 +1726,26 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 // existence query, before or after OfMany; only the closures OfMany was given constrain the
 // aggregate subquery (oracle, illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s7
 // WHEREHAS).
-func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, model any) (*OrmBuilder, string, []any, error) {
+func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, model any, selfAlias string) (*OrmBuilder, string, []any, error) {
 	if desc.OnQuery == nil {
 		return nil, "", nil, nil
 	}
 
 	scoped := r.fresh()
-	if returned, ok := desc.OnQuery(scoped).(*OrmBuilder); ok {
+	scoped.conditions.model = model
+	scoped.conditions.existenceAlias = selfAlias
+	if returned, ok := desc.OnQuery(scoped).(*OrmBuilder); ok && returned != nil {
 		scoped = returned
+	}
+
+	if scoped.conditions.err != nil {
+		return nil, "", nil, scoped.conditions.err
+	}
+	if err := scoped.query.Error(); err != nil {
+		return nil, "", nil, err
+	}
+	if scoped.conditions.existenceAlias == "" {
+		scoped.conditions.existenceAlias = selfAlias
 	}
 
 	if scoped.conditions.oneOfMany != nil {
@@ -1689,6 +1759,12 @@ func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, 
 			// The relation query's own conditions stay on the existence query; the closures OfMany
 			// was given constrain the aggregate subquery the join builder rendered.
 			scoped = scoped.flushWheres()
+			if scoped.conditions.err != nil {
+				return nil, "", nil, scoped.conditions.err
+			}
+			if err := scoped.query.Error(); err != nil {
+				return nil, "", nil, err
+			}
 			if err := finishSubqueryScope(scoped, table, model); err != nil {
 				return nil, "", nil, err
 			}
@@ -1698,6 +1774,12 @@ func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, 
 	}
 
 	scoped = scoped.flushWheres()
+	if scoped.conditions.err != nil {
+		return nil, "", nil, scoped.conditions.err
+	}
+	if err := scoped.query.Error(); err != nil {
+		return nil, "", nil, err
+	}
 	if err := finishSubqueryScope(scoped, table, model); err != nil {
 		return nil, "", nil, err
 	}
@@ -1735,14 +1817,6 @@ func finishSubqueryScope(scoped *OrmBuilder, table string, model any) error {
 		trashedTable:   table,
 		existenceAlias: scoped.conditions.existenceAlias,
 	})
-}
-
-// keepFirstError carries err on the query for the statement to report, unless an earlier error is
-// already carried. The morph existence variants use it: they report no error of their own.
-func (r *OrmBuilder) keepFirstError(err error) {
-	if err != nil && r.conditions.err == nil {
-		r.conditions.err = err
-	}
 }
 
 // appendWhereClauses moves a child query's where clauses onto the subquery builder, bindings

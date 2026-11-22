@@ -356,7 +356,8 @@ func TestCompileMorphExistenceSubquery_FrameworkSoftDeletePredicate(t *testing.T
 	desc, err := relations.ResolveRelation(&relSoftOwner{}, "Houses")
 	require.NoError(t, err)
 
-	inner := q.compileMorphExistenceSubquery(desc, "rel_soft_owners", nil)
+	inner, err := q.compileMorphExistenceSubquery(desc, "rel_soft_owners", nil)
+	require.NoError(t, err)
 	sql, _ := inner.ToSelectSQL()
 
 	assert.Equal(t, `select * from "rel_soft_houses" where "rel_soft_owners"."id" = "rel_soft_houses"."houseable_id" and "rel_soft_houses"."houseable_type" = ? and "rel_soft_houses"."deleted_at" is null`, sql)

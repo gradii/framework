@@ -3695,6 +3695,20 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 	// flushWheres; the declared methods already wrote straight to it. AddNestedWhereQuery adds
 	// nothing when no where remains.
 	nested.flushWheres()
+	if nested.conditions.err != nil {
+		if r.conditions.err == nil {
+			return r.withError(nested.conditions.err)
+		}
+
+		return r
+	}
+	if err := nested.query.Error(); err != nil {
+		if r.conditions.err == nil {
+			return r.withError(err)
+		}
+
+		return r
+	}
 
 	// An onlyTrashed or a whereHas / has / doesntHave the closure called is a deferred entry in the
 	// closure's own where list, with its marker among the closure's bindings, exactly where Laravel's
@@ -3971,6 +3985,8 @@ func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
 
 		if err := query.resolveDeferredWheres(query.query, query.deferredWhereScope()); err != nil {
 			query.conditions.err = err
+
+			return query
 		}
 
 		// A caller who mounts a scope under the built-in soft-delete name says what that name means
@@ -3985,6 +4001,8 @@ func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
 		if !mountsScopeName(scopes, contractsorm.SoftDeletingScope) {
 			if err := query.applySoftDelete(query.query); err != nil {
 				query.conditions.err = err
+
+				return query
 			}
 		}
 	}
@@ -4007,6 +4025,17 @@ func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
 				next.owned = wasOwned
 			}
 			query = next
+			if query.conditions.err != nil {
+				break
+			}
+			if err := query.query.Error(); err != nil {
+				if !query.owned {
+					query = query.cloneOwned()
+				}
+				query.conditions.err = err
+
+				break
+			}
 		}
 
 		// A scope that handed back a query of its own — rather than the query it was given — may

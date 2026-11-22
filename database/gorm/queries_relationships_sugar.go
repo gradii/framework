@@ -120,7 +120,7 @@ func (r *OrmBuilder) whereBelongsTo(related any, relation []string, or bool) con
 		keys = append(keys, key)
 	}
 
-	column := reference.ForeignTable + "." + reference.ForeignColumn
+	column := r.tableQualifier(reference.ForeignTable) + "." + reference.ForeignColumn
 	if or {
 		return r.OrWhereIn(column, keys)
 	}

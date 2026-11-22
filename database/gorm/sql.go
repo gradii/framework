@@ -267,6 +267,9 @@ func (r *OrmBuilder) applySelectSubAggregates(builder *querybuilder.Builder) err
 		}
 
 		subquery, bindings := inner.ToSelectSQL()
+		if err := inner.Error(); err != nil {
+			return err
+		}
 
 		alias := sub.alias
 		if alias == "" {

@@ -1314,7 +1314,10 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 				r.applySubquerySoftDelete(sub, desc.RelatedTable, desc.RelatedModel, removals)
 			})
 		}
-		sub, updatedRemovals := r.applySubqueryMountedScopes(sub, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
+		sub, updatedRemovals, err := r.applySubqueryMountedScopes(sub, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
+		if err != nil {
+			return "", nil, err
+		}
 
 		// A soft-deletable through model's predicate reaches every aggregate level too, after the
 		// related model's: each level performs the through join, so the through table is filtered
@@ -1355,6 +1358,9 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 			}
 		}
 		levelSQL, levelArgs = sub.ToSelectSQL()
+		if err := sub.Error(); err != nil {
+			return "", nil, err
+		}
 		levelCols = append([]string{col.column}, levelCols...)
 	}
 
