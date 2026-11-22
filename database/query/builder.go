@@ -117,6 +117,11 @@ func (b *Builder) BeforeQuery(callback func(*Builder) *Builder) *Builder {
 	return b
 }
 
+// HasBeforeQueryCallbacks reports whether any before-query callbacks are queued on the builder.
+func (b *Builder) HasBeforeQueryCallbacks() bool {
+	return len(b.beforeQueryCallbacks) > 0
+}
+
 // ApplyBeforeQueryCallbacks invokes the registered before-query closures once and clears the queue.
 // Mirrors Builder::applyBeforeQueryCallbacks().
 func (b *Builder) ApplyBeforeQueryCallbacks() {

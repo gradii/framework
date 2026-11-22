@@ -50,6 +50,10 @@ func (r *OrmBuilder) createWithUniqueRetry(dest any, find any) (bool, error) {
 		return false, err
 	}
 
+	prevDest := r.conditions.dest
+	r.conditions.dest = dest
+	defer func() { r.conditions.dest = prevDest }()
+
 	query := r
 	if find != nil {
 		folded, foldErr := r.foldFindCondition(find)
@@ -183,7 +187,10 @@ func (r *OrmBuilder) firstOrCreateWithCreated(dest any, conds ...any) (bool, err
 		return false, errors.OrmQueryConditionRequired
 	}
 
-	found, err := r.firstOrInit(dest, conds[0], conds[1:], nil)
+	// Laravel's Builder::firstOrCreate checks `(clone $this)->where($attributes)->first()`, so the
+	// lookup never mutates the receiver (only a unique-constraint violation retry in createOrFirst
+	// mutates `$this` via useWritePdo()->where($attributes)->first()).
+	found, err := r.clone().firstOrInit(dest, conds[0], conds[1:], nil)
 	if err != nil {
 		return false, err
 	}
@@ -291,7 +298,7 @@ func (r *OrmBuilder) modelIncrementQuery(dest any) *OrmBuilder {
 	if built, ok := query.Model(dest).(*OrmBuilder); ok {
 		query = built
 	}
-	query = query.WithoutGlobalScopes("*").(*OrmBuilder)
+	query = query.RemoveAllScopes().(*OrmBuilder)
 	query = query.WithTrashed().(*OrmBuilder)
 
 	return query

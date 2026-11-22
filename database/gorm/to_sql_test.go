@@ -23,10 +23,10 @@ func TestToSql_ReportsTheStatementTheQueryRuns(t *testing.T) {
 	assert.Contains(t, toSql.Count(), `select count(*) as aggregate from "rel_users"`)
 	assert.Contains(t, toSql.Count(), `"id" = ?`)
 
-	// First adds the ordering and the single-row limit the executed read applies, ordering by the
-	// model's qualified key.
-	assert.Contains(t, toSql.First(&relUser{}), `order by "rel_users"."id"`)
-	assert.Contains(t, toSql.First(&relUser{}), "limit 1")
+	// First adds the single-row limit without an implicit primary-key order (matching Laravel's
+	// BuildsQueries::first -> limit(1)->get()).
+	firstSQL := toSql.First(&relUser{})
+	assert.Equal(t, `select * from "rel_users" where "id" = ? limit 1`, firstSQL)
 
 	assert.Contains(t, toSql.Get(&relUser{}), `select * from "rel_users"`)
 

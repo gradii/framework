@@ -74,8 +74,14 @@ type recordingQuery struct {
 	parent *recordingBuilder
 }
 
-func (q *recordingQuery) WithoutGlobalScopes(names ...string) contractsorm.Query {
-	q.parent.record("WithoutGlobalScopes", names)
+func (q *recordingQuery) RemoveAllScopes() contractsorm.Query {
+	q.parent.record("RemoveAllScopes", nil)
+
+	return q
+}
+
+func (q *recordingQuery) RemoveScope(name string) contractsorm.Query {
+	q.parent.record("RemoveScope", name)
 
 	return q
 }
@@ -586,9 +592,9 @@ func TestRelationQuery_Touch_ChainsCloneUnscopedUpdate(t *testing.T) {
 	require.NotNil(t, result)
 	assert.EqualValues(t, 1, result.RowsAffected)
 
-	assert.Equal(t, []string{"Clone", "WithoutGlobalScopes", "Update"}, builder.calls)
+	assert.Equal(t, []string{"Clone", "RemoveAllScopes", "Update"}, builder.calls)
 	assert.Nil(t, builder.args[0])
-	assert.Nil(t, builder.args[1], "Touch drops every global scope (no names)")
+	assert.Nil(t, builder.args[1], "Touch drops every mounted and built-in scope")
 	updated, ok := builder.args[2].(map[string]any)
 	require.True(t, ok)
 	stamp, ok := updated["updated_at"].(time.Time)
@@ -701,7 +707,7 @@ func TestRelationQuery_Touch_PresentBelongsToKeyRunsTheChain(t *testing.T) {
 
 	_, err := rel.Touch()
 	require.NoError(t, err)
-	assert.Equal(t, []string{"Clone", "WithoutGlobalScopes", "Update"}, builder.calls)
+	assert.Equal(t, []string{"Clone", "RemoveAllScopes", "Update"}, builder.calls)
 }
 
 func TestRelationQuery_Touch_ExplicitColumnKeepsTheBuilderSemantics(t *testing.T) {
@@ -723,7 +729,7 @@ func TestRelationQuery_Touch_ExplicitColumnKeepsTheBuilderSemantics(t *testing.T
 	_, err := rel.Touch("published_at")
 	require.NoError(t, err)
 	assert.Empty(t, log, "an explicitly named column bypasses the model checks")
-	assert.Equal(t, []string{"Clone", "WithoutGlobalScopes", "Update"}, builder.calls)
+	assert.Equal(t, []string{"Clone", "RemoveAllScopes", "Update"}, builder.calls)
 	assert.Equal(t, map[string]any{"published_at": time.Time{}}, mapValueShape(builder.args[2]))
 }
 
@@ -760,13 +766,13 @@ func TestRelationQuery_Touch_ColumnResolutionErrorPropagates(t *testing.T) {
 
 // --- RawUpdate ------------------------------------------------------------------------------------
 
-func TestRelationQuery_RawUpdate_ClonesAndDropsGlobalScopes(t *testing.T) {
+func TestRelationQuery_RawUpdate_ClonesAndDropsScopes(t *testing.T) {
 	builder := &recordingBuilder{}
 	rel := &relationQuery{Builder: builder, info: RelationInfo{Kind: KindHasMany}, hooks: Hooks{}}
 
 	result, err := rel.RawUpdate(map[string]any{"title": "x"})
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, result.RowsAffected)
-	assert.Equal(t, []string{"Clone", "WithoutGlobalScopes", "Update"}, builder.calls)
+	assert.Equal(t, []string{"Clone", "RemoveAllScopes", "Update"}, builder.calls)
 	assert.Equal(t, map[string]any{"title": "x"}, builder.args[2])
 }

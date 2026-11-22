@@ -10,17 +10,27 @@ import (
 // into the relation's pivot model, and the reads Laravel forwards to the plain builder — value,
 // pluck, exists — bypass shouldSelect, so their statements carry no pivot_ aliases.
 
-// withoutPivotReadSelect returns a private copy of the query with the pivot-read select rewrite
-// skipped for one statement. value()/pluck()/exists() are forwarded to the Eloquent builder in
-// Laravel, which writes its own select list, so no alias list is appended there (oracle,
+// withoutPivotReadSelect returns a handle with the pivot-read select rewrite skipped for one
+// statement without deep-cloning r.query. value()/pluck()/exists() are forwarded to the Eloquent
+// builder in Laravel, which writes its own select list, so no alias list is appended there (oracle,
 // illuminate/database v12.55.1, executed against sqlite: `$user->friends()->value('email')`
 // compiles `select "email" from "users" inner join "friends" on "users"."id" =
 // "friends"."friend_id" where "friends"."user_id" = ? limit 1`).
 func (r *OrmBuilder) withoutPivotReadSelect() *OrmBuilder {
-	query := r.clone()
-	query.conditions.pivotRead = nil
+	if r.conditions.pivotRead == nil {
+		return r
+	}
+	if r.owned {
+		r.conditions.pivotRead = nil
 
-	return query
+		return r
+	}
+
+	shallow := *r
+	shallow.conditions.pivotRead = nil
+	shallow.owned = false
+
+	return &shallow
 }
 
 // hydratePivotRow migrates a scanned row's pivot_-prefixed aliases into dest's declared pivot

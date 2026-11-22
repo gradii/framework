@@ -65,6 +65,17 @@ func (r *OrmBuilder) execDelete() (*contractsdb.Result, error) {
 	return r.execStatement(statement, bindings)
 }
 
+// execForceDelete compiles the query as a hard delete with all scopes skipped (matching Laravel's
+// Eloquent\Builder::forceDelete -> $this->query->delete()) and runs it.
+func (r *OrmBuilder) execForceDelete() (*contractsdb.Result, error) {
+	statement, bindings, err := r.compileForceDelete()
+	if err != nil {
+		return nil, err
+	}
+
+	return r.execStatement(statement, bindings)
+}
+
 // hasWhereConditions reports whether the statement the builder compiles constrains the rows it
 // addresses: by a where clause - the caller's own, a global scope's, or the model's soft-delete
 // predicate - a relationship existence condition, or a raw statement.
@@ -82,9 +93,9 @@ func (r *OrmBuilder) execDelete() (*contractsdb.Result, error) {
 // entry; an onlyTrashed entry counts only through the predicate it renders, so on a model without
 // the framework's soft-delete type it constrains nothing. A raw statement is the one constraint the
 // list cannot show, so it is counted beside it.
-func (r *OrmBuilder) hasWhereConditions(builder *querybuilder.Builder) bool {
+func (r *OrmBuilder) hasWhereConditions(builder *querybuilder.Builder, hadDeferredConstraint bool) bool {
 	return len(builder.State().Wheres) > 0 ||
-		holdsDeferredConstraint(r.query.State().Wheres) || r.conditions.raw != nil
+		hadDeferredConstraint || r.conditions.raw != nil
 }
 
 // holdsDeferredConstraint reports whether a where list holds a deferred existence entry, or a nested

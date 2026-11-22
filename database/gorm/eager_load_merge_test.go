@@ -94,19 +94,20 @@ func TestWithMergePrecedence_PlainAfterConstrainedDropsTheConstraint(t *testing.
 	require.Len(t, users[0].Books, 2, "the relation loads unconstrained")
 }
 
-// A mounted scope's plain with() is a later write too. Oracle: the scope's with('posts') after
+// A mounted scope's plain with() is a later write on the scoped copy applyScopes returns, without
+// overwriting the receiver's own eager-load map. Oracle: the scope's with('posts') after
 // with('posts', cb) loads {A,B}.
 func TestWithMergePrecedence_ScopePlainWithReplacesOuterConstraint(t *testing.T) {
 	q := compiledQuery(t, &eagerLoadScopeModel{}, Conditions{}).
 		With("related", constrainedBooks("Go")).
 		ApplyScope("with_related", withRelatedScope).(*OrmBuilder)
 
-	_, _, err := q.compileSelect()
-	require.NoError(t, err)
+	scoped := q.withScopesApplied()
 
-	require.Len(t, q.conditions.eagerLoad, 1)
-	assert.Equal(t, "related", q.conditions.eagerLoad[0].Relation)
-	assert.Nil(t, q.conditions.eagerLoad[0].Callback, "the scope's plain with('related') is the later write")
+	require.Len(t, scoped.conditions.eagerLoad, 1)
+	assert.Equal(t, "related", scoped.conditions.eagerLoad[0].Relation)
+	assert.Nil(t, scoped.conditions.eagerLoad[0].Callback, "the scope's plain with('related') is the later write on the scoped copy")
+	assert.NotNil(t, q.conditions.eagerLoad[0].Callback, "the receiver's own constrained eager load stays intact")
 }
 
 // A where-closure's with() merges last, like the array_merge Eloquent's where-closure branch does on

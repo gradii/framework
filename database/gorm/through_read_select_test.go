@@ -2,7 +2,6 @@ package gorm
 
 import (
 	"database/sql/driver"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,12 +39,8 @@ func TestThroughRead_FirstAddsTheSelectAndTheAlias(t *testing.T) {
 	post := relPost{}
 	require.NoError(t, query.Related(&relCountry{ID: 1}, "Posts").First(&post))
 
-	// Oracle: $country->posts()->first() runs the get() select with `limit 1`. compileFirst
-	// additionally orders by the model's key when the caller gave none — this ORM's deterministic
-	// first() convention — so the statement is asserted around the oracle part.
-	statement := recorder.last(t).sql
-	assert.True(t, strings.HasPrefix(statement, throughReadSelect), statement)
-	assert.True(t, strings.HasSuffix(statement, "limit 1"), statement)
+	// Oracle: $country->posts()->first() runs the get() select with `limit 1`.
+	assert.Equal(t, throughReadSelect+" limit 1", recorder.last(t).sql)
 }
 
 func TestThroughRead_FindWithASliceDelegatesToFindMany(t *testing.T) {

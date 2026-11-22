@@ -28,13 +28,11 @@ import (
 //
 // Every statement below was measured with the oracle (illuminate/database v12.55.1, executed
 // against sqlite with this file's corpus seed) and is pinned through the query log with the
-// bindings inlined the way the log renders them. The one measured difference: the Go
-// first-family compile (compileFirst) adds the framework's deterministic `order by
-// "<related>"."<key>"` beside `limit 1`, where Laravel's first() carries none — Find's scalar
-// form is byte-identical to the oracle's.
+// bindings inlined the way the log renders them. Both First and Find compile byte-identically to
+// the oracle's `limit 1` with no implicit key order.
 //
-// Reads start from a fresh clone each time, the harness's rule: a compile narrows the builder it
-// runs on (limit 1 and the key order), so reads never share a handle.
+// Reads start from a fresh clone each time, the harness's rule: a mutating read (First / Find)
+// writes limit 1 onto the receiver, so reads never share a handle.
 
 func TestHasManyThrough_OneConvertsToAHasOneThroughRead(t *testing.T) {
 	query := newRelationQuery(t)
@@ -62,7 +60,7 @@ func TestHasManyThrough_OneConvertsToAHasOneThroughRead(t *testing.T) {
 	//   inner join "users" on "users"."id" = "posts"."user_id"
 	//   where "users"."country_id" = ? limit 1   (bindings [1])
 	// and returns the first Post — a single model, where the unconverted getResults() returns the
-	// two-row Collection. (The Go statement carries the framework's key order, see the file head.)
+	// two-row Collection.
 	var post hasManyThroughPost
 	require.NoError(t, single.GetResults(&post))
 	assert.Equal(t, uint(1), post.ID, "the converted read returns the first matching row")
@@ -78,7 +76,7 @@ func TestHasManyThrough_OneConvertsToAHasOneThroughRead(t *testing.T) {
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 3, "one converted read, then the two many-row reads")
-	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 order by "posts"."id" limit 1`, logs[0].Query)
+	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 limit 1`, logs[0].Query)
 	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1`, logs[1].Query)
 	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1`, logs[2].Query)
 	assert.Len(t, posts, 2)
@@ -125,7 +123,7 @@ func TestHasManyThrough_RelationObjectReadsRideTheThroughReadConfig(t *testing.T
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 3, "each promoted read is one statement")
-	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 order by "posts"."id" limit 1`, logs[0].Query)
-	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 and "title" = 'A title' order by "posts"."id" limit 1`, logs[1].Query)
+	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 limit 1`, logs[0].Query)
+	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 and "title" = 'A title' limit 1`, logs[1].Query)
 	assert.Equal(t, `select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 and "posts"."id" = 1 limit 1`, logs[2].Query)
 }

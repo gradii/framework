@@ -220,14 +220,19 @@ func (b *Builder) ToAggregateSQL(aggregate core.Aggregate) (string, []any) {
 
 	clone := b.Clone()
 	if len(clone.State().Unions) == 0 && len(clone.State().Havings) == 0 {
-		clone = clone.CloneWithout("columns").CloneWithoutBindings("select")
+		clone.State().Columns = nil
+		if _, ok := clone.State().Bindings["select"]; ok {
+			clone.State().Bindings["select"] = []any{}
+		}
 	}
 
 	clone.State().Aggregate = &aggregate
 
 	if len(clone.State().Groups) == 0 {
 		clone.State().Orders = nil
-		clone.State().Bindings["order"] = []any{}
+		if _, ok := clone.State().Bindings["order"]; ok {
+			clone.State().Bindings["order"] = []any{}
+		}
 	}
 
 	return b.compileClonedSelect(clone)
@@ -239,6 +244,15 @@ func (b *Builder) compileClonedSelect(clone *Builder) (string, []any) {
 		b.setError(err)
 	}
 	return statement, bindings
+}
+
+// clearBindings empties the named binding slots in place on an already-cloned builder.
+func (b *Builder) clearBindings(types ...string) {
+	for _, t := range types {
+		if _, ok := b.State().Bindings[t]; ok {
+			b.State().Bindings[t] = []any{}
+		}
+	}
 }
 
 // GetCountForPagination compiles the count statement a paginator runs to learn how many rows a page
@@ -264,7 +278,8 @@ func (b *Builder) GetCountForPagination(columns ...any) (string, []any) {
 	}
 
 	if len(b.State().Groups) > 0 || len(b.State().Havings) > 0 {
-		clone := b.CloneWithout("orders", "limit", "offset").CloneWithoutBindings("order")
+		clone := b.CloneWithout("orders", "limit", "offset")
+		clone.clearBindings("order")
 
 		if clone.State().Columns == nil && len(b.State().Joins) > 0 {
 			clone.Select(core.AsString(clone.State().From) + ".*")
@@ -291,7 +306,8 @@ func (b *Builder) GetCountForPagination(columns ...any) (string, []any) {
 		withoutBindings = []string{"select", "order"}
 	}
 
-	clone := b.CloneWithout(without...).CloneWithoutBindings(withoutBindings...)
+	clone := b.CloneWithout(without...)
+	clone.clearBindings(withoutBindings...)
 	clone.SetAggregate("count", b.withoutSelectAliases(columns))
 
 	return b.compileClonedSelect(clone)

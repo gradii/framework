@@ -33,7 +33,9 @@ const defaultEagerLoadChunkSize = 1000
 
 // applyEagerLoads runs all queued With entries against the just-loaded dest. It must be
 // called by terminal methods (Get / Find / First / FirstOrFail / FirstOr / Cursor) after the main
-// query has populated dest, and only when conditions.eagerLoad is non-empty.
+// query has populated dest, and only when conditions.eagerLoad is non-empty. The queued slice is
+// left in place, mirroring Eloquent's eagerLoadRelations, so reusing a query still eager-loads its
+// relations on subsequent reads.
 func (r *OrmBuilder) applyEagerLoads(dest any) error {
 	if len(r.conditions.eagerLoad) == 0 {
 		return nil
@@ -42,12 +44,10 @@ func (r *OrmBuilder) applyEagerLoads(dest any) error {
 	if err != nil {
 		return err
 	}
-	entries := r.conditions.eagerLoad
-	r.conditions.eagerLoad = nil
 	if len(parents) == 0 {
 		return nil
 	}
-	return r.runEagerLoads(parents, entries)
+	return r.runEagerLoads(parents, r.conditions.eagerLoad)
 }
 
 // runEagerLoads iterates the eager-load entries and dispatches each top-level relation to its
@@ -693,13 +693,9 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 	// eager read the way Laravel's does (oracle, /tmp/eager-softdelete/probe.php E10: the eager read
 	// appends `and "roles"."deleted_at" is null`). The pivot table's own soft-delete field is never
 	// consulted here; that is the relation's OnPivotQuery scope's job. The binding runs after the
-	// callback (so its scopes are visible) and is skipped when WithoutGlobalScopes() removed every
-	// scope ("*"): with all scopes gone there is nothing to bind. When only the soft-delete scope is
-	// removed by name (WithoutGlobalScopes(contractsorm.SoftDeletingScope)) the binding stays - the
-	// related model's user scopes must still queue - and applySoftDelete drops the predicate through
-	// its named-removal gate. The related model's user-defined global scopes are queued on top of it
-	// too (addGlobalScopes; see runRelatedQueryCompiled for the full note).
-	if desc.RelatedModel != nil && !slices.Contains(child.conditions.removedScopes, "*") {
+	// callback (so its scopes and removals are visible): RemoveScope(contractsorm.SoftDeletingScope)
+	// or WithTrashed() drops the predicate through applySoftDelete's named-removal gate.
+	if desc.RelatedModel != nil {
 		child = child.Model(desc.RelatedModel).(*OrmBuilder)
 	}
 
@@ -920,10 +916,9 @@ func (r *OrmBuilder) eagerCallbackTarget(child *OrmBuilder, desc *relationDescri
 // through the same path the rest of the ORM reads with. The child is bound to the relation's related
 // model — the same binding the non-eager read installs through relatedQuery — so the model's
 // soft-delete scope reaches the eager load the way Laravel's SoftDeletingScope reaches
-// Relation::noConstraints' new query (unless WithoutGlobalScopes() removed every scope; see the
-// attach in the body). The related model's OTHER (user-defined) global scopes are queued here too,
-// through addGlobalScopes below — the same path the non-eager relation read and every other
-// compiled read share; the query's own removals (WithoutGlobalScopes) gate them.
+// Relation::noConstraints' new query (gated by RemoveScope(SoftDeletingScope) / WithTrashed). Any
+// builder-local scopes mounted via ApplyScope on the relation's OnQuery or the eager callback run in
+// withScopesApplied, gated by RemoveScope.
 //
 // protoParent is a fresh instance of the parent model — Laravel's newInstance() — that the relation
 // object handed to entry.Callback is built on, so the callback's relation-level limit / take sees a
@@ -1003,21 +998,12 @@ func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDe
 	// model's OTHER (user-defined) global scopes do NOT reach the read - performJoin adds only the
 	// soft-delete named scope (oracle, /tmp/r10/through_userscope_probe.php U1).
 	//
-	// It runs after the callback so the callback's scopes are visible: WithoutGlobalScopes() with no
-	// names (recorded as "*") removes every scope, the soft-delete one included, so the binding is
-	// skipped - with all scopes gone there is nothing to bind. When only the soft-delete scope is
-	// removed by name (WithoutGlobalScopes(contractsorm.SoftDeletingScope)) the binding stays - the
-	// related model's user scopes must still queue - and applySoftDelete drops the predicate, the
-	// same named gate the non-eager path consults, so the two paths agree (Laravel's
-	// withoutGlobalScope(SoftDeletingScope::class) drops it on both; the old non-eager divergence is
-	// gone). The related model's user-defined global scopes are queued below (addGlobalScopes):
-	// Laravel builds the eager child from the related model's newQuery(), whose registered scopes
-	// applyScopes() folds in when the read runs, so a scope registered with withGlobalScope reaches
-	// the eager statement exactly as it reaches the non-eager relation read (Related(...).Get) and
-	// every other compiled read. addGlobalScopes drops the scopes WithoutGlobalScopes() names; the
-	// outer check already handled the all-removed ("*") case. The built-in soft-delete predicate is
-	// applied by applySoftDelete.
-	if desc.RelatedModel != nil && !slices.Contains(child.conditions.removedScopes, "*") {
+	// It runs after the callback so the callback's scopes and removals are visible:
+	// RemoveScope(contractsorm.SoftDeletingScope) or WithTrashed() drops the built-in soft-delete
+	// predicate through applySoftDelete's named-removal gate, matching the non-eager relation read,
+	// while any builder-local scopes mounted via ApplyScope on the relation's OnQuery or the eager
+	// callback run in withScopesApplied.
+	if desc.RelatedModel != nil {
 		child = child.Model(desc.RelatedModel).(*OrmBuilder)
 	}
 
@@ -1310,17 +1296,25 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 		// ofMany(['id' => 'max'], fn ($q) => $q->withTrashed()) drops the aggregate's "is null"
 		// while the outer query keeps it).
 		removals := cfg.removals
+		var mountedScopes []mountedScope
+		var constrainedRemovals subqueryScopeRemovals
 		if constrained != nil {
-			removals = removals.merge(scopeRemovalsOf(constrained))
+			mountedScopes, constrainedRemovals = mergeSubqueryScopes(nil, constrained)
+			removals = cfg.removals.merge(constrainedRemovals)
+			for _, mounted := range mountedScopes {
+				removals.names = dropScopeName(removals.names, mounted.name)
+			}
 		}
 		// Each predicate is a scope Laravel applies through callScope, which wraps the wheres before
 		// it in one group when they carry an "or" - a closure's orWhere, here (oracle,
 		// /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s2: `where ("title" = ? or "title" = ? and "p"."u_id" = ? and
 		// "p"."u_id" is not null) and "p"."deleted_at" is null`).
-		r.applySubqueryScopeGrouped(sub, func() {
-			r.applySubquerySoftDelete(sub, desc.RelatedTable, desc.RelatedModel, removals)
-		})
-		r.applyRelatedGlobalScopes(sub, desc.RelatedTable, desc.RelatedModel, removals)
+		if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
+			r.applySubqueryScopeGrouped(sub, func() {
+				r.applySubquerySoftDelete(sub, desc.RelatedTable, desc.RelatedModel, removals)
+			})
+		}
+		sub, updatedRemovals := r.applySubqueryMountedScopes(sub, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
 
 		// A soft-deletable through model's predicate reaches every aggregate level too, after the
 		// related model's: each level performs the through join, so the through table is filtered
@@ -1334,11 +1328,16 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 		// (oracle, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/review_through_probe.php t3, t4).
 		var throughRemovals subqueryScopeRemovals
 		if i > 0 {
-			throughRemovals = scopeRemovalsOf(constrained)
+			throughRemovals = constrainedRemovals
+			if len(mountedScopes) > 0 {
+				throughRemovals = throughRemovals.merge(updatedRemovals)
+			}
 		}
-		r.applySubqueryScopeGrouped(sub, func() {
-			r.applySubqueryThroughSoftDelete(sub, desc.ThroughTable, desc.ThroughModel, throughRemovals)
-		})
+		if !mountsScopeName(mountedScopes, contractsorm.SoftDeletableHasManyThrough) {
+			r.applySubqueryScopeGrouped(sub, func() {
+				r.applySubqueryThroughSoftDelete(sub, desc.ThroughTable, desc.ThroughModel, throughRemovals)
+			})
+		}
 
 		sub.GroupByRaw(strings.Join(groupCols, ", "), nil)
 		copyOneOfManyClosureClauses(sub, constrained)

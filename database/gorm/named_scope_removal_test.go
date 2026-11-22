@@ -76,7 +76,7 @@ func TestSoftDeleteNamedScope_RemovalByNameAndWildcard(t *testing.T) {
 
 	t.Run("removing the SoftDeletingScope name drops only the predicate", func(t *testing.T) {
 		q := namedScopeQuery(t).
-			WithoutGlobalScopes(contractsorm.SoftDeletingScope).(*OrmBuilder)
+			RemoveScope(contractsorm.SoftDeletingScope).(*OrmBuilder)
 
 		statement, _ := namedScopeSQL(t, q)
 		assert.Equal(t, `select * from "nsu_users" where "name" = ?`, statement)
@@ -84,7 +84,7 @@ func TestSoftDeleteNamedScope_RemovalByNameAndWildcard(t *testing.T) {
 
 	t.Run("the literal Laravel key removes it too", func(t *testing.T) {
 		q := namedScopeQuery(t).
-			WithoutGlobalScopes("Illuminate\\Database\\Eloquent\\SoftDeletingScope").(*OrmBuilder)
+			RemoveScope("Illuminate\\Database\\Eloquent\\SoftDeletingScope").(*OrmBuilder)
 
 		statement, _ := namedScopeSQL(t, q)
 		assert.Equal(t, `select * from "nsu_users" where "name" = ?`, statement)
@@ -92,14 +92,16 @@ func TestSoftDeleteNamedScope_RemovalByNameAndWildcard(t *testing.T) {
 
 	t.Run("removing a user scope keeps the predicate", func(t *testing.T) {
 		q := namedScopeQuery(t).
-			WithoutGlobalScopes("nsu_scope").(*OrmBuilder)
+			RemoveScope("nsu_scope").(*OrmBuilder)
 
 		statement, _ := namedScopeSQL(t, q)
 		assert.Equal(t, `select * from "nsu_users" where "nsu_users"."deleted_at" is null`, statement)
 	})
 
-	t.Run("withoutGlobalScopes() drops both", func(t *testing.T) {
-		q := namedScopeQuery(t).WithoutGlobalScopes().(*OrmBuilder)
+	t.Run("removing both drops both", func(t *testing.T) {
+		q := namedScopeQuery(t).
+			RemoveScope(contractsorm.SoftDeletingScope).
+			RemoveScope("nsu_scope").(*OrmBuilder)
 
 		statement, _ := namedScopeSQL(t, q)
 		assert.Equal(t, `select * from "nsu_users"`, statement)
@@ -116,7 +118,7 @@ func TestSoftDeleteNamedScope_RemovalByNameAndWildcard(t *testing.T) {
 
 	t.Run("named removal plus onlyTrashed keeps is not null", func(t *testing.T) {
 		q := namedScopeQuery(t).
-			WithoutGlobalScopes(contractsorm.SoftDeletingScope).(*OrmBuilder).OnlyTrashed().(*OrmBuilder)
+			RemoveScope(contractsorm.SoftDeletingScope).(*OrmBuilder).OnlyTrashed().(*OrmBuilder)
 
 		statement, _ := namedScopeSQL(t, q)
 		// Oracle /tmp/r14si/probe.out N2/N3: onlyTrashed writes its predicate at call time, before
@@ -165,7 +167,7 @@ func TestSoftDeleteNamedScope_EagerKeepsUserScopes(t *testing.T) {
 
 	parents := []reflect.Value{reflect.ValueOf(&namedScopeEagerUser{ID: 1}).Elem()}
 	callback := func(query contractsorm.Query) contractsorm.Query {
-		return query.WithoutGlobalScopes(contractsorm.SoftDeletingScope)
+		return query.RemoveScope(contractsorm.SoftDeletingScope)
 	}
 	require.NoError(t, q.loadHasOneOrMany(parents, &namedScopeEagerUser{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
 

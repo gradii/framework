@@ -39,8 +39,8 @@ import (
 //	incrementOrCreate      update "table" set "count" = "count" + 1, "updated_at" = ? where "id" = ?
 //	                       update "table" set "count" = "count" + 2, "val" = ?, "updated_at" = ? where "id" = ?
 //
-// Our compiled statements differ in shape — the lookup drops the nested group and adds the ORM's
-// tie-breaker order ("select * from "table" where "attr" = ? order by "table"."id" limit 1"), the
+// Our compiled statements differ in shape — the lookup drops the nested group
+// ("select * from "table" where "attr" = ? limit 1"), the
 // insert renders sorted columns and carries count explicitly ("insert into "table" ("attr", "count",
 // "created_at", "updated_at", "val") values (?, ?, ?, ?, ?)"), and Save writes every non-zero field
 // where the oracle measured the dirty-only "update "table" set "val" = ?, "updated_at" = ? where

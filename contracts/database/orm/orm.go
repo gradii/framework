@@ -541,13 +541,6 @@ type Query interface {
 	WithAttributes(attributes any, args ...any) Query
 	// WithoutEvents disables event firing for the query.
 	WithoutEvents() Query
-	// WithoutGlobalScopes disables all global scopes for the query.
-	//
-	// RemoveScope(name) is the builder-local form of the same intent and the one callers should
-	// reach for. WithoutGlobalScopes belongs to the model-declared global-scope API and goes away
-	// with it (see .claude/plans/remove-custom-global-scopes.md); the framework's own no-scope
-	// operations still use it until they are migrated.
-	WithoutGlobalScopes(names ...string) Query
 	// ApplyScope mounts a named scope on this query — Laravel's withGlobalScope($name, $scope) — and
 	// returns the query. The scope runs when a statement is prepared from the query, not at call
 	// time (Scopes() is the immediate form), on the copy that statement compiles from, in mount
@@ -634,21 +627,6 @@ type ModelWithConnection interface {
 type ModelWithTimestamps interface {
 	// UsesTimestamps reports whether the model stamps its automatic timestamps.
 	UsesTimestamps() bool
-}
-
-// GlobalScope is one global scope a model declares. Name identifies the scope — WithoutGlobalScopes
-// takes the same names — and Scope constrains the query it is applied to.
-type GlobalScope struct {
-	Name  string
-	Scope func(Query) Query
-}
-
-// ModelWithGlobalScopes is implemented by a model that carries global scopes. The scopes apply in
-// the declared order, which is Laravel's registration order — the order a boot() method added its
-// scopes in. The order is observable when several scopes add wheres: a later scope's clauses follow
-// the earlier ones', the way Laravel appends them.
-type ModelWithGlobalScopes interface {
-	GlobalScopes() []GlobalScope
 }
 
 // PivotKeyed is implemented by a pivot struct that names the pivot-table columns identifying one

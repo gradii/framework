@@ -366,12 +366,6 @@ func (deferredScopedPost) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-func (deferredScopedPost) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "commented", Scope: func(q contractsorm.Query) contractsorm.Query { return q.WhereHas("Comments") }},
-	}
-}
-
 type deferredRelScopeUser struct {
 	ID    uint
 	Posts []*deferredScopedPost `gorm:"-"`
@@ -382,7 +376,13 @@ func (deferredRelScopeUser) TableName() string { return "sd_users" }
 
 func (deferredRelScopeUser) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
-		"Posts": contractsorm.HasMany{Related: &deferredScopedPost{}, ForeignKey: "sd_user_id"},
+		"Posts": contractsorm.HasMany{
+			Related:    &deferredScopedPost{},
+			ForeignKey: "sd_user_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("commented", func(q contractsorm.Query) contractsorm.Query { return q.WhereHas("Comments") })
+			},
+		},
 	}
 }
 
@@ -473,10 +473,13 @@ type deferredOfManyOwner struct {
 func (deferredOfManyOwner) TableName() string { return "rel_deep_owners" }
 
 func (deferredOfManyOwner) Relations() map[string]contractsorm.Relation {
+	active := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
 	return map[string]contractsorm.Relation{
 		"OtClosureAfter": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfMany("", "").Where(func(q2 contractsorm.Query) contractsorm.Query { return q2.Where("id", 9).OnlyTrashed() })
+				return q.ApplyScope("active", active).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("active", active)
+				}).Where(func(q2 contractsorm.Query) contractsorm.Query { return q2.Where("id", 9).OnlyTrashed() })
 			}},
 	}
 }

@@ -43,8 +43,6 @@ import (
 //
 //   - the attribute bag renders as plain and-chained wheres — `and "attr" = ?` — where Eloquent
 //     nests it (`and ("attr" = ?)`); the same truth table on an and-only list;
-//   - every first-family compile (the lookup and the promoted first()) carries the framework's
-//     deterministic `order by "<related>"."<key>"` beside `limit 1`, where Laravel's has none;
 //   - the insert lists the record's columns in sorted order (the hit update matches Eloquent's
 //     dirty-only shape, and the miss insert now matches Eloquent's attribute bag: the pivot_id the
 //     port's through create leaves at its zero is omitted, where it used to be written as 0);
@@ -90,7 +88,7 @@ func TestHasManyThroughObject_FirstOrNewMissFillsTheInstanceWithoutPersisting(t 
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 1, "the miss is the lookup select alone")
-	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'new' order by "child"."id" limit 1`, logs[0].Query)
+	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'new' limit 1`, logs[0].Query)
 
 	rows, err := cloneRelationQuery(t, query).Model(&hasManyThroughCreateOrFirstChild{}).Count()
 	require.NoError(t, err)
@@ -124,7 +122,7 @@ func TestHasManyThroughObject_FirstOrNewHitReturnsTheRow(t *testing.T) {
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 1)
-	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' order by "child"."id" limit 1`, logs[0].Query)
+	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' limit 1`, logs[0].Query)
 }
 
 // --- firstOrCreate -----------------------------------------------------------
@@ -158,7 +156,7 @@ func TestHasManyThroughObject_FirstOrCreateMissCreatesTheRecord(t *testing.T) {
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 2, "the miss is the lookup select plus the insert")
-	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'fresh' order by "child"."id" limit 1`, logs[0].Query)
+	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'fresh' limit 1`, logs[0].Query)
 	assert.Equal(t, `insert into "child" ("attr", "created_at", "updated_at", "val") values ('fresh', '2023-01-01 00:00:00', '2023-01-01 00:00:00', 'fv')`, logs[1].Query)
 
 	rows, err := cloneRelationQuery(t, query).Model(&hasManyThroughCreateOrFirstChild{}).Count()
@@ -192,7 +190,7 @@ func TestHasManyThroughObject_FirstOrCreateHitReturnsTheRow(t *testing.T) {
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 1, "the hit is the lookup select alone")
-	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' order by "child"."id" limit 1`, logs[0].Query)
+	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' limit 1`, logs[0].Query)
 }
 
 // --- createOrFirst -----------------------------------------------------------
@@ -258,7 +256,7 @@ func TestHasManyThroughObject_CreateOrFirstLostRaceReadsTheWinnerBack(t *testing
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 2, "the failed insert attempt, then the catch's re-read")
 	assert.Equal(t, `insert into "child" ("attr", "created_at", "updated_at", "val") values ('foo', '2023-01-01 00:00:00', '2023-01-01 00:00:00', 'ignored')`, logs[0].Query)
-	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' order by "child"."id" limit 1`, logs[1].Query)
+	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' limit 1`, logs[1].Query)
 }
 
 // --- updateOrCreate ----------------------------------------------------------
@@ -290,7 +288,7 @@ func TestHasManyThroughObject_UpdateOrCreateMissCreatesTheRecord(t *testing.T) {
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 2, "the miss is the lookup select plus the insert")
-	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'upd' order by "child"."id" limit 1`, logs[0].Query)
+	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'upd' limit 1`, logs[0].Query)
 	assert.Equal(t, `insert into "child" ("attr", "created_at", "updated_at", "val") values ('upd', '2023-01-01 00:00:00', '2023-01-01 00:00:00', 'uv')`, logs[1].Query)
 }
 
@@ -325,7 +323,7 @@ func TestHasManyThroughObject_UpdateOrCreateHitUpdatesTheRecord(t *testing.T) {
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 2, "the hit is the lookup select plus the update")
-	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' order by "child"."id" limit 1`, logs[0].Query)
+	assert.Equal(t, `select "child".*, "pivot"."parent_id" as "laravel_through_key" from "child" inner join "pivot" on "pivot"."id" = "child"."pivot_id" where "pivot"."parent_id" = 123 and "attr" = 'foo' limit 1`, logs[0].Query)
 	// The dirty-only update (Model::performUpdate; oracle re-measured for this item at
 	// /tmp/save11/through_update_probe.php: `update "child" set "val" = ?, "updated_at" = ? where
 	// "id" = ?`): only the filled val changed, updated_at is stamped at save time, and the loaded

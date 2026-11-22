@@ -236,3 +236,111 @@ func TestApplyScope_ReplacesTheBuiltInSoftDeleteScope(t *testing.T) {
 	assert.Equal(t, `select * from "asu_users" where "name" = ?`, statement)
 	assert.Equal(t, []any{"mine"}, bindings)
 }
+
+// TestWithTrashedAndOnlyTrashed_DropCustomSoftDeletingScope pins that WithTrashed and OnlyTrashed
+// remove any scope mounted under SoftDeletingScope (matching Laravel's macro calling
+// withoutGlobalScope(SoftDeletingScope::class)).
+func TestWithTrashedAndOnlyTrashed_DropCustomSoftDeletingScope(t *testing.T) {
+	custom := func(q contractsorm.Query) contractsorm.Query {
+		return q.Where("name", "custom_sd")
+	}
+
+	withTrashed := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+		ApplyScope(contractsorm.SoftDeletingScope, custom).
+		WithTrashed().(*OrmBuilder)
+	statement, bindings := appliedScopeSQL(t, withTrashed)
+	assert.Equal(t, `select * from "asu_users"`, statement)
+	assert.Empty(t, bindings)
+
+	onlyTrashed := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+		ApplyScope(contractsorm.SoftDeletingScope, custom).
+		OnlyTrashed().(*OrmBuilder)
+	statement, bindings = appliedScopeSQL(t, onlyTrashed)
+	assert.Equal(t, `select * from "asu_users" where "asu_users"."deleted_at" is not null`, statement)
+	assert.Empty(t, bindings)
+}
+
+// TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork pins that an outer builder's
+// mounted scope stays on the outer query and never leaks into WhereHas / WithCount subqueries,
+// while scopes mounted directly inside a WhereHas / WithCount callback apply inside that subquery.
+func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *testing.T) {
+	q := newRelQueryWith(t, &relDeepOwner{}).
+		ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+			return q.Where("id", ">", 10)
+		}).
+		WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+			return q.ApplyScope("sub_only", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("id", "<", 99)
+			})
+		}).(*OrmBuilder)
+
+	statement, bindings, err := q.dest(&[]relDeepOwner{}).compileSelect()
+	require.NoError(t, err)
+	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" < ?) and "id" > ?`, statement)
+	assert.Equal(t, []any{1, 99, 10}, bindings)
+}
+
+// TestFirst_MountedScopeLimitSurvivesFirst pins that First / ToSql.First apply Limit(1) before
+// applyScopes runs, so a mounted scope that sets its own Limit is not overwritten back to 1.
+func TestFirst_MountedScopeLimitSurvivesFirst(t *testing.T) {
+	q := compiledQuery(t, &relUser{}, Conditions{}).
+		ApplyScope("top5", func(q contractsorm.Query) contractsorm.Query {
+			return q.Limit(5)
+		}).(*OrmBuilder)
+
+	assert.Equal(t, `select * from "rel_users" limit 5`, q.ToSql().First(&relUser{}))
+}
+
+// TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses pins the internal
+// RemoveAllScopes path used by RawUpdate / Touch: every mounted scope and both built-in soft-delete
+// predicates are dropped, while explicit Where / Scopes() clauses survive and a subsequent
+// ApplyScope still mounts cleanly.
+func TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses(t *testing.T) {
+	q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+		Where("id", 7).
+		Scopes(func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "kept") }).
+		ApplyScope("mounted_a", func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "dropped") }).(*OrmBuilder)
+
+	unscoped := q.clone().RemoveAllScopes().(*OrmBuilder)
+	statement, bindings := appliedScopeSQL(t, unscoped)
+	assert.Equal(t, `select * from "asu_users" where "id" = ? and "name" = ?`, statement)
+	assert.Equal(t, []any{7, "kept"}, bindings)
+
+	// Re-mounting after RemoveAllScopes still works (no persistent wildcard poisoning).
+	remounted := unscoped.clone().ApplyScope("after", func(q contractsorm.Query) contractsorm.Query {
+		return q.Where("name", "new")
+	}).(*OrmBuilder)
+	statement, bindings = appliedScopeSQL(t, remounted)
+	assert.Equal(t, `select * from "asu_users" where "id" = ? and "name" = ? and "name" = ?`, statement)
+	assert.Equal(t, []any{7, "kept", "new"}, bindings)
+
+	// The original query keeps both its built-in soft-delete predicate and its mounted scope.
+	statement, bindings = appliedScopeSQL(t, q)
+	assert.Equal(t, `select * from "asu_users" where "id" = ? and "name" = ? and "asu_users"."deleted_at" is null and "name" = ?`, statement)
+	assert.Equal(t, []any{7, "kept", "dropped"}, bindings)
+}
+
+// TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged pins that compileForceDelete /
+// ToSql().ForceDelete() mirror Laravel's Eloquent\Builder::forceDelete (`return $this->query->delete()`):
+// neither SoftDeletingScope nor mounted ApplyScope callbacks apply, and the receiver is untouched.
+func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
+	q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+		ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
+			return q.Where("name", "active")
+		}).
+		Where("id", 9).(*OrmBuilder)
+
+	before := q.ToSql().Get(&[]appliedScopeUser{})
+	assert.Equal(t, `delete from "asu_users" where "id" = ?`, q.ToSql().ForceDelete(&appliedScopeUser{}))
+	assert.Equal(t, before, q.ToSql().Get(&[]appliedScopeUser{}))
+	assert.False(t, q.conditions.withTrashed)
+}
+
+// TestSaveQuietly_DoesNotMuteEventsOnReceiver pins that SaveQuietly suppresses events on a clone
+// rather than leaving withoutEvents enabled on the receiver for later writes.
+func TestSaveQuietly_DoesNotMuteEventsOnReceiver(t *testing.T) {
+	q, _ := newRecordingRelQuery(t, &appliedScopeUser{})
+	err := q.SaveQuietly(&appliedScopeUser{ID: 1, Name: "quiet"})
+	require.NoError(t, err)
+	assert.False(t, q.conditions.withoutEvents)
+}

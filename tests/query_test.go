@@ -2680,12 +2680,17 @@ func (s *QueryTestSuite) TestAppliedScopes() {
 				query.CreateTable(TestTableGlobalScopes)
 				prepareData(query.Query())
 
-				res, err := AppliedScopes(query.Query().Model(&GlobalScope{})).ForceDelete()
+				// ForceDelete mirrors Laravel's Eloquent\Builder::forceDelete
+				// (`return $this->query->delete()`): it skips all scopes (both
+				// SoftDeletingScope and mounted ApplyScope callbacks), so both rows matching
+				// the explicit where are hard-deleted even though the mounted "avatar" scope
+				// would match only one of them.
+				res, err := AppliedScopes(query.Query().Model(&GlobalScope{})).Where("name", "name_scope").ForceDelete()
 				s.Nil(err)
-				s.Equal(int64(1), res.RowsAffected)
+				s.Equal(int64(2), res.RowsAffected)
 
 				var globalScopes []GlobalScope
-				s.Nil(AppliedScopes(query.Query()).Get(&globalScopes))
+				s.Nil(query.Query().WithTrashed().Get(&globalScopes))
 				s.Equal(0, len(globalScopes))
 			})
 

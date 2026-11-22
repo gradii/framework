@@ -27,7 +27,6 @@ import (
 	"github.com/gradii/framework/database/utils"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
-	"github.com/gradii/framework/support/str"
 	"github.com/spf13/cast"
 )
 
@@ -59,6 +58,11 @@ type OrmBuilder struct {
 	mutex             *sync.Mutex
 	telemetryResolver contractstelemetry.Resolver
 	query             *querybuilder.Builder
+	// owned marks an internal private copy created exclusively to compile and execute a single
+	// statement (cloneOwned / refreshConnection), so downstream compile steps can mutate its
+	// query builder and conditions in place without cloning again. Every user-facing handle
+	// (NewOrmBuilder, Clone, clone, fresh, WithContext, withDest) keeps owned false.
+	owned bool
 }
 
 func NewOrmBuilder(
@@ -239,7 +243,7 @@ func (r *OrmBuilder) Context() context.Context {
 }
 
 func (r *OrmBuilder) Count() (int64, error) {
-	query := buildSelectForCount(r)
+	query := r.buildConditions()
 
 	sql, bindings, err := query.compileAggregate("count", countColumns(query))
 	if err != nil {
@@ -264,7 +268,7 @@ func (r *OrmBuilder) Count() (int64, error) {
 func (r *OrmBuilder) GetCountForPagination(columns ...string) (int64, error) {
 	query := r.buildConditions()
 
-	builder, err := query.newBuilder()
+	builder, restore, err := query.compileBuilder(compileModeRawSelect, false)
 	if err != nil {
 		return 0, err
 	}
@@ -275,6 +279,9 @@ func (r *OrmBuilder) GetCountForPagination(columns ...string) (int64, error) {
 	}
 
 	sql, bindings := builder.GetCountForPagination(columnsAny...)
+	if restore != nil {
+		restore()
+	}
 	if err := builder.Error(); err != nil {
 		return 0, err
 	}
@@ -288,7 +295,7 @@ func (r *OrmBuilder) GetCountForPagination(columns ...string) (int64, error) {
 }
 
 func (r *OrmBuilder) Create(value any) error {
-	query := r.dest(value).buildConditions()
+	query := r.withDest(value).buildConditions()
 
 	if hasStringColumns(query.query.Selects()) && len(query.conditions.omit) > 0 {
 		return errors.OrmQuerySelectAndOmitsConflict
@@ -335,10 +342,10 @@ func (r *OrmBuilder) Chunk(size uint64, dest any, callback func(page int) error)
 			return nil
 		}
 
-		pageQuery := query.clone()
-		pageQuery.query.Offset(offset).Limit(limit)
+		query.query.Offset(offset).Limit(limit)
+		pageScoped := query.withScopesApplied()
 
-		rows, err := pageQuery.pageInto(dest)
+		rows, err := pageScoped.pageInto(dest)
 		if err != nil {
 			return err
 		}
@@ -352,13 +359,13 @@ func (r *OrmBuilder) Chunk(size uint64, dest any, callback func(page int) error)
 			}
 		}
 
-		if err := pageQuery.retrieved(dest); err != nil {
+		if err := pageScoped.retrieved(dest); err != nil {
 			return err
 		}
 
 		// Every chunked page is its own get() in Eloquent, so the relation read's inverse
 		// write-back runs per page.
-		if err := pageQuery.applyInverseChaperone(dest); err != nil {
+		if err := pageScoped.applyInverseChaperone(dest); err != nil {
 			return err
 		}
 
@@ -427,7 +434,7 @@ func (r *OrmBuilder) chunkById(size uint64, dest any, callback func(page int) er
 			return nil
 		}
 
-		pageQuery := r.clone()
+		pageQuery := r.cloneOwned()
 		if hasSkip && skip > 0 && page > 1 {
 			pageQuery.query.Offset(0)
 		}
@@ -437,7 +444,9 @@ func (r *OrmBuilder) chunkById(size uint64, dest any, callback func(page int) er
 			pageQuery.query.ForPageAfterId(limit, lastID, keyColumn)
 		}
 
-		rows, err := pageQuery.pageInto(dest)
+		pageScoped := pageQuery.withScopesApplied()
+
+		rows, err := pageScoped.pageInto(dest)
 		if err != nil {
 			return err
 		}
@@ -451,13 +460,13 @@ func (r *OrmBuilder) chunkById(size uint64, dest any, callback func(page int) er
 			}
 		}
 
-		if err := pageQuery.retrieved(dest); err != nil {
+		if err := pageScoped.retrieved(dest); err != nil {
 			return err
 		}
 
 		// Every chunked page is its own get() in Eloquent, so the relation read's inverse
 		// write-back runs per page.
-		if err := pageQuery.applyInverseChaperone(dest); err != nil {
+		if err := pageScoped.applyInverseChaperone(dest); err != nil {
 			return err
 		}
 
@@ -553,19 +562,19 @@ func (r *OrmBuilder) Lazy(dest any, callback func(index int) error, chunkSize ..
 
 	seen := 0
 	for pageNumber := 1; ; pageNumber++ {
-		pageQuery := query.clone()
-		pageQuery.query.ForPage(pageNumber, int(size))
+		query.query.ForPage(pageNumber, int(size))
+		pageScoped := query.withScopesApplied()
 
-		rows, err := pageQuery.pageInto(page.Interface())
+		rows, err := pageScoped.pageInto(page.Interface())
 		if err != nil {
 			return err
 		}
-		if err := pageQuery.retrieved(page.Interface()); err != nil {
+		if err := pageScoped.retrieved(page.Interface()); err != nil {
 			return err
 		}
 
 		// Every lazy page is its own get() in Eloquent, so the inverse write-back runs per page.
-		if err := pageQuery.applyInverseChaperone(page.Interface()); err != nil {
+		if err := pageScoped.applyInverseChaperone(page.Interface()); err != nil {
 			return err
 		}
 
@@ -623,23 +632,25 @@ func (r *OrmBuilder) lazyById(size uint64, dest any, callback func(index int) er
 	seen := 0
 
 	for {
-		pageQuery := r.clone()
+		pageQuery := r.cloneOwned()
 		if descending {
 			pageQuery.query.ForPageBeforeId(int(size), lastID, keyColumn)
 		} else {
 			pageQuery.query.ForPageAfterId(int(size), lastID, keyColumn)
 		}
 
-		rows, err := pageQuery.pageInto(page.Interface())
+		pageScoped := pageQuery.withScopesApplied()
+
+		rows, err := pageScoped.pageInto(page.Interface())
 		if err != nil {
 			return err
 		}
-		if err := pageQuery.retrieved(page.Interface()); err != nil {
+		if err := pageScoped.retrieved(page.Interface()); err != nil {
 			return err
 		}
 
 		// Every lazy page is its own get() in Eloquent, so the inverse write-back runs per page.
-		if err := pageQuery.applyInverseChaperone(page.Interface()); err != nil {
+		if err := pageScoped.applyInverseChaperone(page.Interface()); err != nil {
 			return err
 		}
 
@@ -685,13 +696,12 @@ func (r *OrmBuilder) orderedForChunk() *OrmBuilder {
 
 	column := r.qualifiedPrimaryKeyColumn()
 	if column == "" {
-		return r.withError(errors.QueryOrderRequired).(*OrmBuilder)
+		return r.clone().withError(errors.QueryOrderRequired).(*OrmBuilder)
 	}
 
-	query := r.clone()
-	query.query.OrderByRaw(r.queryGrammar.Wrap(column)+" asc", nil)
+	r.query.OrderByRaw(r.queryGrammar.Wrap(column)+" asc", nil)
 
-	return query
+	return r
 }
 
 // chunkByIdColumn resolves the column and alias a chunkById-family call walks the keyset with,
@@ -828,29 +838,10 @@ func (r *OrmBuilder) applyPivotReadSelect(builder *querybuilder.Builder) {
 	}
 }
 
-// compileChunkSelect renders one page of a chunked read: the plain select plus the pivot alias
-// list when the query is a many-to-many relation read. A through read's select list is added by
-// compileSelect's applyThroughReadSelect, the way HasOneOrManyThrough::prepareQueryBuilder adds
-// it for get()/chunk() as well.
+// compileChunkSelect renders one page of a chunked read: the plain select plus the pivot and
+// through alias lists, the way prepareQueryBuilder adds them for get()/chunk().
 func (r *OrmBuilder) compileChunkSelect() (string, []any, error) {
-	if raw := r.conditions.raw; raw != nil {
-		return fmt.Sprint(raw.query), raw.args, nil
-	}
-
-	builder, err := r.newBuilder()
-	if err != nil {
-		return "", nil, err
-	}
-
-	r.applyPivotReadSelect(builder)
-	r.applyThroughReadSelect(builder)
-
-	sql, bindings := builder.ToSelectSQL()
-	if err := builder.Error(); err != nil {
-		return "", nil, err
-	}
-
-	return sql, bindings, nil
+	return r.compileSelect()
 }
 
 // pageInto executes one compiled page and scans its models into dest, returning the page's rows
@@ -946,7 +937,7 @@ func newElementPage(dest any) (reflect.Value, reflect.Value, error) {
 }
 
 func (r *OrmBuilder) Cursor() chan contractsdb.Row {
-	query := r.buildConditions()
+	scoped := r.cloneOwned().buildConditions().withScopesApplied()
 
 	cursorChan := make(chan contractsdb.Row)
 	go func() {
@@ -954,20 +945,20 @@ func (r *OrmBuilder) Cursor() chan contractsdb.Row {
 
 		defer func() {
 			if err != nil {
-				cursorChan <- &Row{query: r, err: err}
+				cursorChan <- &Row{query: scoped, err: err}
 			}
 
 			close(cursorChan)
 		}()
 
-		statement, bindings, compileErr := query.compileSelect()
+		statement, bindings, compileErr := scoped.compileSelect()
 		if compileErr != nil {
 			err = compileErr
 
 			return
 		}
 
-		rows, queryErr := query.queryRows(statement, bindings)
+		rows, queryErr := scoped.queryRows(statement, bindings)
 		if queryErr != nil {
 			err = queryErr
 
@@ -991,7 +982,7 @@ func (r *OrmBuilder) Cursor() chan contractsdb.Row {
 				return
 			}
 
-			cursorChan <- &Row{query: r, row: row}
+			cursorChan <- &Row{query: scoped, row: row}
 		}
 
 		err = rows.Err()
@@ -1011,7 +1002,7 @@ func (r *OrmBuilder) Delete(dests ...any) (*contractsdb.Result, error) {
 
 	if len(dests) > 0 {
 		dest = dests[0]
-		query = r.dest(dest).buildConditions()
+		query = r.withDest(dest).buildConditions()
 	} else {
 		query = r.buildConditions()
 	}
@@ -1099,43 +1090,56 @@ func (r *OrmBuilder) Exists() (bool, error) {
 }
 
 func (r *OrmBuilder) Find(dest any, conds ...any) error {
-	// A read compiles from a copy, so the query keeps none of the read's own clauses - its key
-	// condition, order or limit - for whatever runs on it next.
-	query := r.clone().dest(dest).buildConditions()
-
 	if err := filterFindConditions(conds...); err != nil {
 		return err
 	}
 
-	// find() delegates an array of ids to findMany(), which reads every match through one whereKey
-	// IN statement (HasOneOrManyThrough::find).
+	// find() delegates an array of ids to findMany(), which mutates the query with whereKey IN
+	// and reads every match through one statement (HasOneOrManyThrough::find).
 	if len(conds) == 1 && isSlice(conds[0]) && isSlicePointer(dest) {
 		keys, _ := r.keyValues(conds[0])
 
 		return r.FindMany(dest, keys)
 	}
 
-	query = query.withFindConditions(conds)
+	// When called with conditions, Find mutates the receiver in place — whereKey / conditions plus
+	// limit 1 for a scalar key — mirroring Eloquent's Builder::find($id). With no conditions (the
+	// path Get(dest) delegates to), the receiver is left untouched.
+	if len(conds) > 0 {
+		prevDest := r.conditions.dest
+		r.conditions.dest = dest
+		r.withFindConditions(conds)
+		if isScalarFindKey(conds) {
+			r.query.Limit(1)
+		}
+		r.conditions.dest = prevDest
+	}
 
-	statement, bindings, err := query.compileFind(conds)
+	scoped := r.withDest(dest).buildConditions().withScopesApplied()
+
+	statement, bindings, err := scoped.compileSelect()
 	if err != nil {
 		return err
 	}
 
-	rows, err := query.queryRows(statement, bindings)
+	return scoped.execFind(dest, statement, bindings)
+}
+
+func (r *OrmBuilder) execFind(dest any, statement string, bindings []any) error {
+	rows, err := r.queryRows(statement, bindings)
 	if err != nil {
 		return err
 	}
 	defer errors.Ignore(rows.Close)
 
-	count, err := query.scanRows(rows, dest)
+	count, err := r.scanRows(rows, dest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 
 	// Find reports no row as an empty destination rather than as an error, and still runs the
 	// retrieved hooks, which is what the behaviour this replaced did.
-	if err := query.retrieved(dest); err != nil {
+	if err := r.retrieved(dest); err != nil {
 		return err
 	}
 	if count == 0 {
@@ -1144,7 +1148,7 @@ func (r *OrmBuilder) Find(dest any, conds ...any) error {
 
 	// A relation read (Related) applies the inverse write-back as its after-query step, run last
 	// the way applyAfterQueryCallbacks runs after eagerLoadRelations.
-	return query.applyInverseChaperone(dest)
+	return r.applyInverseChaperone(dest)
 }
 
 // withFindConditions folds Find's inline conditions into the query's own, so they compile alongside
@@ -1189,8 +1193,10 @@ func (r *OrmBuilder) withFindConditions(conds []any) *OrmBuilder {
 	// A scalar stands for the primary key of whichever model is the destination. The key is qualified
 	// with the model's table, the way GORM wrote it, so a statement that also joins another table
 	// still compares the model's own id.
-	if column := r.primaryKeyColumn(); column != "" {
-		return add(column+" = ?", []any{conds[0]})
+	if column := r.qualifiedPrimaryKeyColumn(); column != "" {
+		r.query.Where(column, "=", conds[0])
+
+		return r
 	}
 
 	return r
@@ -1235,28 +1241,34 @@ func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
 		return r.findOrFailKeyList(dest, conds[0])
 	}
 
-	// A read compiles from a copy, so the query keeps none of the read's own clauses - its key
-	// condition, order or limit - for whatever runs on it next.
-	query := r.clone().dest(dest).buildConditions()
-
 	if err := filterFindConditions(conds...); err != nil {
 		return err
 	}
 
-	query = query.withFindConditions(conds)
+	if len(conds) > 0 {
+		prevDest := r.conditions.dest
+		r.conditions.dest = dest
+		r.withFindConditions(conds)
+		if isScalarFindKey(conds) {
+			r.query.Limit(1)
+		}
+		r.conditions.dest = prevDest
+	}
 
-	statement, bindings, err := query.compileFind(conds)
+	scoped := r.withDest(dest).buildConditions().withScopesApplied()
+
+	statement, bindings, err := scoped.compileSelect()
 	if err != nil {
 		return err
 	}
 
-	rows, err := query.queryRows(statement, bindings)
+	rows, err := scoped.queryRows(statement, bindings)
 	if err != nil {
 		return err
 	}
 	defer errors.Ignore(rows.Close)
 
-	count, err := query.scanRows(rows, dest)
+	count, err := scoped.scanRows(rows, dest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -1264,13 +1276,13 @@ func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
 		return errors.OrmRecordNotFound
 	}
 
-	if err := query.retrieved(dest); err != nil {
+	if err := scoped.retrieved(dest); err != nil {
 		return err
 	}
 
 	// find() funnels through first(), so a found model carries the relation read's inverse
 	// write-back too.
-	return query.applyInverseChaperone(dest)
+	return scoped.applyInverseChaperone(dest)
 }
 
 // FindOr retrieves the first row whose key matches id, or runs the callback when there is none,
@@ -1286,28 +1298,30 @@ func (r *OrmBuilder) FindOr(dest any, id any, callback func() error) error {
 		return r.findOrKeyList(dest, id, callback)
 	}
 
-	// A read compiles from a copy, so the query keeps none of the read's own clauses - its key
-	// condition, order or limit - for whatever runs on it next.
-	query := r.clone().dest(dest).buildConditions()
-
 	if err := filterFindConditions(id); err != nil {
 		return err
 	}
 
-	query = query.withFindConditions([]any{id})
+	prevDest := r.conditions.dest
+	r.conditions.dest = dest
+	r.withFindConditions([]any{id})
+	r.query.Limit(1)
+	r.conditions.dest = prevDest
 
-	statement, bindings, err := query.compileFirst()
+	scoped := r.withDest(dest).buildConditions().withScopesApplied()
+
+	statement, bindings, err := scoped.compileSelect()
 	if err != nil {
 		return err
 	}
 
-	rows, err := query.queryRows(statement, bindings)
+	rows, err := scoped.queryRows(statement, bindings)
 	if err != nil {
 		return err
 	}
 	defer errors.Ignore(rows.Close)
 
-	count, err := query.scanRows(rows, dest)
+	count, err := scoped.scanRows(rows, dest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -1315,13 +1329,13 @@ func (r *OrmBuilder) FindOr(dest any, id any, callback func() error) error {
 		return callback()
 	}
 
-	if err := query.retrieved(dest); err != nil {
+	if err := scoped.retrieved(dest); err != nil {
 		return err
 	}
 
 	// findOr answers through find()'s first(), so the found path carries the inverse write-back
 	// as well.
-	return query.applyInverseChaperone(dest)
+	return scoped.applyInverseChaperone(dest)
 }
 
 // findOrFailKeyList implements the key-list half of FindOrFail: every unique key must resolve.
@@ -1364,29 +1378,30 @@ func (r *OrmBuilder) readKeyList(dest any, keys []any) (bool, error) {
 		return true, nil
 	}
 
-	// A read compiles from a copy, so the query keeps none of the read's own clauses - its key
-	// condition, order or limit - for whatever runs on it next.
-	query := r.clone().dest(dest).buildConditions()
-
-	scoped := query.WhereKey(keys)
-	listQuery, ok := scoped.(*OrmBuilder)
+	prevDest := r.conditions.dest
+	r.conditions.dest = dest
+	keyed := r.WhereKey(keys)
+	r.conditions.dest = prevDest
+	listQuery, ok := keyed.(*OrmBuilder)
 	if !ok {
-		return false, errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", scoped))
+		return false, errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", keyed))
 	}
 
-	statement, bindings, err := listQuery.compileSelect()
+	scoped := listQuery.withDest(dest).buildConditions().withScopesApplied()
+
+	statement, bindings, err := scoped.compileSelect()
 	if err != nil {
 		return false, err
 	}
 
-	rows, err := listQuery.queryRows(statement, bindings)
+	rows, err := scoped.queryRows(statement, bindings)
 	if err != nil {
 		return false, err
 	}
 	defer errors.Ignore(rows.Close)
 
 	found := reflect.New(reflect.TypeOf(dest).Elem())
-	count, err := listQuery.scanRows(rows, found.Interface())
+	count, err := scoped.scanRows(rows, found.Interface())
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
@@ -1396,13 +1411,13 @@ func (r *OrmBuilder) readKeyList(dest any, keys []any) (bool, error) {
 
 	reflect.ValueOf(dest).Elem().Set(found.Elem())
 
-	if err := listQuery.retrieved(dest); err != nil {
+	if err := scoped.retrieved(dest); err != nil {
 		return true, err
 	}
 
 	// findMany's whereKey IN read is a get() in Eloquent, so a relation read's key list carries
 	// the same inverse write-back.
-	return true, listQuery.applyInverseChaperone(dest)
+	return true, scoped.applyInverseChaperone(dest)
 }
 
 // uniqueKeyCount counts the requested keys the way Laravel's array_unique does: duplicate ids add
@@ -1448,22 +1463,24 @@ func (r *OrmBuilder) First(dest any) error {
 // retrieved hook when it was. A statement that matched nothing is not an error: First reads it as an
 // empty destination, while the callers that care ask for the flag.
 func (r *OrmBuilder) firstRow(dest any) (bool, error) {
-	// A read compiles from a copy, so the query keeps none of the read's own clauses - its key
-	// condition, order or limit - for whatever runs on it next.
-	query := r.clone().dest(dest).buildConditions()
+	// Laravel's BuildsQueries::first() is `$this->limit(1)->get($columns)`: mutate the receiver
+	// with limit(1) and compile a plain select without any implicit primary-key ordering.
+	r.query.Limit(1)
 
-	statement, bindings, err := query.compileFirst()
+	scoped := r.withDest(dest).buildConditions().withScopesApplied()
+
+	statement, bindings, err := scoped.compileSelect()
 	if err != nil {
 		return false, err
 	}
 
-	rows, err := query.queryRows(statement, bindings)
+	rows, err := scoped.queryRows(statement, bindings)
 	if err != nil {
 		return false, err
 	}
 	defer errors.Ignore(rows.Close)
 
-	count, err := query.scanRows(rows, dest)
+	count, err := scoped.scanRows(rows, dest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
@@ -1477,13 +1494,13 @@ func (r *OrmBuilder) firstRow(dest any) (bool, error) {
 		return false, nil
 	}
 
-	if err := query.retrieved(dest); err != nil {
+	if err := scoped.retrieved(dest); err != nil {
 		return true, err
 	}
 
 	// First is limit(1)->get(), so the row a relation read returns carries the same after-query
 	// write-back a Get does.
-	if err := query.applyInverseChaperone(dest); err != nil {
+	if err := scoped.applyInverseChaperone(dest); err != nil {
 		return true, err
 	}
 
@@ -1532,9 +1549,7 @@ func (r *OrmBuilder) ValueOrFail(column string, dest any) error {
 		return errors.DatabaseUnsupportedType.Args(reflect.TypeOf(dest).String(), "pointer")
 	}
 
-	scoped := r.singleColumnFirstQuery(column)
-
-	statement, bindings, err := scoped.compileSelect()
+	scoped, statement, bindings, err := r.compileSingleColumnFirst(column)
 	if err != nil {
 		return err
 	}
@@ -1559,11 +1574,10 @@ func (r *OrmBuilder) ValueOrFail(column string, dest any) error {
 // FirstOrNew looks a model up and, finding none, prepares one instead of storing it: the destination
 // is filled from the query's own equalities, from the attributes and from the query's pending
 // attributes (WithAttributes), the pending ones merging underneath the way newModelInstance()
-// merges them, and nothing is written.
+// merges them, and nothing is written. Mirrors Eloquent's Builder::firstOrNew: the lookup mutates
+// the receiver in place (`$this->where($attributes)->first()`).
 func (r *OrmBuilder) FirstOrNew(dest any, attributes any, values ...any) error {
-	// firstOrNew only reads: its lookup condition is written on a copy, so the query is left as it
-	// was.
-	_, err := r.clone().firstOrInit(dest, attributes, values, nil)
+	_, err := r.firstOrInit(dest, attributes, values, nil)
 
 	return err
 }
@@ -1574,11 +1588,13 @@ func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
 		query *OrmBuilder
 	)
 
+	// Mirrors Eloquent's Builder::forceDelete (`return $this->query->delete()`): skips all scopes
+	// without mutating the receiver.
 	if len(dests) > 0 {
 		dest = dests[0]
-		query = r.dest(dest).WithTrashed().(*OrmBuilder).buildConditions()
+		query = r.withDest(dest).buildConditions()
 	} else {
-		query = r.WithTrashed().(*OrmBuilder).buildConditions()
+		query = r.buildConditions()
 	}
 
 	if err := query.forceDeleting(dest); err != nil {
@@ -1590,7 +1606,7 @@ func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
 		return nil, err
 	}
 
-	res, err := query.execDelete()
+	res, err := query.execForceDelete()
 	if err != nil {
 		return nil, err
 	}
@@ -1609,7 +1625,7 @@ func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
 // A column list may be passed for this call only, mirroring Laravel's Builder::get($columns): the
 // columns render into the statement this call runs — on the scoped copy it reads from, never on
 // the receiver — and they are installed only when that copy carried no selection, so a select the
-// caller pre-set or a global scope wrote survives verbatim and a statement compiled afterwards is
+// caller pre-set or a mounted scope wrote survives verbatim and a statement compiled afterwards is
 // unchanged.
 func (r *OrmBuilder) Get(dest any, columns ...any) error {
 	if len(columns) == 0 {
@@ -1618,23 +1634,44 @@ func (r *OrmBuilder) Get(dest any, columns ...any) error {
 
 	// Eloquent applies the scopes before onceWithColumns runs: Builder::get calls applyScopes()
 	// first, and the columns then go through the base builder's get(), whose onceWithColumns writes
-	// them only when the scoped query carries no select list. A model whose global scope does
+	// them only when the scoped query carries no select list. A model whose mounted scope does
 	// selectRaw('name') therefore compiles `select name from "users"` for get(['email']) — the
 	// requested column is dropped — where installing it first would compile `select "users"."email",
 	// name ...` and return the email (oracle, illuminate/database v12.55.1, executed against
 	// sqlite: scope selectRaw('name') + get(['email']) compiles `select name from "users"` and the
 	// rows carry only name; scope select('name') + get(['email']) compiles `select "name" from
-	// "users"`). withScopesApplied hands back a private copy, so the install never reaches the
-	// receiver and the scopes are marked applied for the Find below.
-	query := r.dest(dest).withScopesApplied()
+	// "users"`). When no scope cloned the query, the original columns are restored immediately
+	// after compilation, mirroring Query\Builder::onceWithColumns.
+	query := r.withDest(dest).buildConditions().withScopesApplied()
 
+	var restoreCols func()
 	if !hasSelectColumns(query) {
-		for _, col := range columnsToStrings(columns) {
-			query.query.AddSelect(col)
+		cols := columnsToStrings(columns)
+		if query.owned {
+			for _, col := range cols {
+				query.query.AddSelect(col)
+			}
+		} else {
+			prevCols := query.query.State().Columns
+			query.query.State().Columns = nil
+			for _, col := range cols {
+				query.query.AddSelect(col)
+			}
+			restoreCols = func() {
+				query.query.State().Columns = prevCols
+			}
 		}
 	}
 
-	return query.Find(dest)
+	statement, bindings, err := query.compileSelect()
+	if restoreCols != nil {
+		restoreCols()
+	}
+	if err != nil {
+		return err
+	}
+
+	return query.execFind(dest, statement, bindings)
 }
 
 // columnsToStrings flattens a Get column argument the way Laravel's Arr::wrap does: a single column
@@ -1858,19 +1895,19 @@ func (r *OrmBuilder) Load(model any, relation string, args ...any) error {
 		return errors.OrmQueryEmptyId
 	}
 
-	// Queue the relation the same way With does, then run the loaders directly against the model.
-	// Going through With would return the contractsorm.Query interface, and the loaders live on the
-	// concrete *Query, so the entries are queued here to avoid a type assertion on every call.
+	// Parse the relation entries and run them on a local clone so Load never mutates the
+	// receiver's queued With entries.
 	entries, err := relations.ParseEagerLoad(append([]any{relation}, args...))
 	if err != nil {
 		return err
 	}
-	conditions := r.conditions
+	loadQuery := r.clone()
+	loadQuery.conditions.eagerLoad = nil
 	for _, entry := range entries {
-		conditions.eagerLoad = relations.MergeEagerLoadEntry(conditions.eagerLoad, entry)
+		loadQuery.conditions.eagerLoad = relations.MergeEagerLoadEntry(loadQuery.conditions.eagerLoad, entry)
 	}
 
-	return r.setConditions(conditions).applyEagerLoads(model)
+	return loadQuery.applyEagerLoads(model)
 }
 
 // loadsWithoutParentKey reports whether relation — the head segment, for a dotted path — is one a
@@ -2144,7 +2181,7 @@ func (r *OrmBuilder) Paginate(page, limit int, dest any, total *int64) error {
 			err   error
 		)
 		if r.query.State().From == nil && r.conditions.model == nil {
-			count, err = r.clone().Model(dest).GetCountForPagination()
+			count, err = r.withDest(dest).GetCountForPagination()
 		} else {
 			count, err = r.GetCountForPagination()
 		}
@@ -2164,8 +2201,9 @@ func (r *OrmBuilder) Paginate(page, limit int, dest any, total *int64) error {
 		return emptyPaginatedDest(dest)
 	}
 
-	// The page's offset and limit go on a copy, so the query keeps neither.
-	return r.clone().Offset(offset).Limit(limit).Find(dest)
+	// Mirrors Eloquent's Builder::paginate: forPage() mutates the receiver with offset and limit
+	// before get() runs.
+	return r.Offset(offset).Limit(limit).Find(dest)
 }
 
 // emptyPaginatedDest clears a slice destination when the count is zero, mirroring Laravel's paginate(), which
@@ -2217,7 +2255,7 @@ func (r *OrmBuilder) SimplePaginate(page, limit int, dest any) (bool, error) {
 		return false, errors.DatabaseUnsupportedType.Args(fmt.Sprintf("%T", dest), "pointer to slice")
 	}
 
-	if err := r.clone().Offset((page - 1) * limit).Limit(limit + 1).Find(dest); err != nil {
+	if err := r.Offset((page - 1) * limit).Limit(limit + 1).Find(dest); err != nil {
 		return false, err
 	}
 
@@ -2244,51 +2282,52 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 		return contractsdb.CursorPaginator{}, err
 	}
 
-	query := r.dest(dest).buildConditions()
+	if r.conditions.err != nil {
+		return contractsdb.CursorPaginator{}, r.conditions.err
+	}
 
-	builder, err := query.cursorBuilder()
+	// Mirrors BuildsQueries::paginateUsingCursor: normalize raw orders, flip directions for a
+	// previous-page anchor, append the keyset predicate, and set limit(perPage+1) directly on the
+	// receiver before get()'s applyScopes runs.
+	r.normalizeCursorOrders()
+
+	page, err := r.query.CursorPaginate(perPage, anchor)
 	if err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
 
-	page, err := builder.CursorPaginate(perPage, anchor)
+	scoped := r.withDest(dest).buildConditions().withScopesApplied()
+	builder, restore, err := scoped.compileBuilder(compileModeRawSelect, false)
 	if err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
 
 	statement, bindings := builder.ToSelectSQL()
+	if restore != nil {
+		restore()
+	}
 	if err := builder.Error(); err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
 
-	items, err := query.cursorRows(statement, bindings, dest)
+	items, err := scoped.cursorRows(statement, bindings, dest)
 	if err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
 
 	// cursorPaginate() pages through get() in Eloquent, so a relation read's page carries the
 	// inverse write-back too.
-	if err := query.applyInverseChaperone(dest); err != nil {
+	if err := scoped.applyInverseChaperone(dest); err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
 
 	return cursorPaginatorPage(querybuilder.NewCursorPaginator(items, page.PerPage, page.Cursor, page.HasCursor, page.Parameters)), nil
 }
 
-// cursorBuilder builds the query's statement with its orders expressed as structured orders, which
-// the keyset predicate reads a column and a direction from. The ORM stores an order as a raw fragment
-// ("`id` asc"), which carries neither, so each such fragment is parsed back into the column and
-// direction it was written from; a fragment that is not a plain "column direction" pair is left as a
-// raw order and contributes no predicate.
-func (r *OrmBuilder) cursorBuilder() (*querybuilder.Builder, error) {
-	builder, err := r.newBuilder()
-	if err != nil {
-		return nil, err
-	}
-
-	// The builder stores an order as a core.Order descriptor, not as a bare fragment: a raw order keeps
-	// its text in SQL, and an order written through OrderBy() keeps a column and a direction. The cursor
-	// parser works on the fragment text, so the descriptor is flattened back into one here.
+// normalizeCursorOrders rewrites any raw "column direction" ORDER BY fragments on r.query into
+// structured orders in place, so the keyset predicate in CursorPaginate can inspect their columns
+// and directions; any fragment that is not a plain "column direction" pair stays a raw order.
+func (r *OrmBuilder) normalizeCursorOrders() {
 	stored := r.query.State().Orders
 	orders := make([]any, 0, len(stored))
 	for _, order := range stored {
@@ -2301,18 +2340,16 @@ func (r *OrmBuilder) cursorBuilder() (*querybuilder.Builder, error) {
 	}
 	columns, directions, raws := parseCursorOrders(orders)
 	if len(columns) == 0 {
-		return builder, nil
+		return
 	}
 
-	builder = builder.CloneWithout("orders")
+	r.query.State().Orders = nil
 	for i, column := range columns {
-		builder.OrderBy(column, directions[i])
+		r.query.OrderBy(column, directions[i])
 	}
 	for _, raw := range raws {
-		builder.OrderByRaw(raw, nil)
+		r.query.OrderByRaw(raw, nil)
 	}
-
-	return builder, nil
 }
 
 // parseCursorOrders splits the ORM's raw ORDER BY fragments into the columns and directions of each,
@@ -2493,7 +2530,7 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 
 	if len(dests) > 0 {
 		dest = dests[0]
-		query = r.dest(dest).buildConditions()
+		query = r.withDest(dest).buildConditions()
 	} else {
 		query = r.buildConditions()
 	}
@@ -2508,7 +2545,7 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 		return nil, errors.OrmDeletedAtColumnNotFound
 	}
 
-	if err := r.restoring(dest); err != nil {
+	if err := query.restoring(dest); err != nil {
 		return nil, err
 	}
 
@@ -2519,7 +2556,7 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 		return nil, err
 	}
 
-	if err := r.restored(dest); err != nil {
+	if err := query.restored(dest); err != nil {
 		return nil, err
 	}
 
@@ -2548,12 +2585,7 @@ func (r *OrmBuilder) Save(dest any) error {
 	id := databaseorm.GetID(dest)
 	update := id != nil
 
-	var query *OrmBuilder
-	if update {
-		query = r.dest(dest).buildConditions()
-	} else {
-		query = r.dest(dest).buildConditions()
-	}
+	query := r.withDest(dest).buildConditions()
 
 	var err error
 	if dest, err = query.saving(dest); err != nil {
@@ -2622,11 +2654,15 @@ func (r *OrmBuilder) Save(dest any) error {
 }
 
 func (r *OrmBuilder) SaveQuietly(value any) error {
-	return r.WithoutEvents().Save(value)
+	quiet := *r
+	quiet.conditions.withoutEvents = true
+	quiet.owned = false
+
+	return quiet.Save(value)
 }
 
 func (r *OrmBuilder) Scan(dest any) error {
-	query := r.dest(dest).buildConditions()
+	query := r.withDest(dest).buildConditions().withScopesApplied()
 
 	statement, bindings, err := query.compileSelect()
 	if err != nil {
@@ -2686,12 +2722,12 @@ func (r *OrmBuilder) SelectRaw(query any, args ...any) contractsorm.Query {
 
 func (r *OrmBuilder) WithContext(ctx context.Context) contractsorm.Query {
 	query := *r
+	query.owned = false
 	query.ctx = ctx
 	query.conditions = r.conditions.clone()
-	query.query = r.query.Clone()
 	query.components = r.components.WithContext(ctx)
 	query.queryGrammar = query.components.Grammar
-	query.query = query.query.RebindGrammar(query.queryGrammar, query.components.Processor, query.dbConfig.Driver)
+	query.query = r.query.RebindGrammar(query.queryGrammar, query.components.Processor, query.dbConfig.Driver)
 
 	return &query
 }
@@ -2828,7 +2864,10 @@ func (r *OrmBuilder) Update(column any, value ...any) (*contractsdb.Result, erro
 // and saved too — Laravel's wasRecentlyCreated() branch.
 func (r *OrmBuilder) UpdateOrCreate(dest any, attributes any, values any) error {
 	defer r.withZeroFor(attributes, values)()
-	found, err := r.firstOrInit(dest, attributes, nil, nil)
+	// Mirrors Eloquent's Builder::updateOrCreate -> firstOrCreate, which clones for the lookup
+	// (`(clone $this)->where($attributes)->first()`) so the receiver is left untouched on normal
+	// found/create paths.
+	found, err := r.clone().firstOrInit(dest, attributes, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -2863,7 +2902,11 @@ func (r *OrmBuilder) UpdateOrCreate(dest any, attributes any, values any) error 
 // GORM expressed this as FirstOrInit plus Attrs and Assign; the rules are reproduced here so the three
 // methods above share one lookup.
 func (r *OrmBuilder) firstOrInit(dest any, find any, attrs []any, assigns []any) (bool, error) {
-	query := r.dest(dest)
+	prevDest := r.conditions.dest
+	r.conditions.dest = dest
+	defer func() { r.conditions.dest = prevDest }()
+
+	query := r
 
 	// The fold appends its equalities to the builder's where list; the count before it runs marks
 	// where they start, so assignWhereValues reads back the lookup alone.
@@ -3479,27 +3522,23 @@ func (r *OrmBuilder) usesTimestamps(model any) bool {
 	return !ok || aware.UsesTimestamps()
 }
 
-// WithoutGlobalScopes removes the named scopes; called with no names it removes every scope.
-//
-// Inherent Go limitation: a variadic call cannot distinguish no arguments from an empty slice, so
-// WithoutGlobalScopes() and a call spreading an empty list behave alike here and remove all scopes.
-// Laravel distinguishes them — withoutGlobalScopes() (null) removes all, while
-// withoutGlobalScopes([]) removes none (oracle against illuminate/database v12.55.1: the empty
-// array leaves every scope applied). The empty-slice shape is not expressible through this
-// signature.
-//
-// RemoveScope is the builder-local form of the same intent and the one callers should reach for: a
-// bare WithoutGlobalScopes() records the "*" wildcard, which no scope can be mounted under, while
-// RemoveScope names the scope it drops. The wildcard is what the framework's own no-scope operations
-// use (fresh reads, RawUpdate, Touch); it goes away with the rest of the model-declared global-scope
-// API in favour of naming the built-in scopes.
-func (r *OrmBuilder) WithoutGlobalScopes(names ...string) contractsorm.Query {
+// RemoveAllScopes removes every scope currently mounted on this builder and suppresses both
+// built-in soft-delete predicates, while keeping explicit where, Scopes(...) and OnQuery clauses
+// intact. It is an internal builder helper used by unscoped operations (RawUpdate, Touch, Fresh /
+// Refresh, IncrementOrCreate) rather than a public contractsorm.Query method.
+func (r *OrmBuilder) RemoveAllScopes() contractsorm.Query {
 	conditions := r.conditions
-
-	if len(names) == 0 {
-		names = []string{"*"}
+	for _, mounted := range conditions.scopes {
+		if !slices.Contains(conditions.removedScopes, mounted.name) {
+			conditions.removedScopes = append(conditions.removedScopes, mounted.name)
+		}
 	}
-	conditions.removedScopes = append(conditions.removedScopes, names...)
+	conditions.scopes = nil
+	for _, builtin := range []string{contractsorm.SoftDeletingScope, contractsorm.SoftDeletableHasManyThrough} {
+		if !slices.Contains(conditions.removedScopes, builtin) {
+			conditions.removedScopes = append(conditions.removedScopes, builtin)
+		}
+	}
 
 	return r.setConditions(conditions)
 }
@@ -3607,6 +3646,7 @@ func dropScopeName(names []string, name string) []string {
 }
 
 func (r *OrmBuilder) WithTrashed() contractsorm.Query {
+	r.RemoveScope(contractsorm.SoftDeletingScope)
 	conditions := r.conditions
 	conditions.withTrashed = true
 
@@ -3614,6 +3654,7 @@ func (r *OrmBuilder) WithTrashed() contractsorm.Query {
 }
 
 func (r *OrmBuilder) OnlyTrashed() contractsorm.Query {
+	r.RemoveScope(contractsorm.SoftDeletingScope)
 	conditions := r.conditions
 	conditions.onlyTrashed = true
 
@@ -3704,7 +3745,7 @@ func (r *OrmBuilder) buildConditions() *OrmBuilder {
 	// rebind to the connection a model may declare and hand the query on.
 	query, err := r.refreshConnection()
 	if err != nil {
-		return r.withError(err).(*OrmBuilder)
+		return r.clone().withError(err).(*OrmBuilder)
 	}
 
 	return query
@@ -3850,20 +3891,65 @@ func (r *OrmBuilder) deleted(dest any) error {
 	return err
 }
 
+// needsSoftDeleteScope reports whether the model's built-in SoftDeletingScope predicate will be
+// appended when scopes are applied.
+func (r *OrmBuilder) needsSoftDeleteScope() bool {
+	if r.conditions.softDeleteScopeApplied {
+		return false
+	}
+	if r.conditions.withTrashed || r.conditions.onlyTrashed {
+		return false
+	}
+	if r.scopeRemoved(contractsorm.SoftDeletingScope) || mountsScopeName(r.conditions.scopes, contractsorm.SoftDeletingScope) {
+		return false
+	}
+
+	return r.usesFrameworkSoftDelete()
+}
+
+// hasActiveMountedScopes reports whether the query carries any mounted ApplyScope callback that
+// has not yet been applied or removed.
+func (r *OrmBuilder) hasActiveMountedScopes() bool {
+	if r.conditions.scopesApplied {
+		return false
+	}
+	for _, mounted := range r.conditions.scopes {
+		if !r.scopeRemoved(mounted.name) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// hasPendingScopes reports whether withScopesApplied has any work to do on r: deferred wheres to
+// resolve before soft-delete, a built-in soft-delete predicate to append, or an unremoved mounted
+// scope to run. Mirrors Laravel's `if (! $this->scopes) return $this;` fast path.
+func (r *OrmBuilder) hasPendingScopes() bool {
+	if !r.conditions.softDeleteScopeApplied {
+		if containsDeferredWhere(r.query.State().Wheres) {
+			return true
+		}
+		if r.needsSoftDeleteScope() {
+			return true
+		}
+	}
+
+	return r.hasActiveMountedScopes()
+}
+
 // withScopesApplied runs the scopes the query carries and returns a query carrying what they added,
 // the built-in soft-delete predicate included — Laravel's applyScopes, which every statement runs
-// before it compiles. The scopes are the ones a model registered (addGlobalScopes queues them the
-// way withGlobalScope() registers them) and the ones the caller mounted with ApplyScope; the
-// caller's own Scopes() call is the immediate path (Builder::scopes) and never queues.
-//
-// Each scope starts from what the previous ones produced, which is how GORM chained them onto one
-// statement.
+// before it compiles. When no scopes, soft-delete predicate, or deferred wheres are pending it
+// returns r directly with zero clones (matching Laravel's `if (! $this->scopes) return $this;`);
+// otherwise it clones once (or reuses r when already owned) and applies all pending scopes on that
+// copy.
 func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
-	// Laravel's applyScopes() starts from "clone $this" and applies the scopes to the copy, so the
-	// receiver keeps its own scope list and a second compile from the same query does not append the
-	// scope's clauses a second time. This is the one place a clone is required rather than optional:
-	// the queued scopes are applied per compiled statement.
-	query := r.clone()
+	if !r.hasPendingScopes() {
+		return r
+	}
+
+	query := r.cloneOwned()
 	scopes := query.conditions.scopes
 	// The list stays on the copy: it is what mountsScopeName reads to answer whether one of the
 	// built-in names was registered by hand, and the copy's own compiles must see the same answer.
@@ -3912,18 +3998,24 @@ func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
 				continue
 			}
 
-			query = query.applyScope(mounted.scope)
+			// Clear owned while inside user scope code so any nested terminal call the scope runs
+			// on q (e.g. q.Count() or q.Exists()) isolates itself instead of mutating query.
+			wasOwned := query.owned
+			query.owned = false
+			next := query.applyScope(mounted.scope)
+			if next == query {
+				next.owned = wasOwned
+			}
+			query = next
 		}
 
-		// A scope that handed back a query of its own — rather than the query it was given — carries
-		// conditions of its own, so the applied marker is set again on what the chain ended with.
+		// A scope that handed back a query of its own — rather than the query it was given — may
+		// still be held by the caller, so clone it before marking scopesApplied.
+		if !query.owned {
+			query = query.cloneOwned()
+		}
 		query.conditions.scopesApplied = true
 	}
-
-	// A scope may queue eager loads, and Laravel runs the eager-load pass from the builder
-	// applyScopes returned ($builder = $this->applyScopes() in get()/first()). This receiver is
-	// that builder here, so fold the scoped list back onto it before the scoped copy is dropped.
-	r.conditions.eagerLoad = query.conditions.eagerLoad
 
 	return query
 }
@@ -4043,6 +4135,23 @@ func (r *OrmBuilder) dest(value any) *OrmBuilder {
 	return r.setConditions(conditions)
 }
 
+// withDest binds value as the statement destination without deep-cloning r. When r is already an
+// owned copy it mutates in place; otherwise it returns a shallow handle sharing r.query so
+// compileBuilder decides whether any clone is needed.
+func (r *OrmBuilder) withDest(value any) *OrmBuilder {
+	if r.owned {
+		r.conditions.dest = value
+
+		return r
+	}
+
+	shallow := *r
+	shallow.conditions.dest = value
+	shallow.owned = false
+
+	return &shallow
+}
+
 func (r *OrmBuilder) forceDeleting(dest any) error {
 	if !hasID(dest) {
 		return nil
@@ -4147,11 +4256,13 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 	// Handing the receiver's builder over as-is compiles the statement with the source connection's
 	// grammar and processor: a MySQL-built builder then renders backticks on Postgres and an insert
 	// that expected no RETURNING loses its key.
-	query = query.clone()
-	query.conditions = r.conditions.clone()
-	query.query = r.query.RebindGrammar(query.queryGrammar, query.components.Processor, query.dbConfig.Driver)
+	rebound := *query
+	rebound.owned = true
+	rebound.conditions = r.conditions.clone()
+	rebound.inverseChaperone = r.inverseChaperone
+	rebound.query = r.query.RebindGrammar(rebound.queryGrammar, rebound.components.Processor, rebound.dbConfig.Driver)
 
-	return query, nil
+	return &rebound, nil
 }
 
 func (r *OrmBuilder) restored(dest any) error {
@@ -4252,15 +4363,29 @@ func (r *OrmBuilder) Clone() contractsorm.Query {
 }
 
 // clone returns a query that shares the receiver's connection and scope but owns its conditions, so
-// changing the copy leaves the original alone. It is the isolation primitive the execution paths use:
-// dest(), the global-scope folding and the temporary clauses a compiled statement needs all start
-// from a clone, which is what the copy-on-set semantics used to give them for free.
+// changing the copy leaves the original alone. The returned copy always has owned=false so it is
+// safe to expose to callers (Clone, ToSql snapshots, lookup copies).
 func (r *OrmBuilder) clone() *OrmBuilder {
 	query := *r
+	query.owned = false
 	query.conditions = r.conditions.clone()
 	query.query = r.query.Clone()
 
 	return &query
+}
+
+// cloneOwned returns an internal private copy dedicated to compiling and executing a single
+// statement. When r is already owned it is returned directly, preventing cascaded clones across
+// withScopesApplied, compileBuilder, and ToSql helpers.
+func (r *OrmBuilder) cloneOwned() *OrmBuilder {
+	if r.owned {
+		return r
+	}
+
+	query := r.clone()
+	query.owned = true
+
+	return query
 }
 
 func (r *OrmBuilder) updating(dest any) (any, error) {
@@ -4373,44 +4498,25 @@ func (r *OrmBuilder) assignUpdatedValues(assignments map[string]any) error {
 	return nil
 }
 
-// countColumns returns the column a count reduces: the one column the query selects, or every row.
+// countColumns returns the column a count reduces: the one column the query selects (with any
+// trailing alias stripped so Select("name as n").Count() compiles count("name")), or every row.
 //
 // Counting a single selected column is what the caller asked for by selecting it. With DISTINCT it
 // becomes count(distinct column) rather than a leading DISTINCT over count(*), which would count every
-// row instead.
+// row instead. With several select columns there is nothing to trim: the count ignores them and
+// reduces the whole row with *.
 func countColumns(query *OrmBuilder) []any {
-	var stringColumns []string
-	for _, item := range query.query.Selects() {
-		if col, ok := item.(string); ok {
-			stringColumns = append(stringColumns, col)
+	columns := selectStringColumns(query.query.Selects())
+	if len(columns) == 1 {
+		col := columns[0]
+		if fields := strings.Fields(col); len(fields) > 1 {
+			col = fields[0]
 		}
-	}
-	if len(stringColumns) == 1 {
-		return []any{stringColumns[0]}
+
+		return []any{col}
 	}
 
 	return []any{"*"}
-}
-
-func buildSelectForCount(query *OrmBuilder) *OrmBuilder {
-
-	// A single select column that carries a rename ("name as n") cannot be counted as it stands — the
-	// count would come out count(name as n) — so the alias is trimmed back to its bare column first.
-	// This shape appears when Paginate builds its count.
-	// With several select columns there is nothing to trim: the count ignores them and reduces the
-	// whole row with *.
-	// For example: Select("name as n").Count() counts the name column, while Select("name", "age as a").Count() counts *.
-	columns := selectStringColumns(query.query.Selects())
-	if len(columns) == 1 && str.Of(columns[0]).Trim().Contains(" ") {
-		query.query.SetSelects([]any{str.Of(columns[0]).Split(" ")[0]})
-	}
-
-	// The count a paginator runs never orders or bounds the rows it counts: Laravel builds it on a
-	// clone without the orders, limit and offset (Builder::runPaginationCountQuery), so an ordered or
-	// limited query still counts every matching row.
-	query.query.CloneWithout("orders", "limit", "offset")
-
-	return query.buildConditions()
 }
 
 func filterFindConditions(conds ...any) error {

@@ -126,11 +126,8 @@ func TestRelated_MorphTo_LazyFirst_PointerMorphPairResolves(t *testing.T) {
 
 	require.Equal(t, 1, recorder.count())
 	last := recorder.last(t)
-	// Oracle: `select * from "ghost_relateds" where "ghost_relateds"."id" = ? limit 1`. compileFirst
-	// additionally orders by the model's key when the caller gave none — this ORM's deterministic
-	// first() convention — so the statement is asserted around the oracle part.
-	assert.True(t, strings.HasPrefix(last.sql, `select * from "morph_parent_like_posts" where "morph_parent_like_posts"."id" = ?`), last.sql)
-	assert.True(t, strings.HasSuffix(last.sql, "limit 1"), last.sql)
+	// Oracle: `select * from "ghost_relateds" where "ghost_relateds"."id" = ? limit 1`.
+	assert.Equal(t, `select * from "morph_parent_like_posts" where "morph_parent_like_posts"."id" = ? limit 1`, last.sql)
 	assert.Equal(t, []driver.Value{"42"}, last.args)
 }
 

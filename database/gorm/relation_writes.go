@@ -952,9 +952,12 @@ func (r *OrmBuilder) insertPivotRows(table string, rows []map[string]any) error 
 // another does not, and the grammar would otherwise key the whole statement off the first row and drop
 // the later column, losing its value on the rows that do not carry it in the same position.
 func (r *OrmBuilder) pivotInsertStatement(rows []map[string]any) (string, []any, error) {
-	builder, err := r.newBuilder()
+	builder, restore, err := r.compileBuilder(compileModeWrite, false)
 	if err != nil {
 		return "", nil, err
+	}
+	if restore != nil {
+		defer restore()
 	}
 
 	statement, bindings := builder.ToInsertSQL(uniformInsertRecords(rows))

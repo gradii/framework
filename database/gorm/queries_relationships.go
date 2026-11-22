@@ -610,22 +610,25 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 		appendWhereClauses(builder, relationScoped.query)
 	}
 
-	// The removals the relation's default query and the caller's closure recorded land on one
-	// subquery builder, the way Laravel merges the relation's removedScopes into the closure's
-	// builder, so both govern the related model's scopes inside the exists body.
-	removals := scopeRemovalsOf(relationScoped).merge(scopeRemovalsOf(callbackScoped))
+	// The scopes and removals the relation's default query and the caller's closure recorded land
+	// on one subquery layer so OnQuery mounts, callback mounts, and removals compose identically to
+	// top-level builders.
+	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
 
-	// Laravel applies the related model's deferred global scopes in registration order: the
-	// SoftDeletingScope first (the SoftDeletes trait boots before the model's own scopes), then each
-	// user scope - the order the oracle pins (/tmp/r13/scope_removal_probe5.php G1:
-	// `... and "sr_posts"."deleted_at" is null and "published" = ?`).
-	r.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
-	r.applyRelatedGlobalScopes(builder, relatedQualifier, desc.RelatedModel, removals)
+	// Built-in SoftDeletingScope runs first (unless removed or replaced by a mount under the same
+	// name), then each builder-local scope mounted on this subquery layer, then the through
+	// soft-delete predicate.
+	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
+		r.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
+	}
+	builder, removals = r.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
 
 	// A soft-deletable through model filters the through table inside the existence body too, after
 	// the related predicate - performJoin adds its named scope to the existence subquery (oracle,
 	// /tmp/r10/through_softdelete_probe.php N12/N13). A no-op for every non-through kind.
-	r.applySubqueryThroughSoftDelete(builder, desc.ThroughTable, desc.ThroughModel, removals)
+	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletableHasManyThrough) {
+		r.applySubqueryThroughSoftDelete(builder, desc.ThroughTable, desc.ThroughModel, removals)
+	}
 
 	// addHasWhere merges the relation query's own constraints - the wherePivot scopes - into the
 	// existence query after the caller's closure ran, so the pivot filter binds last, after a
@@ -676,9 +679,11 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 	if relationScoped != nil {
 		appendWhereClauses(builder, relationScoped.query)
 	}
-	removals := scopeRemovalsOf(relationScoped).merge(scopeRemovalsOf(callbackScoped))
-	r.applySubquerySoftDelete(builder, desc.RelatedTable, desc.RelatedModel, removals)
-	r.applyRelatedGlobalScopes(builder, desc.RelatedTable, desc.RelatedModel, removals)
+	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
+	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
+		r.applySubquerySoftDelete(builder, desc.RelatedTable, desc.RelatedModel, removals)
+	}
+	builder, _ = r.applySubqueryMountedScopes(builder, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
 
 	return builder
 }
@@ -1238,7 +1243,7 @@ func morphNullApplies(operator string, count int) bool {
 // trashed or scope-excluded parents still contribute their types, exactly as they do in Laravel.
 func (r *OrmBuilder) distinctMorphTypes(parent any, desc *relationDescriptor) ([]string, error) {
 	values := []any{}
-	read := r.relatedQuery(parent).WithoutGlobalScopes().WithTrashed().Distinct(desc.MorphTypeColumn)
+	read := r.relatedQuery(parent).RemoveScope(contractsorm.SoftDeletingScope).WithTrashed().Distinct(desc.MorphTypeColumn)
 	if err := read.Pluck(desc.MorphTypeColumn, &values); err != nil {
 		return nil, err
 	}
@@ -1331,9 +1336,11 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	if relationScoped != nil {
 		appendWhereClauses(builder, relationScoped.query)
 	}
-	removals := scopeRemovalsOf(relationScoped).merge(scopeRemovalsOf(callbackScoped))
-	r.applySubquerySoftDelete(builder, relatedTable, relatedModel, removals)
-	r.applyRelatedGlobalScopes(builder, relatedTable, relatedModel, removals)
+	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
+	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
+		r.applySubquerySoftDelete(builder, relatedTable, relatedModel, removals)
+	}
+	builder, _ = r.applySubqueryMountedScopes(builder, relatedTable, relatedModel, "", mountedScopes, removals)
 
 	return builder
 }
@@ -1400,8 +1407,8 @@ func (r *OrmBuilder) relatedChild(table string, column string, values []any) *Or
 // soft-delete predicate and its remaining global scopes honour it the way Laravel's subquery builder
 // does. Laravel runs the closure on the subquery (Builder::has -> callScope) and merges the relation's
 // own removals (addHasWhere -> mergeConstraintsFrom -> withoutGlobalScopes($from->removedScopes())),
-// so both sets land on one builder and every deferred scope is applied on top of them: a name (or the
-// port's "*" for withoutGlobalScopes()) drops exactly that scope, and withTrashed() and onlyTrashed()
+// so both sets land on one builder and every deferred scope is applied on top of them: a name
+// recorded by RemoveScope drops exactly that scope, and withTrashed() and onlyTrashed()
 // drop the SoftDeletingScope - onlyTrashed's own "is not null" is a where its call wrote, a deferred
 // entry rendered at the call's position by finishSubqueryScope, not a scope.
 type subqueryScopeRemovals struct {
@@ -1410,10 +1417,9 @@ type subqueryScopeRemovals struct {
 	onlyTrashed bool
 }
 
-// removes reports whether the named scope was removed - by its own name or, through the port's "*"
-// wildcard, by a withoutGlobalScopes() that dropped every scope.
+// removes reports whether the named scope was removed via RemoveScope.
 func (s subqueryScopeRemovals) removes(name string) bool {
-	return slices.Contains(s.names, "*") || slices.Contains(s.names, name)
+	return slices.Contains(s.names, name)
 }
 
 // scopeRemovalsOf collects the removal state a relation callback or OnQuery left on its scoped
@@ -1476,7 +1482,7 @@ func (r *OrmBuilder) applySubquerySoftDelete(builder *querybuilder.Builder, tabl
 // applySubqueryThroughSoftDelete adds a soft-deletable through model's "not soft deleted" predicate
 // inside an existence subquery. Laravel registers it as the named "SoftDeletableHasManyThrough"
 // global scope (HasOneOrManyThrough::performJoin), so - exactly as on the main path
-// (applyThroughSoftDelete) - a removal of that name or the "*" wildcard withoutGlobalScopes() drops
+// (applyThroughSoftDelete) - removing that name via RemoveScope / WithTrashedParents drops
 // it, while a withTrashed()/onlyTrashed() or a SoftDeletingScope removal leaves it in place: those
 // target the related model's scope alone. Oracle (illuminate/database v12.55.1, real sqlite,
 // /tmp/g13b_v/probeC.php): the whereHas body carries `... and "tc_posts"."deleted_at" is null and
@@ -1500,106 +1506,88 @@ func (r *OrmBuilder) applySubqueryThroughSoftDelete(builder *querybuilder.Builde
 	builder.WhereNull(table+"."+column, core.BooleanAnd, false)
 }
 
-// applyRelatedGlobalScopes folds the related model's global scopes into an existence subquery.
-// Laravel builds the subquery from `$relation->getRelated()->newQueryWithoutRelationships()`, a
-// fresh query whose global scopes are registered, and toBase() applies them inside the subquery;
-// the parent's own scope removals do not reach them. The scopes land after the correlation and the
-// relation's constraints, each in its declaration order - the order addGlobalScopes gives the
-// scopes of a top-level query - and each is regrouped the way the callScope addGlobalScopes runs it,
-// so a scope's or-chain becomes its own nested group before the next scope's clauses land.
-//
-// table is the qualifier the subquery reads the related model under, as for applySubquerySoftDelete:
-// an onlyTrashed a scope calls is Laravel's macro running inside callScope after SoftDeletingScope
-// already applied, so its whereNotNull lands among the scope's own wheres at the call position and
-// the "is null" stays; a whereHas the scope calls correlates to the related model the same way. Both
-// are deferred entries on the scope's query, rendered in place against the related model before the
-// scope's wheres move onto the subquery (oracle, illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/r15b-verify-probes/paths.php E1,
-// E2, E3 and /Users/dog/.claude/jobs/013c27a0/tmp/r15b-verify-probes/related_scope.php E5, E7, E8: whereHas('tposts') over a scope
-// where('id', '>', 0)->onlyTrashed() compiles `... and "sd_posts"."deleted_at" is null and "id" > ?
-// and "sd_posts"."deleted_at" is not null`).
-func (r *OrmBuilder) applyRelatedGlobalScopes(builder *querybuilder.Builder, table string, relatedModel any, removals subqueryScopeRemovals) {
-	scopes := relatedGlobalScopes(relatedModel)
-	if len(scopes) == 0 {
-		return
+// mergeSubqueryScopes combines the builder-local scopes and removals recorded on a relation's
+// default query (OnQuery) and the caller's existence/aggregate callback for one subquery layer.
+// OnQuery runs first, so the callback's RemoveScope drops a scope OnQuery mounted, and the
+// callback's ApplyScope replaces or appends to OnQuery's mounts and clears any earlier removal of
+// that name.
+func mergeSubqueryScopes(relationScoped, callbackScoped *OrmBuilder) ([]mountedScope, subqueryScopeRemovals) {
+	removals := scopeRemovalsOf(relationScoped)
+	var scopes []mountedScope
+	if relationScoped != nil {
+		scopes = append(scopes, relationScoped.conditions.scopes...)
+	}
+	if callbackScoped != nil {
+		cbRemovals := scopeRemovalsOf(callbackScoped)
+		removals = removals.merge(cbRemovals)
+		for _, name := range cbRemovals.names {
+			scopes = removeMountedScope(scopes, name)
+		}
+		for _, mounted := range callbackScoped.conditions.scopes {
+			scopes = setMountedScope(scopes, mounted.name, mounted.scope)
+			removals.names = dropScopeName(removals.names, mounted.name)
+		}
 	}
 
-	scoped := r.fresh()
-	scopedWhereCount := 0
-	scopedBindingCount := 0
-	for _, globalScope := range scopes {
-		// A scope the relation's default query or the caller's closure removed by name - or, for the
-		// "*" wildcard withoutGlobalScopes(), every scope - is skipped, the way withoutGlobalScope
-		// unsets it before the deferred scopes apply.
-		if removals.removes(globalScope.Name) {
-			continue
-		}
-
-		originalWhereCount := len(builder.State().Wheres)
-
-		if returned, ok := globalScope.Scope(scoped).(*OrmBuilder); ok {
-			scoped = returned
-		}
-
-		// Flush after each scope so the next one's clauses land after the previous one's, the order
-		// withScopesApplied gives the scopes of a top-level query.
-		scoped = scoped.flushWheres()
-
-		// The deferred entries this scope wrote - an onlyTrashed's "is not null", a whereHas's exists
-		// - render in place against the related model, before the scope's wheres move onto the
-		// subquery and are regrouped.
-		if err := scoped.resolveDeferredWheres(scoped.query, deferredWhereScope{parent: relatedModel, trashedTable: table}); err != nil {
-			r.keepFirstError(err)
-		}
-
-		// The scope starts from what the previous scopes produced - addGlobalScopes reuses its
-		// query per scope - so only the wheres it added move onto the subquery now.
-		allWheres := scoped.query.State().Wheres
-		addedWheres := allWheres[scopedWhereCount:]
-		scopedWhereCount = len(allWheres)
-		if len(addedWheres) == 0 {
-			continue
-		}
-
-		allBindings := scoped.query.State().Bindings["where"]
-		addedBindings := allBindings[scopedBindingCount:]
-		scopedBindingCount = len(allBindings)
-
-		builder.State().Wheres = append(builder.State().Wheres, addedWheres...)
-		_ = builder.AddBinding(addedBindings, "where")
-
-		if len(builder.State().Wheres) > originalWhereCount {
-			addNewWheresWithinGroupIn(builder, originalWhereCount)
-		}
-	}
+	return scopes, removals
 }
 
-// relatedGlobalScopes resolves the global scopes - name and callback - a related model declares, in
-// declaration order. Nil when the model declares none or is not a global-scope model.
-func relatedGlobalScopes(relatedModel any) []contractsorm.GlobalScope {
-	if relatedModel == nil {
-		return nil
+// applySubqueryMountedScopes runs the builder-local scopes mounted on this subquery layer directly
+// against builder, in mount order, after the built-in soft-delete predicate. Each scope runs on an
+// OrmBuilder wrapping builder with relatedModel and selfAlias so its wheres, deferred OnlyTrashed /
+// WhereHas entries, and boolean regrouping (addNewWheresWithinGroup) all operate on the full
+// subquery builder with no incremental where-slice copying.
+func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, table string, relatedModel any, selfAlias string, scopes []mountedScope, removals subqueryScopeRemovals) (*querybuilder.Builder, subqueryScopeRemovals) {
+	if len(scopes) == 0 {
+		return builder, removals
 	}
 
-	model, err := modelToStruct(relatedModel)
-	if err != nil {
-		return nil
+	subQuery := r.fresh()
+	subQuery.query = builder
+	subQuery.conditions.model = relatedModel
+	subQuery.conditions.existenceAlias = selfAlias
+	subQuery.conditions.scopes = append([]mountedScope(nil), scopes...)
+	subQuery.conditions.removedScopes = append([]string(nil), removals.names...)
+	subQuery.conditions.withTrashed = removals.withTrashed
+	subQuery.conditions.onlyTrashed = removals.onlyTrashed
+	subQuery.conditions.scopesApplied = true
+	subQuery.conditions.softDeleteScopeApplied = true
+
+	for _, mounted := range scopes {
+		if subQuery.scopeRemoved(mounted.name) {
+			continue
+		}
+
+		originalWhereCount := len(subQuery.query.State().Wheres)
+
+		if returned, ok := mounted.scope(subQuery).(*OrmBuilder); ok {
+			subQuery = returned
+		}
+
+		subQuery = subQuery.flushWheres()
+		if err := subQuery.resolveDeferredWheres(subQuery.query, deferredWhereScope{
+			parent:         relatedModel,
+			trashedTable:   table,
+			existenceAlias: selfAlias,
+		}); err != nil {
+			r.keepFirstError(err)
+		}
+		if subQuery.conditions.err != nil {
+			r.keepFirstError(subQuery.conditions.err)
+		}
+
+		if len(subQuery.query.State().Wheres) > originalWhereCount {
+			subQuery.addNewWheresWithinGroup(originalWhereCount)
+		}
 	}
 
-	modelWithGlobalScopes, ok := model.(contractsorm.ModelWithGlobalScopes)
-	if !ok {
-		return nil
+	updatedRemovals := subqueryScopeRemovals{
+		names:       append([]string(nil), subQuery.conditions.removedScopes...),
+		withTrashed: subQuery.conditions.withTrashed,
+		onlyTrashed: subQuery.conditions.onlyTrashed,
 	}
 
-	modelGlobalScopes := modelWithGlobalScopes.GlobalScopes()
-	if len(modelGlobalScopes) == 0 {
-		return nil
-	}
-
-	// The scopes keep their declaration order - the order a model lists them in, which is the order
-	// addGlobalScopes applies a top-level query's scopes in.
-	// The names travel with the scopes: a removal names a scope by its key, the way
-	// withoutGlobalScope unsets $builder->scopes[$name] before the deferred scopes apply.
-	return append([]contractsorm.GlobalScope(nil), modelGlobalScopes...)
+	return subQuery.query, updatedRemovals
 }
 
 // subqueryBuilder starts a framework builder for a correlated subquery over table.

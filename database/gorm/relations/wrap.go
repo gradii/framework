@@ -718,11 +718,28 @@ func (r *relationQuery) Is(model any) bool {
 // IsNot is the negation of Is, mirroring ComparesRelatedModels::isNot.
 func (r *relationQuery) IsNot(model any) bool { return !r.Is(model) }
 
-// RawUpdate updates the related rows without global scopes, mirroring Relation::rawUpdate: the
-// constrained update runs on an independent handle so dropping the scopes never reaches the
-// relation object's own builder.
+// RawUpdate updates the related rows without builder-mounted or built-in soft-delete scopes,
+// mirroring Relation::rawUpdate: the constrained update runs on an independent handle so dropping
+// the scopes never reaches the relation object's own builder.
 func (r *relationQuery) RawUpdate(attrs map[string]any) (*dbcontract.Result, error) {
-	return r.cloneForWrite().WithoutGlobalScopes().Update(attrs)
+	return removeAllScopesForWrite(r.cloneForWrite()).Update(attrs)
+}
+
+// queryWithRemoveAllScopes is the internal capability an OrmBuilder implements to clear every
+// mounted scope and suppress both built-in soft-delete predicates on a write copy without exposing
+// a wildcard removal API on contractsorm.Query.
+type queryWithRemoveAllScopes interface {
+	RemoveAllScopes() contractsorm.Query
+}
+
+// removeAllScopesForWrite clears mounted and built-in soft-delete scopes on q while keeping
+// explicit where, Scopes(...) and OnQuery clauses intact.
+func removeAllScopesForWrite(q contractsorm.Query) contractsorm.Query {
+	if unscoper, ok := q.(queryWithRemoveAllScopes); ok {
+		return unscoper.RemoveAllScopes()
+	}
+
+	return q.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 }
 
 // cloneForWrite returns an independent handle of the object's builder when it carries the
@@ -782,7 +799,7 @@ func (r *relationQuery) Touch(column ...string) (*dbcontract.Result, error) {
 		name = resolved
 	}
 
-	return r.cloneForWrite().WithoutGlobalScopes().Update(map[string]any{name: carbon.Now().StdTime()})
+	return removeAllScopesForWrite(r.cloneForWrite()).Update(map[string]any{name: carbon.Now().StdTime()})
 }
 
 // kindSupportsPartialRelations reports whether the kind carries Eloquent's

@@ -14,9 +14,9 @@ import (
 // fold, the pivot chain) are written straight onto that builder when they are called.
 //
 // What remains falls into three groups:
-//   - ORM state: the model and destination, the eager loads, the queued global scopes, the
+//   - ORM state: the model and destination, the eager loads, the mounted scopes and removals, the
 //     write-path filters (omit, pendingAttributes) and switches (useWritePdo, withoutEvents,
-//     withoutGlobalScopes, withoutTimestamps, withoutTouch, withTrashed, onlyTrashed), and the
+//     withoutTimestamps, withoutTouch, withTrashed, onlyTrashed), and the
 //     error a rejected condition carries;
 //   - deferred, model-dependent select expressions: selectSubs (WithCount and the like), rendered
 //     at compile time when the parent model is known;
@@ -42,19 +42,17 @@ type Conditions struct {
 	// withZero names the columns a struct write carries even when the field holds its zero value;
 	// "*" names every column. See OrmBuilder.WithZero.
 	withZero []string
-	// scopes carries the scopes mounted on this builder, in mount order: ApplyScope mounts a
-	// caller's scope under a name of its own, and a model's registered global scopes queue here when
-	// a statement is prepared (addGlobalScopes) — the two shapes Laravel's withGlobalScope()
-	// registration has. The name is the scope's identity: mounting it again replaces the callback in
-	// place and RemoveScope drops it. They run when the statement compiles (withScopesApplied), after
-	// the built-in soft-delete predicates. The caller's own Scopes() call applies immediately
-	// (Builder::scopes) and never lands here.
+	// scopes carries the scopes mounted on this builder via ApplyScope, in mount order — the
+	// builder-local form of Laravel's withGlobalScope(). The name is the scope's identity: mounting
+	// it again replaces the callback in place and RemoveScope drops it. They run when the statement
+	// compiles (withScopesApplied), after the built-in soft-delete predicates. The caller's own
+	// Scopes() call applies immediately (Builder::scopes) and never lands here.
 	scopes []mountedScope
-	// scopesApplied marks a query whose queued scopes have already been folded in by
+	// scopesApplied marks a query whose mounted scopes have already been folded in by
 	// withScopesApplied. Eloquent applies a builder's scopes once per terminal call
 	// (applyScopes), and the reads that apply them before the onceWithColumns decision — pluck,
 	// value, valueOrFail and get($columns) — then run their statement from the scoped copy, so a
-	// second addGlobalScopes on that copy must not queue the model's scopes again.
+	// second compile on that copy must not apply the scopes again.
 	scopesApplied bool
 	// softDeleteScopeApplied marks a query whose built-in soft-delete scope has already been applied
 	// by withScopesApplied: the deferred where entries recorded so far are rendered in place and the
@@ -68,11 +66,11 @@ type Conditions struct {
 	oneOfMany              *oneOfManyConfig
 	useWritePdo            bool
 	withoutEvents          bool
-	// removedScopes records the scope removals the builder was asked for, in call order: RemoveScope
-	// and WithoutGlobalScopes, whose bare call records the "*" wildcard for every scope. A removal is
-	// recorded even when nothing is mounted under that name yet, so a removal expressed before the
-	// statement is prepared still governs the automatic mounts — the built-in soft-delete predicates
-	// — and the scopes a later step queues.
+	// removedScopes records the scope removals the builder was asked for via RemoveScope (or
+	// internal unscoped writes), in call order. A removal is recorded even when nothing is mounted
+	// under that name yet, so a removal expressed before the statement is prepared still governs the
+	// automatic mounts — the built-in soft-delete predicates — until cleared by a later ApplyScope
+	// for the same name.
 	removedScopes []string
 	// withoutTimestamps counts the active WithoutTimestamps scopes: automatic created_at / updated_at
 	// stamping is withheld while positive, so nested scopes keep the suspension active and each scope
@@ -271,10 +269,10 @@ func selectStringColumns(selectItems []any) []string {
 	return columns
 }
 
-// mountedScope is one scope mounted on a builder: the name identifies it — RemoveScope and
-// WithoutGlobalScopes take the same name — and the callback constrains every query the scope is
-// applied to. It is the Go form of Laravel's withGlobalScope($name, $scope) entry in
-// $builder->scopes, kept as an ordered list so the mount order is the application order.
+// mountedScope is one scope mounted on a builder: the name identifies it — RemoveScope takes the
+// same name — and the callback constrains every query the scope is applied to. It is the Go form of
+// Laravel's withGlobalScope($name, $scope) entry in $builder->scopes, kept as an ordered list so
+// the mount order is the application order.
 type mountedScope struct {
 	name  string
 	scope func(contractsorm.Query) contractsorm.Query

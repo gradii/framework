@@ -54,7 +54,7 @@ func (t *hasOneOrManyThroughRelation) WithDefault(value any) contractsorm.HasOne
 // `with(['posts' => fn ($q) => $q->withTrashedParents()])` drops it too; and a through model with
 // no soft-delete field has no such scope, so the call is a no-op (§F7/plainPosts).
 func (t *hasOneOrManyThroughRelation) WithTrashedParents() contractsorm.HasOneThroughRelation {
-	t.rebuild(t.Builder.WithoutGlobalScopes(contractsorm.SoftDeletableHasManyThrough))
+	t.rebuild(t.Builder.RemoveScope(contractsorm.SoftDeletableHasManyThrough))
 
 	return t
 }

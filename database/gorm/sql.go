@@ -21,6 +21,15 @@ import (
 // framework's own query builder, which already owns the grammars, and leaves execution as the only
 // thing still borrowed.
 
+// compileMode selects which compile-time rewrites and grammar-mutation guards compileBuilder applies.
+type compileMode uint8
+
+const (
+	compileModeSelect    compileMode = iota // SELECT with pivot/through read select rewrites
+	compileModeRawSelect                    // SELECT without pivot/through read select rewrites (exists, cursor paginate, pagination count, aggregate)
+	compileModeWrite                        // INSERT / UPDATE / DELETE / UPSERT
+)
+
 // compileSelect renders the query as a select statement.
 //
 // A raw statement is used as given: the caller wrote the whole thing, so none of the query's own
@@ -30,20 +39,13 @@ func (r *OrmBuilder) compileSelect() (string, []any, error) {
 		return fmt.Sprint(raw.query), raw.args, nil
 	}
 
-	builder, err := r.newBuilder()
+	builder, restore, err := r.compileBuilder(compileModeSelect, false)
 	if err != nil {
 		return "", nil, err
 	}
-
-	// A many-to-many relation read wears its own select list — the related columns plus the pivot
-	// columns aliased pivot_<column> — the way BelongsToMany::shouldSelect gives get()/first()/
-	// sole()/find()/cursor() theirs (and prepareQueryBuilder gives chunk()/each()/lazy()).
-	r.applyPivotReadSelect(builder)
-
-	// A through relation read wears its own select list — the related columns plus the
-	// laravel_through_key alias — the way HasOneOrManyThrough::shouldSelect gives get()/first()/
-	// cursor()/find() theirs.
-	r.applyThroughReadSelect(builder)
+	if restore != nil {
+		defer restore()
+	}
 
 	sql, bindings := builder.ToSelectSQL()
 	if err := builder.Error(); err != nil {
@@ -59,16 +61,18 @@ func (r *OrmBuilder) compileSelect() (string, []any, error) {
 // read wears its select rewrite here - the through read keeps the builder's own select list rather
 // than the laravel_through_key alias, and the pivot read drops its alias list (oracle: exists() on a
 // through relation compiles `select exists(select * from "tsd_posts" inner join "tsd_users" ...) as
-// "exists"`). The statement is compiled from newBuilder's copy, so the query itself is left as it was.
-// A raw statement is used as given.
+// "exists"`). The query itself is left as it was. A raw statement is used as given.
 func (r *OrmBuilder) compileExists() (string, []any, error) {
 	if raw := r.conditions.raw; raw != nil {
 		return fmt.Sprint(raw.query), raw.args, nil
 	}
 
-	builder, err := r.newBuilder()
+	builder, restore, err := r.compileBuilder(compileModeRawSelect, false)
 	if err != nil {
 		return "", nil, err
+	}
+	if restore != nil {
+		defer restore()
 	}
 
 	sql, bindings := builder.ToExistsSQL()
@@ -79,65 +83,34 @@ func (r *OrmBuilder) compileExists() (string, []any, error) {
 	return sql, bindings, nil
 }
 
-// compileFirst renders the query as the single-row select First uses: the model's primary key
-// orders it when the caller asked for no order, and one row is returned.
-func (r *OrmBuilder) compileFirst() (string, []any, error) {
-	if len(r.query.State().Orders) == 0 {
-		if column := r.primaryKeyColumn(); column != "" {
-			r.query.OrderByRaw(column, nil)
+// compileAggregate renders the query as an aggregate select, such as a count.
+func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, []any, error) {
+	builder, _, err := r.compileBuilder(compileModeRawSelect, true)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// Mirror Builder::aggregate() in place on the single owned clone: with neither unions nor
+	// havings, drop the select list and its bindings so a subselect binding cannot outnumber the
+	// placeholders left in the SQL; with unions or havings, keep the select list inside the derived
+	// table (trimming a single aliased string column for Count so the outer count column matches).
+	if len(builder.State().Unions) == 0 && len(builder.State().Havings) == 0 {
+		builder.SetSelects(nil)
+		if _, ok := builder.State().Bindings["select"]; ok {
+			builder.State().Bindings["select"] = []any{}
+		}
+	} else if function == "count" {
+		selected := selectStringColumns(builder.Selects())
+		if len(selected) == 1 {
+			if fields := strings.Fields(selected[0]); len(fields) > 1 {
+				builder.SetSelects([]any{fields[0]})
+			}
 		}
 	}
 
-	r.query.Limit(1)
+	builder.SetAggregate(function, columns)
 
-	sql, bindings, err := r.compileSelect()
-	if err != nil {
-		return "", nil, err
-	}
-
-	return sql, bindings, nil
-}
-
-// compileFind renders the read Find performs. Laravel's find($id) is whereKey($id)->first(): the
-// scalar form reads one row and its statement carries `limit 1` with no ordering — unlike first(),
-// which this ORM also orders by the model's key. A key list or a caller's own conditions keep the
-// query's shape, so findMany's get() stays unlimited.
-func (r *OrmBuilder) compileFind(conds []any) (string, []any, error) {
-	if isScalarFindKey(conds) {
-		r.query.Limit(1)
-	}
-
-	return r.compileSelect()
-}
-
-// primaryKeyColumn returns the model's first primary key column, qualified by its table, or "" when
-// the model declares none.
-func (r *OrmBuilder) primaryKeyColumn() string {
-	model := r.parentModel()
-	if model == nil {
-		return ""
-	}
-
-	schema, err := parseSchema(model)
-	if err != nil || len(schema.PrimaryFields) == 0 {
-		return ""
-	}
-
-	return r.ident(schema.Table, schema.PrimaryFields[0].DBName)
-}
-
-// compileAggregate renders the query as an aggregate select, such as a count.
-func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, []any, error) {
-	builder, err := r.newBuilder()
-	if err != nil {
-		return "", nil, err
-	}
-
-	// ToAggregateSQL mirrors Builder::aggregate(): with neither unions nor havings it drops the select
-	// list and, with it, the select bindings a subselect contributed, so the bindings handed to the
-	// executor match the placeholders left in the SQL. SetAggregate + ToSelectSQL compiled the same SQL
-	// but leaked those bindings.
-	sql, bindings := builder.ToAggregateSQL(core.Aggregate{Function: function, Columns: columns})
+	sql, bindings := builder.ToSelectSQL()
 	if err := builder.Error(); err != nil {
 		return "", nil, err
 	}
@@ -155,13 +128,51 @@ func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, [
 // model's soft-delete predicate counts the same way.
 func (r *OrmBuilder) compileDelete() (string, []any, error) {
 	query := r.withScopesApplied()
+	hadDeferredConstraint := holdsDeferredConstraint(query.query.State().Wheres)
 
-	builder, err := query.newBuilder()
+	builder, _, err := query.compileBuilder(compileModeWrite, true)
 	if err != nil {
 		return "", nil, err
 	}
 
-	if !query.applyDeleteKeyWhere(builder) && !query.hasWhereConditions(builder) {
+	if !query.applyDeleteKeyWhere(builder) && !query.hasWhereConditions(builder, hadDeferredConstraint) {
+		return "", nil, errors.OrmMissingWhereClause
+	}
+
+	sql, bindings := builder.ToDeleteSQL()
+	if err := builder.Error(); err != nil {
+		return "", nil, err
+	}
+
+	return sql, bindings, nil
+}
+
+// compileForceDelete renders a hard delete without applying any scopes — neither SoftDeletingScope
+// nor any mounted ApplyScope nor SoftDeletableHasManyThrough — mirroring Laravel's
+// Eloquent\Builder::forceDelete() (`return $this->query->delete()`). Explicit caller clauses already
+// written on the query (including deferred OnlyTrashed / WhereHas entries) still render, and the
+// receiver is left untouched.
+func (r *OrmBuilder) compileForceDelete() (string, []any, error) {
+	if r.conditions.err != nil {
+		return "", nil, r.conditions.err
+	}
+
+	hadDeferredConstraint := holdsDeferredConstraint(r.query.State().Wheres)
+
+	builder := r.query
+	if !r.owned {
+		builder = r.query.Clone()
+	}
+
+	if err := r.applyTable(builder); err != nil {
+		return "", nil, err
+	}
+
+	if err := r.resolveDeferredWheres(builder, r.deferredWhereScope()); err != nil {
+		return "", nil, err
+	}
+
+	if !r.applyDeleteKeyWhere(builder) && !r.hasWhereConditions(builder, hadDeferredConstraint) {
 		return "", nil, errors.OrmMissingWhereClause
 	}
 
@@ -198,8 +209,9 @@ func (r *OrmBuilder) compileSoftDeleteUpdate(values map[string]any) (string, []a
 // would be empty is refused.
 func (r *OrmBuilder) compileUpdateScoped(values map[string]any, byDest bool) (string, []any, error) {
 	query := r.withScopesApplied()
+	hadDeferredConstraint := holdsDeferredConstraint(query.query.State().Wheres)
 
-	builder, err := query.newBuilder()
+	builder, _, err := query.compileBuilder(compileModeWrite, true)
 	if err != nil {
 		return "", nil, err
 	}
@@ -209,7 +221,7 @@ func (r *OrmBuilder) compileUpdateScoped(values map[string]any, byDest bool) (st
 		keyed = query.applyDeleteKeyWhere(builder) || keyed
 	}
 
-	if !keyed && !query.hasWhereConditions(builder) {
+	if !keyed && !query.hasWhereConditions(builder, hadDeferredConstraint) {
 		return "", nil, errors.OrmMissingWhereClause
 	}
 
@@ -292,68 +304,145 @@ func existsSelectExpression(driver, subquery, alias string) string {
 	return "exists(" + subquery + ") as " + alias
 }
 
-// newBuilder builds a query builder carrying everything the conditions describe. The persistent
-// builder already holds the SQL clauses (select, join, where, group, having, order, limit, offset,
-// distinct, lock); this clones it and adds the ORM-specific parts that compile differently per
-// statement: table, the deferred where entries (relation-existence subqueries, onlyTrashed
-// predicates), soft-delete predicate, and select-subs.
-func (r *OrmBuilder) newBuilder() (*querybuilder.Builder, error) {
-	// A scope is one a model registered (queued by addGlobalScopes) or one the caller mounted, and
-	// the built-in soft-delete predicate is part of the same step: Laravel registers scopes with
-	// withGlobalScope() and applies them when the statement compiles (applyScopes), which is what
-	// this is. The caller's own Scopes() call applied immediately (Builder::scopes) and left nothing
-	// to do here. The scopes mutate the query, so they run first, on their own copy.
-	if !r.conditions.scopesApplied {
+// needsThroughSoftDelete reports whether applyThroughSoftDelete will append a predicate.
+func (r *OrmBuilder) needsThroughSoftDelete() bool {
+	if r.conditions.throughSoftDeleteColumn == "" {
+		return false
+	}
+
+	return !r.scopeRemoved(contractsorm.SoftDeletableHasManyThrough) &&
+		!mountsScopeName(r.conditions.scopes, contractsorm.SoftDeletableHasManyThrough)
+}
+
+// needsSelectRewrite reports whether compileSelect / compileChunkSelect will append pivot or
+// through read columns to the builder.
+func (r *OrmBuilder) needsSelectRewrite() bool {
+	return r.conditions.pivotRead != nil || (r.conditions.throughRead != nil && r.conditions.oneOfMany == nil)
+}
+
+// compileMutatesBuilder reports whether compiling builder directly would mutate its clauses or
+// callbacks in a way that cannot be undone cheaply after compilation.
+func (r *OrmBuilder) compileMutatesBuilder(builder *querybuilder.Builder, isSelect bool) bool {
+	if builder.HasBeforeQueryCallbacks() {
+		return true
+	}
+	if isSelect {
+		state := builder.State()
+		if state.GroupLimitSet {
+			return true
+		}
+		if state.Aggregate != nil && (len(state.Unions) > 0 || len(state.Havings) > 0) {
+			return true
+		}
+		if querybuilder.CanonicalDialect(r.dbConfig.Driver) == querybuilder.DialectSqlServer &&
+			state.Offset != nil && len(state.Orders) == 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// compileBuilder prepares a querybuilder.Builder ready to render the current statement:
+//   - If scopes, soft-delete, or deferred wheres are pending, it delegates once through
+//     withScopesApplied() (which produces a single owned copy).
+//   - If r is already owned, it mutates r.query directly with zero additional clones.
+//   - If r is not owned and no compile-time clause rewrites are needed (and forceClone is false),
+//     it runs on r.query directly with zero clones, restoring From via the returned cleanup hook
+//     when applyTable had to populate it from the model schema.
+//   - Otherwise it clones r.query once and applies all compile-time rewrites on that copy.
+func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybuilder.Builder, func(), error) {
+	if r.conditions.err != nil {
+		return nil, nil, r.conditions.err
+	}
+
+	if r.hasPendingScopes() {
 		scoped := r.withScopesApplied()
 		if scoped.conditions.err != nil {
-			return nil, scoped.conditions.err
+			return nil, nil, scoped.conditions.err
 		}
 
-		return scoped.newBuilder()
+		return scoped.compileBuilder(mode, forceClone)
 	}
 
-	// A condition the ORM could not accept is carried on the query rather than returned outright, so
-	// it is reported from here.
-	if r.conditions.err != nil {
-		return nil, r.conditions.err
-	}
+	needsSelectSubs := len(r.conditions.selectSubs) > 0
+	needsDeferred := containsDeferredWhere(r.query.State().Wheres)
+	needsThroughSD := r.needsThroughSoftDelete()
+	needsRelSelect := mode == compileModeSelect && r.needsSelectRewrite()
+	needsGrammarClone := r.compileMutatesBuilder(r.query, mode != compileModeWrite)
 
-	// Clone the persistent builder so compiling multiple statements from the same query doesn't
-	// accumulate state (soft-delete predicate, rendered deferred entries).
-	builder := r.query.Clone()
+	builder := r.query
+	if !r.owned {
+		if forceClone || needsSelectSubs || needsDeferred || needsThroughSD || needsRelSelect || needsGrammarClone {
+			builder = r.query.Clone()
+		} else {
+			var restore func()
+			if builder.State().From == nil && r.parentModel() != nil {
+				if err := r.applyTable(builder); err != nil {
+					return nil, nil, err
+				}
+				restore = func() {
+					builder.State().From = nil
+				}
+			}
+
+			return builder, restore, nil
+		}
+	}
 
 	if err := r.applyTable(builder); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	// selectSubs are ORM-level select expressions (WithCount, WithSum), so they live in conditions
-	// rather than on the builder. When present, the parent's own columns must be in the select too.
-	if len(r.conditions.selectSubs) > 0 && len(builder.Selects()) == 0 {
-		if parent := r.parentModel(); parent != nil {
-			builder.SelectRaw(r.ident(r.parentTable(parent), "*"), nil)
+	if needsSelectSubs {
+		// selectSubs are ORM-level select expressions (WithCount, WithSum), so they live in conditions
+		// rather than on the builder. When present, the parent's own columns must be in the select too.
+		if len(builder.Selects()) == 0 {
+			if parent := r.parentModel(); parent != nil {
+				builder.SelectRaw(r.ident(r.parentTable(parent), "*"), nil)
+			}
+		}
+
+		if err := r.applySelectSubAggregates(builder); err != nil {
+			return nil, nil, err
 		}
 	}
-
-	if err := r.applySelectSubAggregates(builder); err != nil {
-		return nil, err
-	}
-
-	// The where clause is already complete on the clone: the declared where methods and the
-	// conditions the ORM records internally (Find's, the FirstOr* fold's, the pivot chain's) all
-	// write to the persistent builder when they are called.
 
 	// The deferred entries still in the where list - the ones a user scope wrote, regrouped with
 	// that scope's wheres - render in place now; the ones the caller wrote were rendered by
 	// withScopesApplied, before the soft-delete predicate it composed as the first applied scope.
-	if err := r.resolveDeferredWheres(builder, r.deferredWhereScope()); err != nil {
-		return nil, err
+	if needsDeferred {
+		if err := r.resolveDeferredWheres(builder, r.deferredWhereScope()); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// A through read filters a soft-deletable through model too, its predicate after the related
 	// model's - Laravel applies the related SoftDeletingScope first, then the named through scope.
-	r.applyThroughSoftDelete(builder)
+	if needsThroughSD {
+		r.applyThroughSoftDelete(builder)
+	}
 
-	return builder, nil
+	if mode == compileModeSelect {
+		// A many-to-many relation read wears its own select list — the related columns plus the pivot
+		// columns aliased pivot_<column> — the way BelongsToMany::shouldSelect gives get()/first()/
+		// sole()/find()/cursor() theirs (and prepareQueryBuilder gives chunk()/each()/lazy()).
+		r.applyPivotReadSelect(builder)
+
+		// A through relation read wears its own select list — the related columns plus the
+		// laravel_through_key alias — the way HasOneOrManyThrough::shouldSelect gives get()/first()/
+		// cursor()/find() theirs.
+		r.applyThroughReadSelect(builder)
+	}
+
+	return builder, nil, nil
+}
+
+// newBuilder builds an isolated query builder carrying everything the conditions describe.
+func (r *OrmBuilder) newBuilder() (*querybuilder.Builder, error) {
+	builder, _, err := r.compileBuilder(compileModeRawSelect, true)
+
+	return builder, err
 }
 
 // applySoftDelete adds the model's default soft-delete predicate when the statement is not unscoped,
@@ -364,14 +453,12 @@ func (r *OrmBuilder) newBuilder() (*querybuilder.Builder, error) {
 // the same lowercase path Laravel's SoftDeletingScope::apply uses - instead of as a raw fragment.
 //
 // The predicate is the port's twin of the named SoftDeletingScope Laravel registers
-// (contractsorm.SoftDeletingScope): removing that scope by name (WithoutGlobalScopes(
+// (contractsorm.SoftDeletingScope): removing that scope by name (RemoveScope(
 // contractsorm.SoftDeletingScope)) drops it exactly as Laravel's
-// withoutGlobalScope(SoftDeletingScope::class) does, and removing every scope (WithoutGlobalScopes()
-// with no names, the port's "*") drops it too, as Laravel's withoutGlobalScopes() drops every
-// registered scope. WithTrashed drops it as well - Laravel's withTrashed macro is
-// withoutGlobalScope(SoftDeletingScope), the same removal. OnlyTrashed keeps its "is not null":
-// Laravel's onlyTrashed macro removes the scope and THEN adds whereNotNull, so that explicit
-// predicate survives a named removal and overrides WithTrashed when both are set.
+// withoutGlobalScope(SoftDeletingScope::class) does. WithTrashed drops it as well - Laravel's
+// withTrashed macro is withoutGlobalScope(SoftDeletingScope), the same removal. OnlyTrashed keeps
+// its "is not null": Laravel's onlyTrashed macro removes the scope and THEN adds whereNotNull, so
+// that explicit predicate survives a named removal and overrides WithTrashed when both are set.
 //
 // Oracle (illuminate/database v12.55.1, real sqlite, /tmp/r12/scope_removal_probe.php §B/§C): the
 // default read compiles `... where "sr_users"."deleted_at" is null and "email" = ?`;
@@ -415,16 +502,11 @@ func (r *OrmBuilder) applySoftDelete(builder *querybuilder.Builder) error {
 	return nil
 }
 
-// scopeRemoved reports whether the query removed the named scope - Laravel's
-// withoutGlobalScope($name), which unsets $builder->scopes[$name], or the port's RemoveScope(name) -
-// or every scope at once: the "*" wildcard records WithoutGlobalScopes() with no names, the shape
-// Laravel's withoutGlobalScopes(null) has when it removes array_keys($this->scopes). It is the
-// single gate the two built-in soft-delete predicates consult, so both answer to the names Laravel
-// registers them under (contractsorm.SoftDeletingScope, contractsorm.SoftDeletableHasManyThrough) in
-// addition to the all-scope "*".
+// scopeRemoved reports whether the query removed the named scope via RemoveScope (or an internal
+// unscoped write). It is the single gate the two built-in soft-delete predicates and mounted scopes
+// consult.
 func (r *OrmBuilder) scopeRemoved(name string) bool {
-	return slices.Contains(r.conditions.removedScopes, "*") ||
-		slices.Contains(r.conditions.removedScopes, name)
+	return slices.Contains(r.conditions.removedScopes, name)
 }
 
 // appendSoftDeletePredicate writes the model's soft-delete predicate onto a compiled builder through
@@ -460,14 +542,13 @@ func (r *OrmBuilder) appendSoftDeletePredicate(builder *querybuilder.Builder) er
 // (the related SoftDeletingScope registers before the named through scope).
 //
 // The predicate is the port's twin of that named scope (contractsorm.SoftDeletableHasManyThrough):
-// removing the name - directly through WithoutGlobalScopes(contractsorm.SoftDeletableHasManyThrough)
-// or through the relation's WithTrashedParents, the through-side switch Laravel exposes - or
-// removing every scope (WithoutGlobalScopes(), the port's "*") drops it. It is NOT lifted by
-// WithTrashed / OnlyTrashed, which target the related SoftDeletingScope alone. It keys off the
-// query's through soft-delete fields, NOT the throughRead config, so a read that suppresses the
-// relation's select-list alias (pluck / value / exists) still carries the predicate - Laravel
-// registers it as a global scope on the relation's builder, independent of the select list. Only a
-// HasOneThrough / HasManyThrough read with a soft-deletable through model is affected.
+// removing the name - directly through RemoveScope(contractsorm.SoftDeletableHasManyThrough) or
+// through the relation's WithTrashedParents, the through-side switch Laravel exposes - drops it. It
+// is NOT lifted by WithTrashed / OnlyTrashed, which target the related SoftDeletingScope alone. It
+// keys off the query's through soft-delete fields, NOT the throughRead config, so a read that
+// suppresses the relation's select-list alias (pluck / value / exists) still carries the predicate -
+// Laravel registers it as a global scope on the relation's builder, independent of the select list.
+// Only a HasOneThrough / HasManyThrough read with a soft-deletable through model is affected.
 //
 // Oracle (illuminate/database v12.55.1, real sqlite, /tmp/r12/scope_removal_probe3.php §E/§F2): the
 // through read compiles `... where "sr_users"."country_id" = ? and "sr_posts"."deleted_at" is null

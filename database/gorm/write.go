@@ -397,10 +397,29 @@ func isZeroValue(value any) bool {
 // Each record is inserted by its own statement: a dialect that returns the generated key does so
 // for one row, so a statement carrying a whole batch could not report the keys back.
 func (r *OrmBuilder) insertRows(records []map[string]any) ([]any, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+
+	builder, restore, err := r.compileBuilder(compileModeWrite, false)
+	if err != nil {
+		return nil, err
+	}
+	if restore != nil {
+		defer restore()
+	}
+
+	pool, err := r.queryPool()
+	if err != nil {
+		return nil, err
+	}
+
+	connection := &insertConnection{query: r, pool: pool}
+	sequence := r.solePrimaryKeyColumn()
 	keys := make([]any, 0, len(records))
 
 	for _, record := range records {
-		key, err := r.insertRow(record)
+		key, err := builder.InsertGetID(connection, insertGetIdValues([]map[string]any{record}), sequence)
 		if err != nil {
 			return nil, err
 		}
@@ -464,9 +483,12 @@ func uniformInsertRecords(records []map[string]any) []map[string]any {
 // back. The batch is first given the union of its columns, so a column only a later record carries is
 // still reported rather than hidden behind the first record's column list.
 func (r *OrmBuilder) compileInsertAll(records []map[string]any) (string, []any, error) {
-	builder, err := r.newBuilder()
+	builder, restore, err := r.compileBuilder(compileModeWrite, false)
 	if err != nil {
 		return "", nil, err
+	}
+	if restore != nil {
+		defer restore()
 	}
 
 	records = uniformInsertRecords(records)
@@ -527,9 +549,12 @@ func (r *OrmBuilder) compileInsert(record map[string]any) (string, []any, error)
 // insertRow inserts one record and returns its generated key, or nil when the dialect cannot
 // report one.
 func (r *OrmBuilder) insertRow(record map[string]any) (any, error) {
-	builder, err := r.newBuilder()
+	builder, restore, err := r.compileBuilder(compileModeWrite, false)
 	if err != nil {
 		return nil, err
+	}
+	if restore != nil {
+		defer restore()
 	}
 	pool, err := r.queryPool()
 	if err != nil {

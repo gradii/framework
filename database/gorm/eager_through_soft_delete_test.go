@@ -136,9 +136,9 @@ func TestThroughSoftDelete_EagerRead(t *testing.T) {
 	assert.Equal(t, `select "tsd_posts".*, "tsd_users"."country_id" as "laravel_through_key" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" in (?) and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null`, related.sql)
 }
 
-// TestThroughSoftDelete_RemovalGate pins the "*" removal: WithoutGlobalScopes() drops the whole
-// predicate set on the eager read (the related model is not bound, and the through predicate is
-// gated off) — oracle E1.
+// TestThroughSoftDelete_RemovalGate pins removing both soft-delete scopes by name: dropping
+// SoftDeletingScope and SoftDeletableHasManyThrough removes both predicates on the eager read —
+// oracle E1.
 func TestThroughSoftDelete_RemovalGate(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &tsdCountry{})
 	desc, err := relations.ResolveRelation(&tsdCountry{}, "Posts")
@@ -149,7 +149,9 @@ func TestThroughSoftDelete_RemovalGate(t *testing.T) {
 		[]driver.Value{int64(1), int64(1)})
 
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
-	callback := func(query contractsorm.Query) contractsorm.Query { return query.WithoutGlobalScopes() }
+	callback := func(query contractsorm.Query) contractsorm.Query {
+		return query.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope(contractsorm.SoftDeletableHasManyThrough)
+	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
 
 	related := recorder.at(t, 1)
@@ -234,7 +236,7 @@ func TestThroughSoftDelete_PluckValueExistsKeepTheThroughPredicate(t *testing.T)
 	assert.Equal(t, `select "title" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" = ? and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null`, rel.ToSql().Pluck("title", &tsdPost{}))
 
 	// value: first([$column])->limit(1), same predicate.
-	value, _, err := rel.singleColumnFirstQuery("title").compileSelect()
+	_, value, _, err := rel.compileSingleColumnFirst("title")
 	require.NoError(t, err)
 	assert.Equal(t, `select "title" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" = ? and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null limit 1`, value)
 }
@@ -293,7 +295,7 @@ func TestThroughSoftDelete_NamedRelatedRemovalKeepsTheThroughPredicate(t *testin
 
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
 	callback := func(query contractsorm.Query) contractsorm.Query {
-		return query.WithoutGlobalScopes(contractsorm.SoftDeletingScope)
+		return query.RemoveScope(contractsorm.SoftDeletingScope)
 	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
 

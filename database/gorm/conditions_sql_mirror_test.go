@@ -131,7 +131,7 @@ func TestConditionsMirror_FirstOrNewIsByteIdenticalAndCopiesTheFoldAlone(t *test
 
 	var fresh mirrorUser
 	require.NoError(t, query.clone().Where("active", 1).FirstOrNew(&fresh, map[string]any{"name": "x"}))
-	assert.Equal(t, `select * from "mirror_users" where "active" = ? and "name" = ? order by "mirror_users"."id" limit 1`, recorder.last(t).sql)
+	assert.Equal(t, `select * from "mirror_users" where "active" = ? and "name" = ? limit 1`, recorder.last(t).sql)
 	assert.Equal(t, []driver.Value{int64(1), "x"}, recorder.last(t).args)
 
 	assert.Equal(t, "x", fresh.Name, "the fold equality is copied onto the model")

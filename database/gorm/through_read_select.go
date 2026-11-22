@@ -36,12 +36,23 @@ func (r *OrmBuilder) applyThroughReadSelect(builder *querybuilder.Builder) {
 	builder.SelectRaw(r.ident(cfg.throughTable, cfg.firstKey)+" as "+r.ident("laravel_through_key"), nil)
 }
 
-// withoutThroughReadSelect returns a private copy of the query with the through-read select rewrite
-// skipped for one statement: pluck()/value()/exists() run on the Eloquent builder in Laravel, which
-// replaces or writes the select list itself, so no laravel_through_key alias is appended there.
+// withoutThroughReadSelect returns a handle with the through-read select rewrite skipped for one
+// statement without deep-cloning r.query: pluck()/value()/exists() run on the Eloquent builder in
+// Laravel, which replaces or writes the select list itself, so no laravel_through_key alias is
+// appended there.
 func (r *OrmBuilder) withoutThroughReadSelect() *OrmBuilder {
-	query := r.clone()
-	query.conditions.throughRead = nil
+	if r.conditions.throughRead == nil {
+		return r
+	}
+	if r.owned {
+		r.conditions.throughRead = nil
 
-	return query
+		return r
+	}
+
+	shallow := *r
+	shallow.conditions.throughRead = nil
+	shallow.owned = false
+
+	return &shallow
 }

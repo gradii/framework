@@ -178,7 +178,7 @@ func TestAccessors_FirstWhereCompilesTheWhereFirst(t *testing.T) {
 	require.Len(t, statements, 1)
 	// Oracle: firstWhere compiles `... and "name" = ? limit 1`; a miss returns null (the Go read
 	// leaves dest empty and reports no error).
-	assert.Equal(t, `select "mm_roles".*, "mm_user_roles"."user_id" as "pivot_user_id", "mm_user_roles"."role_id" as "pivot_role_id" from "mm_roles" inner join "mm_user_roles" ON "mm_user_roles"."role_id" = "mm_roles"."id" where "mm_user_roles"."user_id" = ? and "name" = ? order by "mm_roles"."id" limit 1`, statements[0].query)
+	assert.Equal(t, `select "mm_roles".*, "mm_user_roles"."user_id" as "pivot_user_id", "mm_user_roles"."role_id" as "pivot_role_id" from "mm_roles" inner join "mm_user_roles" ON "mm_user_roles"."role_id" = "mm_roles"."id" where "mm_user_roles"."user_id" = ? and "name" = ? limit 1`, statements[0].query)
 	require.Len(t, statements[0].args, 2)
 }
 

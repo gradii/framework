@@ -277,24 +277,38 @@ func (scrOfManyOwner) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"RmAfter": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", scrActiveScope).OfMany("", "").WithoutGlobalScopes("active")
+				return q.ApplyScope("active", scrActiveScope).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("active", scrActiveScope)
+				}).RemoveScope("active")
 			}},
 		"RmAllAfter": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", scrActiveScope).OfMany("", "").WithoutGlobalScopes()
+				return q.ApplyScope("active", scrActiveScope).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("active", scrActiveScope)
+				}).RemoveScope("active").RemoveScope(contractsorm.SoftDeletingScope)
 			}},
 		"WtAfter": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", scrActiveScope).OfMany("", "").WithTrashed()
+				return q.ApplyScope("active", scrActiveScope).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("active", scrActiveScope)
+				}).WithTrashed()
 			}},
 		"OtAfter": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", scrActiveScope).OfMany("", "").OnlyTrashed()
+				return q.ApplyScope("active", scrActiveScope).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("active", scrActiveScope)
+				}).OnlyTrashed()
 			}},
 		"WtBefore": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed().OfMany("", "") }},
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", scrActiveScope).WithTrashed().OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("active", scrActiveScope)
+				})
+			}},
 		"OtWhere": contractsorm.HasMany{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.Where("id", 5).OnlyTrashed().Where("id", 6) }},
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", scrActiveScope).Where("id", 5).OnlyTrashed().Where("id", 6)
+			}},
 	}
 }
 
@@ -344,12 +358,6 @@ type scrKindTag struct {
 
 func (scrKindTag) TableName() string { return "rk_tags" }
 
-func (scrKindTag) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "active", Scope: func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }},
-	}
-}
-
 type scrKindMid struct {
 	ID       uint
 	RkUserID uint
@@ -370,30 +378,35 @@ type scrKindUser struct {
 func (scrKindUser) TableName() string { return "rk_users" }
 
 func (scrKindUser) Relations() map[string]contractsorm.Relation {
+	mountActive := func(q contractsorm.Query) contractsorm.Query {
+		return q.ApplyScope("active", scrActiveScope)
+	}
 	return map[string]contractsorm.Relation{
-		"Tag":         contractsorm.BelongsTo{Related: &scrKindTag{}, ForeignKey: "rk_tag_id"},
-		"Tags":        contractsorm.Many2Many{Related: &scrKindTag{}, Table: "rk_tag_user", ForeignPivotKey: "rk_user_id", RelatedPivotKey: "rk_tag_id"},
-		"Mtags":       contractsorm.MorphToMany{Related: &scrKindTag{}, Name: "taggable", Table: "rk_taggables", ForeignPivotKey: "taggable_id", RelatedPivotKey: "rk_tag_id"},
-		"ThroughTag":  contractsorm.HasOneThrough{Related: &scrKindTag{}, Through: &scrKindMid{}, FirstKey: "rk_user_id", SecondKey: "rk_mid_id"},
-		"ThroughTags": contractsorm.HasManyThrough{Related: &scrKindTag{}, Through: &scrKindMid{}, FirstKey: "rk_user_id", SecondKey: "rk_mid_id"},
+		"Tag":         contractsorm.BelongsTo{Related: &scrKindTag{}, ForeignKey: "rk_tag_id", OnQuery: mountActive},
+		"Tags":        contractsorm.Many2Many{Related: &scrKindTag{}, Table: "rk_tag_user", ForeignPivotKey: "rk_user_id", RelatedPivotKey: "rk_tag_id", OnQuery: mountActive},
+		"Mtags":       contractsorm.MorphToMany{Related: &scrKindTag{}, Name: "taggable", Table: "rk_taggables", ForeignPivotKey: "taggable_id", RelatedPivotKey: "rk_tag_id", OnQuery: mountActive},
+		"ThroughTag":  contractsorm.HasOneThrough{Related: &scrKindTag{}, Through: &scrKindMid{}, FirstKey: "rk_user_id", SecondKey: "rk_mid_id", OnQuery: mountActive},
+		"ThroughTags": contractsorm.HasManyThrough{Related: &scrKindTag{}, Through: &scrKindMid{}, FirstKey: "rk_user_id", SecondKey: "rk_mid_id", OnQuery: mountActive},
 	}
 }
 
 // TestScopeComposition_CallerRemovalsAcrossRelationKinds pins R15-10: a caller closure's removals
-// govern the related model's scopes inside the whereHas / withCount body of every remaining kind
-// exactly as for HasMany - withTrashed and a SoftDeletingScope removal drop the "is null", a named
-// removal drops that user scope, withoutGlobalScopes() drops both, and onlyTrashed writes its
-// "is not null" at its call position.
+// govern the relation's mounted scopes and built-in SoftDeletingScope inside the whereHas /
+// withCount body of every remaining kind - withTrashed and a SoftDeletingScope removal drop the
+// "is null", RemoveScope("active") drops that mounted scope, removing both drops both, and
+// onlyTrashed writes its "is not null" at its call position.
 func TestScopeComposition_CallerRemovalsAcrossRelationKinds(t *testing.T) {
 	callbacks := map[string]func(contractsorm.Query) contractsorm.Query{
 		"none":           nil,
 		"withTrashed":    func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() },
 		"onlyTrashedPos": func(q contractsorm.Query) contractsorm.Query { return q.Where("id", 1).OnlyTrashed().Where("id", 2) },
-		"rmActive":       func(q contractsorm.Query) contractsorm.Query { return q.WithoutGlobalScopes("active") },
+		"rmActive":       func(q contractsorm.Query) contractsorm.Query { return q.RemoveScope("active") },
 		"rmSoftDelete": func(q contractsorm.Query) contractsorm.Query {
-			return q.WithoutGlobalScopes(contractsorm.SoftDeletingScope)
+			return q.RemoveScope(contractsorm.SoftDeletingScope)
 		},
-		"rmAll": func(q contractsorm.Query) contractsorm.Query { return q.WithoutGlobalScopes() },
+		"rmAll": func(q contractsorm.Query) contractsorm.Query {
+			return q.RemoveScope("active").RemoveScope(contractsorm.SoftDeletingScope)
+		},
 	}
 	user := func() *OrmBuilder { return newRelQueryWith(t, &scrKindUser{}) }
 	has := func(relation, callback string) contractsorm.Query {
@@ -526,12 +539,6 @@ type scrThroughPost struct {
 
 func (scrThroughPost) TableName() string { return "t_posts" }
 
-func (scrThroughPost) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "published", Scope: func(q contractsorm.Query) contractsorm.Query { return q.Where("published", "yes") }},
-	}
-}
-
 type scrThroughUser struct {
 	ID            uint
 	Comments      []*scrThroughComment `gorm:"-"`
@@ -635,18 +642,9 @@ type scrTrashedScopePost struct {
 
 func (scrTrashedScopePost) TableName() string { return "sd_posts" }
 
-// scrTrashedOnlyPostScope is the "trashedOnly" scope of the related fixtures. The model still
-// declares it, because the existence / count bodies read it through the related-model replay
-// (applyRelatedGlobalScopes, removed in the next step); the lazy reads below mount it on the relation
-// query, which is where a plain read picks a scope up now.
+// scrTrashedOnlyPostScope is the "trashedOnly" scope mounted on the relation fixtures.
 func scrTrashedOnlyPostScope(q contractsorm.Query) contractsorm.Query {
 	return q.Where("id", ">", 0).OnlyTrashed()
-}
-
-func (scrTrashedScopePost) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "trashedOnly", Scope: scrTrashedOnlyPostScope},
-	}
 }
 
 // scrTrashedOrScopePost's first scope calls onlyTrashed inside its own or-chain, and a second scope
@@ -658,13 +656,6 @@ type scrTrashedOrScopePost struct {
 }
 
 func (scrTrashedOrScopePost) TableName() string { return "sd_posts" }
-
-func (scrTrashedOrScopePost) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "orTrashed", Scope: func(q contractsorm.Query) contractsorm.Query { return q.Where("id", 1).OrWhere("id", 2).OnlyTrashed() }},
-		{Name: "second", Scope: func(q contractsorm.Query) contractsorm.Query { return q.Where("id", "<", 9) }},
-	}
-}
 
 type scrTrashedScopeUser struct {
 	ID          uint
@@ -679,15 +670,27 @@ func (scrTrashedScopeUser) TableName() string { return "sd_users" }
 
 func (scrTrashedScopeUser) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
-		"Tposts": contractsorm.HasMany{Related: &scrTrashedScopePost{}, ForeignKey: "sd_user_id"},
-		"Oposts": contractsorm.HasMany{Related: &scrTrashedOrScopePost{}, ForeignKey: "sd_user_id"},
+		"Tposts": contractsorm.HasMany{Related: &scrTrashedScopePost{}, ForeignKey: "sd_user_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("trashedOnly", scrTrashedOnlyPostScope)
+			}},
+		"Oposts": contractsorm.HasMany{Related: &scrTrashedOrScopePost{}, ForeignKey: "sd_user_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.
+					ApplyScope("orTrashed", func(q contractsorm.Query) contractsorm.Query { return q.Where("id", 1).OrWhere("id", 2).OnlyTrashed() }).
+					ApplyScope("second", func(q contractsorm.Query) contractsorm.Query { return q.Where("id", "<", 9) })
+			}},
 		"LatestTpost": contractsorm.HasOne{Related: &scrTrashedScopePost{}, ForeignKey: "sd_user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") }},
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("trashedOnly", scrTrashedOnlyPostScope).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("trashedOnly", scrTrashedOnlyPostScope)
+				})
+			}},
 	}
 }
 
 // TestScopeComposition_RelatedScopeCallingOnlyTrashedInsideASubquery pins G1's shape on the related
-// side: a related model's user scope that calls onlyTrashed runs after SoftDeletingScope inside the
+// side: a mounted scope that calls onlyTrashed runs after SoftDeletingScope inside the
 // existence / count body and the of-many aggregate, so the "is null" stays and the macro's "is not
 // null" lands among the scope's own wheres at its call position - inside the scope's or-group when
 // it has one, ahead of the next scope (E10) - (E1-E3, E5-E8), exactly as the lazy
@@ -703,7 +706,7 @@ func TestScopeComposition_RelatedScopeCallingOnlyTrashedInsideASubquery(t *testi
 		{"E2 withCount", user().WithCount("Tposts"), `select "sd_users".*, (select count(*) from "sd_posts" where ` + correlate + ` and "sd_posts"."deleted_at" is null and "id" > ? and "sd_posts"."deleted_at" is not null) as "tposts_count" from "sd_users" where "sd_users"."deleted_at" is null`, []any{0}},
 		{"E3 whereHas with a callback", user().WhereHas("Tposts", func(q contractsorm.Query) contractsorm.Query { return q.Where("id", 5) }), `select * from "sd_users" where exists (select * from "sd_posts" where ` + correlate + ` and "id" = ? and "sd_posts"."deleted_at" is null and "id" > ? and "sd_posts"."deleted_at" is not null) and "sd_users"."deleted_at" is null`, []any{5, 0}},
 		{"E5 caller withTrashed", user().WhereHas("Tposts", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() }), `select * from "sd_users" where exists (select * from "sd_posts" where ` + correlate + ` and "id" > ? and "sd_posts"."deleted_at" is not null) and "sd_users"."deleted_at" is null`, []any{0}},
-		{"E6 the scope removed by name", user().WhereHas("Tposts", func(q contractsorm.Query) contractsorm.Query { return q.WithoutGlobalScopes("trashedOnly") }), `select * from "sd_users" where exists (select * from "sd_posts" where ` + correlate + ` and "sd_posts"."deleted_at" is null) and "sd_users"."deleted_at" is null`, nil},
+		{"E6 the scope removed by name", user().WhereHas("Tposts", func(q contractsorm.Query) contractsorm.Query { return q.RemoveScope("trashedOnly") }), `select * from "sd_users" where exists (select * from "sd_posts" where ` + correlate + ` and "sd_posts"."deleted_at" is null) and "sd_users"."deleted_at" is null`, nil},
 		{"E7 caller onlyTrashed too", user().WhereHas("Tposts", func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed().Where("id", 4) }), `select * from "sd_users" where exists (select * from "sd_posts" where ` + correlate + ` and "sd_posts"."deleted_at" is not null and "id" = ? and "id" > ? and "sd_posts"."deleted_at" is not null) and "sd_users"."deleted_at" is null`, []any{4, 0}},
 		{"E8 whereHas of-many", user().WhereHas("LatestTpost"), `select * from "sd_users" where exists (select * from "sd_posts" inner join (select MAX("sd_posts"."id") as "id_aggregate", "sd_posts"."sd_user_id" from "sd_posts" where "sd_posts"."deleted_at" is null and "id" > ? and "sd_posts"."deleted_at" is not null group by "sd_posts"."sd_user_id") as "latest_tpost" on "latest_tpost"."id_aggregate" = "sd_posts"."id" and "latest_tpost"."sd_user_id" = "sd_posts"."sd_user_id" where ` + correlate + ` and "sd_posts"."deleted_at" is null and "id" > ? and "sd_posts"."deleted_at" is not null) and "sd_users"."deleted_at" is null`, []any{0, 0}},
 		{"E10 the scope's or-group, then a second scope", user().WhereHas("Oposts", func(q contractsorm.Query) contractsorm.Query { return q.Where("sd_user_id", 3) }), `select * from "sd_users" where exists (select * from "sd_posts" where ` + correlate + ` and "sd_user_id" = ? and "sd_posts"."deleted_at" is null and ("id" = ? or "id" = ? and "sd_posts"."deleted_at" is not null) and "id" < ?) and "sd_users"."deleted_at" is null`, []any{3, 1, 2, 9}},
@@ -711,18 +714,10 @@ func TestScopeComposition_RelatedScopeCallingOnlyTrashedInsideASubquery(t *testi
 
 	t.Run("E4 lazy read", func(t *testing.T) {
 		rel := newRelQueryWith(t, &scrTrashedScopePost{}).Related(&scrTrashedScopeUser{ID: 1}, "Tposts")
-		// The scope the related model used to declare mounts on the relation query here: the lazy
-		// read is a plain read, and a plain read carries the mounts the builder has.
-		built, ok := ormBuilderOf(rel)
-		require.True(t, ok)
-		built.ApplyScope("trashedOnly", scrTrashedOnlyPostScope)
 		assert.Equal(t, `select * from "sd_posts" where "sd_posts"."sd_user_id" = ? and "sd_posts"."sd_user_id" is not null and "sd_posts"."deleted_at" is null and "id" > ? and "sd_posts"."deleted_at" is not null`, newRelationSQL(t, rel, &[]scrTrashedScopePost{}))
 	})
 	t.Run("E9 lazy of-many read", func(t *testing.T) {
 		rel := newRelQueryWith(t, &scrTrashedScopePost{}).Related(&scrTrashedScopeUser{ID: 1}, "LatestTpost")
-		built, ok := ormBuilderOf(rel)
-		require.True(t, ok)
-		built.ApplyScope("trashedOnly", scrTrashedOnlyPostScope)
 		assert.Equal(t, `select "sd_posts".* from "sd_posts" inner join (select MAX("sd_posts"."id") as "id_aggregate", "sd_posts"."sd_user_id" from "sd_posts" where "sd_posts"."sd_user_id" = ? and "sd_posts"."sd_user_id" is not null and "sd_posts"."deleted_at" is null and "id" > ? and "sd_posts"."deleted_at" is not null group by "sd_posts"."sd_user_id") as "latest_tpost" on "latest_tpost"."id_aggregate" = "sd_posts"."id" and "latest_tpost"."sd_user_id" = "sd_posts"."sd_user_id" where "sd_posts"."sd_user_id" = ? and "sd_posts"."sd_user_id" is not null and "sd_posts"."deleted_at" is null and "id" > ? and "sd_posts"."deleted_at" is not null`, newRelationSQL(t, rel, &[]scrTrashedScopePost{}))
 	})
 }

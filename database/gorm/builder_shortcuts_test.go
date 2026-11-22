@@ -141,10 +141,11 @@ func TestValueSelectsTheColumnOfTheFirstRow(t *testing.T) {
 	assert.Equal(t, `select "name" from "users" where "id" = ? limit 1`, recorder.last(t).sql)
 	assert.Equal(t, []driver.Value{int64(1)}, recorder.last(t).args)
 
-	// The column is installed for this read only: the query's own selection is still the wildcard.
+	// The column is installed for this read only (onceWithColumns restores the wildcard), while
+	// first()'s limit(1) stays on the query, mirroring Laravel's Builder::value().
 	statement, _, err := query.compileSelect()
 	require.NoError(t, err)
-	assert.Equal(t, `select * from "users" where "id" = ?`, statement)
+	assert.Equal(t, `select * from "users" where "id" = ? limit 1`, statement)
 }
 
 // value() answers a missing row the way first() does: dest is left alone and no error is reported.

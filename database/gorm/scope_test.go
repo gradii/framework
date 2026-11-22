@@ -289,16 +289,16 @@ type eagerLoadScopeModel struct {
 
 func (eagerLoadScopeModel) TableName() string { return "model_with_eager_load_global_scope" }
 
-// TestCompileSelect_FoldsScopeEagerLoadsBack pins that a scope's with() lands on the compiled query:
-// Laravel's applyScopes returns the scoped builder, and get()/first() run their eager-load pass from
-// it, so the scope-added loads must survive the compile.
-func TestCompileSelect_FoldsScopeEagerLoadsBack(t *testing.T) {
+// TestWithScopesApplied_CarriesScopeEagerLoadsOnScopedCopy pins that a scope's with() lands on the
+// scoped copy applyScopes returns — which get()/first() run their eager-load pass from — without
+// leaking back onto the receiver if the scope is later removed.
+func TestWithScopesApplied_CarriesScopeEagerLoadsOnScopedCopy(t *testing.T) {
 	query := compiledQuery(t, &eagerLoadScopeModel{}, Conditions{}).
 		ApplyScope("with_related", withRelatedScope).(*OrmBuilder)
 
-	_, _, err := query.compileSelect()
-	require.NoError(t, err)
+	scoped := query.withScopesApplied()
 
-	require.Len(t, query.conditions.eagerLoad, 1)
-	assert.Equal(t, "related", query.conditions.eagerLoad[0].Relation)
+	require.Len(t, scoped.conditions.eagerLoad, 1)
+	assert.Equal(t, "related", scoped.conditions.eagerLoad[0].Relation)
+	assert.Empty(t, query.conditions.eagerLoad, "scope-added eager loads must stay on the scoped copy")
 }

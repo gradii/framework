@@ -441,7 +441,15 @@ func (relScopeOwner) TableName() string { return "rel_scope_owners" }
 
 func (relScopeOwner) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
-		"Scoped": contractsorm.HasMany{Related: &relScopeScoped{}, ForeignKey: "owner_id"},
+		"Scoped": contractsorm.HasMany{
+			Related:    &relScopeScoped{},
+			ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.
+					ApplyScope("either", func(q contractsorm.Query) contractsorm.Query { return q.Where("foo", 1).OrWhere("bar", 2) }).
+					ApplyScope("second", func(q contractsorm.Query) contractsorm.Query { return q.Where("baz", 3) })
+			},
+		},
 	}
 }
 
@@ -454,13 +462,6 @@ type relScopeScoped struct {
 }
 
 func (relScopeScoped) TableName() string { return "rel_scope_scoped" }
-
-func (relScopeScoped) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "either", Scope: func(q contractsorm.Query) contractsorm.Query { return q.Where("foo", 1).OrWhere("bar", 2) }},
-		{Name: "second", Scope: func(q contractsorm.Query) contractsorm.Query { return q.Where("baz", 3) }},
-	}
-}
 
 // A scope's or-chain inside the exists body must be grouped exactly as Laravel's callScope groups
 // it: without the group the body would read `corr and foo or bar and baz`, which unrelated rows can
@@ -491,7 +492,13 @@ func (relDeepOwner) TableName() string { return "rel_deep_owners" }
 
 func (relDeepOwner) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
-		"Mids": contractsorm.HasMany{Related: &relDeepMid{}, ForeignKey: "owner_id"},
+		"Mids": contractsorm.HasMany{
+			Related:    &relDeepMid{},
+			ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) })
+			},
+		},
 	}
 }
 
@@ -508,12 +515,6 @@ func (relDeepMid) TableName() string { return "rel_deep_mids" }
 func (relDeepMid) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Leaves": contractsorm.HasMany{Related: &relDeepLeaf{}, ForeignKey: "mid_id"},
-	}
-}
-
-func (relDeepMid) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "active", Scope: func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }},
 	}
 }
 

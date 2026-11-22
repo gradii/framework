@@ -155,7 +155,7 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 	if built, ok := query.Model(model).(*OrmBuilder); ok {
 		query = built
 	}
-	query = query.WithoutGlobalScopes("*").(*OrmBuilder)
+	query = query.RemoveAllScopes().(*OrmBuilder)
 	query = query.WithTrashed().(*OrmBuilder)
 	query = query.UseWritePdo().(*OrmBuilder)
 	for _, key := range keys {
@@ -165,6 +165,7 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 		query = query.With(relation).(*OrmBuilder)
 	}
 	query.query.Limit(1)
+	query.owned = true
 
 	return query, schema, keys, true, nil
 }

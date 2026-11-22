@@ -147,10 +147,8 @@ func TestMorphTo_ObjectReadAppliesTheRelatedSoftDeletePredicate(t *testing.T) {
 	// Oracle (illuminate/database v12.55.1, sqlite, /tmp/morphport-probes/trashed.php): the
 	// instance-form morphTo read compiles `select * from "mpt_posts" where "mpt_posts"."id" = ?
 	// and "mpt_posts"."deleted_at" is null limit 1` — the related model's SoftDeletingScope
-	// applies to the relation query. (Go's compiled First appends the model-key order by when the
-	// query sets none — see compileFirst — so the Go statement below carries
-	// `order by "morph_to_soft_targets"."id"` before the limit.)
-	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? and "morph_to_soft_targets"."deleted_at" is null order by "morph_to_soft_targets"."id" limit 1`, statements[0].query)
+	// applies to the relation query.
+	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? and "morph_to_soft_targets"."deleted_at" is null limit 1`, statements[0].query)
 	require.Len(t, statements[0].args, 1)
 	assert.EqualValues(t, 5, deref(statements[0].args[0]))
 }
@@ -171,7 +169,7 @@ func TestMorphTo_ObjectWithTrashedDropsThePredicate(t *testing.T) {
 	require.Len(t, statements, 1)
 	// Oracle (same probe): `$comment->commentable()->withTrashed()->first()` compiles
 	// `select * from "mpt_posts" where "mpt_posts"."id" = ? limit 1`.
-	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? order by "morph_to_soft_targets"."id" limit 1`, statements[0].query)
+	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? limit 1`, statements[0].query)
 }
 
 func TestMorphTo_ObjectOnlyTrashedInvertsThePredicate(t *testing.T) {
@@ -188,7 +186,7 @@ func TestMorphTo_ObjectOnlyTrashedInvertsThePredicate(t *testing.T) {
 	require.Len(t, statements, 1)
 	// Oracle (same probe): `->onlyTrashed()->first()` compiles `... and "mpt_posts"."deleted_at"
 	// is not null limit 1`.
-	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? and "morph_to_soft_targets"."deleted_at" is not null order by "morph_to_soft_targets"."id" limit 1`, statements[0].query)
+	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? and "morph_to_soft_targets"."deleted_at" is not null limit 1`, statements[0].query)
 }
 
 func TestMorphTo_ObjectTrashedFamilyIsANoOpWithoutSoftDeletes(t *testing.T) {
@@ -206,7 +204,7 @@ func TestMorphTo_ObjectTrashedFamilyIsANoOpWithoutSoftDeletes(t *testing.T) {
 
 	statements := recorder.take()
 	require.Len(t, statements, 1)
-	assert.Equal(t, `select * from "morph_to_authors" where "morph_to_authors"."id" = ? order by "morph_to_authors"."id" limit 1`, statements[0].query)
+	assert.Equal(t, `select * from "morph_to_authors" where "morph_to_authors"."id" = ? limit 1`, statements[0].query)
 	assert.NotContains(t, statements[0].query, "deleted_at")
 
 	dest2 := morphToAuthor{}
@@ -233,7 +231,7 @@ func TestMorphTo_DeclarationTrashedFlagsReachTheObjectRead(t *testing.T) {
 	require.Len(t, statements, 1)
 	// The declaration's WithTrashed (the static form of the buffered macro) reaches
 	// newMorphToQuery: no predicate — oracle `... where "mpt_posts"."id" = ? limit 1`.
-	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? order by "morph_to_soft_targets"."id" limit 1`, statements[0].query)
+	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? limit 1`, statements[0].query)
 
 	rel2 := builder.Related(&parent, "GhostOnly")
 	dest2 := morphToSoftTarget{}
@@ -242,5 +240,5 @@ func TestMorphTo_DeclarationTrashedFlagsReachTheObjectRead(t *testing.T) {
 	statements = recorder.take()
 	require.Len(t, statements, 1)
 	// OnlyTrashed: the inverted predicate — oracle `... "mpt_posts"."deleted_at" is not null ...`.
-	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? and "morph_to_soft_targets"."deleted_at" is not null order by "morph_to_soft_targets"."id" limit 1`, statements[0].query)
+	assert.Equal(t, `select * from "morph_to_soft_targets" where "morph_to_soft_targets"."id" = ? and "morph_to_soft_targets"."deleted_at" is not null limit 1`, statements[0].query)
 }

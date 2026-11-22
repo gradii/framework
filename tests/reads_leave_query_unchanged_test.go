@@ -11,15 +11,18 @@ import (
 	"github.com/gradii/sqlserver"
 )
 
-// TestReadsLeaveTheQueryUnchanged pins the rule that a read compiles from a copy: running First,
-// Find, FindMany, Paginate, FirstOrNew and the rest - or previewing them through ToSql - leaves the
-// query as it was, so what runs on it next reads every matching row. Laravel's own builder keeps
-// some of these clauses (first() leaves `limit 1`, find() its key condition, paginate() its limit
-// and offset; oracle, illuminate/database v12.55.1,
-// /Users/dog/.claude/jobs/013c27a0/tmp/ofa/mutation_probe.php -> mutation_probe.out); the port
-// deliberately does not, the "reads leave no state" decision recorded in
-// .claude/plans/remove-custom-global-scopes.md (item 3). The statements the reads run are unchanged.
-func TestReadsLeaveTheQueryUnchanged(t *testing.T) {
+// TestReadsMatchLaravelMutationSemantics pins 1:1 alignment with Laravel's Eloquent/Query builder
+// mutation-vs-clone rules:
+//   - Mutating reads (First/FirstOr/FirstOrFail/FirstOrNew, Find/FindOrFail/FindOr/FindMany, Sole,
+//     Value/ValueOrFail, Paginate/SimplePaginate/CursorPaginate, Chunk/Each/Lazy) mutate the
+//     receiver in place, so callers that want an unmodified base query must Clone() first.
+//   - Non-mutating reads (Get, Get with columns, Pluck, Exists, Count, GetCountForPagination,
+//     Cursor, ChunkById, LazyById, FirstOrCreate/UpdateOrCreate lookup, ToSql/ToRawSql) leave the
+//     receiver unchanged.
+//   - ForceDelete mirrors Eloquent\Builder::forceDelete (`return $this->query->delete()`): it skips
+//     all scopes (SoftDeletingScope and mounted ApplyScope callbacks) and leaves the receiver
+//     unmutated.
+func TestReadsMatchLaravelMutationSemantics(t *testing.T) {
 	queries := NewTestQueryBuilder().All("", false)
 	if queries[sqlserver.Name] == nil && os.Getenv("GRADII_TEST_SQLSERVER_DSN") != "" {
 		queries[sqlserver.Name] = NewTestQueryBuilder().Sqlserver("", false)
@@ -36,61 +39,273 @@ func TestReadsLeaveTheQueryUnchanged(t *testing.T) {
 			}
 
 			var (
-				user  User
-				users []User
-				total int64
+				user   User
+				users  []User
+				names  []string
+				scalar string
+				total  int64
 			)
-			for _, read := range []struct {
-				name string
-				run  func(q contractsorm.Query)
-			}{
-				{"First", func(q contractsorm.Query) { require.NoError(t, q.First(&user)) }},
-				{"FirstOr", func(q contractsorm.Query) { require.NoError(t, q.FirstOr(&user, func() error { return nil })) }},
-				{"FirstOrFail", func(q contractsorm.Query) { require.NoError(t, q.FirstOrFail(&user)) }},
-				{"FirstOrNew", func(q contractsorm.Query) {
-					require.NoError(t, q.FirstOrNew(&user, map[string]any{"name": "reads_state_a"}))
-				}},
-				{"Find", func(q contractsorm.Query) { require.NoError(t, q.Find(&user, ids[0])) }},
-				{"FindOrFail", func(q contractsorm.Query) { require.NoError(t, q.FindOrFail(&user, ids[0])) }},
-				{"FindOr", func(q contractsorm.Query) { require.NoError(t, q.FindOr(&user, ids[0], func() error { return nil })) }},
-				{"FindOrFailKeys", func(q contractsorm.Query) { require.NoError(t, q.FindOrFail(&users, ids[:2])) }},
-				{"FindOrKeys", func(q contractsorm.Query) {
-					require.NoError(t, q.FindOr(&users, ids[:2], func() error { return nil }))
-				}},
-				{"FindMany", func(q contractsorm.Query) { require.NoError(t, q.FindMany(&users, ids[:2])) }},
-				{"Paginate", func(q contractsorm.Query) { require.NoError(t, q.Paginate(1, 2, &users, &total)) }},
-				{"SimplePaginate", func(q contractsorm.Query) {
-					_, err := q.SimplePaginate(1, 2, &users)
-					require.NoError(t, err)
-				}},
-				{"ToSqlFirst", func(q contractsorm.Query) { q.ToSql().First(&User{}) }},
-				{"ToSqlFind", func(q contractsorm.Query) { q.ToSql().Find(&User{}, ids[0]) }},
-				{"ToRawSqlFirst", func(q contractsorm.Query) { q.ToRawSql().First(&User{}) }},
-			} {
-				t.Run(read.name, func(t *testing.T) {
-					query := fixture.Query().Model(&User{}).Where("name", "like", "reads_state_%")
-					before := query.ToSql().Get(&[]User{})
 
-					read.run(query)
+			t.Run("mutating reads mutate receiver and Clone isolates", func(t *testing.T) {
+				for _, tc := range []struct {
+					name        string
+					setup       func(q contractsorm.Query) contractsorm.Query
+					run         func(q contractsorm.Query)
+					wantMutated int // expected row count on a follow-up Get on the mutated query (-1 to skip count check)
+					wantCloned  int // expected row count on the pre-read Clone
+				}{
+					{
+						name:        "First",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.First(&user)) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "FirstOr",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.FirstOr(&user, func() error { return nil })) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "FirstOrFail",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.FirstOrFail(&user)) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name: "FirstOrNew",
+						run: func(q contractsorm.Query) {
+							require.NoError(t, q.FirstOrNew(&user, map[string]any{"name": "reads_state_a"}))
+						},
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "Find",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.Find(&user, ids[0])) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "FindOrFail",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.FindOrFail(&user, ids[0])) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "FindOr",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.FindOr(&user, ids[0], func() error { return nil })) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "FindOrFailKeys",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.FindOrFail(&users, ids[:2])) },
+						wantMutated: 2,
+						wantCloned:  3,
+					},
+					{
+						name: "FindOrKeys",
+						run: func(q contractsorm.Query) {
+							require.NoError(t, q.FindOr(&users, ids[:2], func() error { return nil }))
+						},
+						wantMutated: 2,
+						wantCloned:  3,
+					},
+					{
+						name:        "FindMany",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.FindMany(&users, ids[:2])) },
+						wantMutated: 2,
+						wantCloned:  3,
+					},
+					{
+						name:        "Sole",
+						setup:       func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "reads_state_a") },
+						run:         func(q contractsorm.Query) { require.NoError(t, q.Sole(&user)) },
+						wantMutated: 1,
+						wantCloned:  1,
+					},
+					{
+						name:        "Value",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.Value("name", &scalar)) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "ValueOrFail",
+						run:         func(q contractsorm.Query) { require.NoError(t, q.ValueOrFail("name", &scalar)) },
+						wantMutated: 1,
+						wantCloned:  3,
+					},
+					{
+						name:        "Paginate",
+						run:         func(q contractsorm.Query) { total = 0; require.NoError(t, q.Paginate(1, 2, &users, &total)) },
+						wantMutated: 2,
+						wantCloned:  3,
+					},
+					{
+						name: "SimplePaginate",
+						run: func(q contractsorm.Query) {
+							_, err := q.SimplePaginate(1, 2, &users)
+							require.NoError(t, err)
+						},
+						wantMutated: 3, // simplePaginate leaves offset 0 + limit(perPage+1) = 3
+						wantCloned:  3,
+					},
+					{
+						name:  "CursorPaginate",
+						setup: func(q contractsorm.Query) contractsorm.Query { return q.OrderBy("id") },
+						run: func(q contractsorm.Query) {
+							_, err := q.CursorPaginate(2, "", &users)
+							require.NoError(t, err)
+						},
+						wantMutated: 3, // cursorPaginate leaves limit(perPage+1) = 3
+						wantCloned:  3,
+					},
+					{
+						name: "Chunk",
+						run: func(q contractsorm.Query) {
+							var page []User
+							require.NoError(t, q.Chunk(2, &page, func(int) error { return nil }))
+						},
+						wantMutated: 1, // final page left offset 2, limit 2 -> 1 remaining row
+						wantCloned:  3,
+					},
+					{
+						name: "Each",
+						run: func(q contractsorm.Query) {
+							var item User
+							require.NoError(t, q.Each(&item, func(int) error { return nil }))
+						},
+						wantMutated: 3, // enforces order by + offset 0 limit 1000
+						wantCloned:  3,
+					},
+					{
+						name: "Lazy",
+						run: func(q contractsorm.Query) {
+							var item User
+							require.NoError(t, q.Lazy(&item, func(int) error { return nil }, 2))
+						},
+						wantMutated: 1, // final page left offset 2, limit 2 -> 1 remaining row
+						wantCloned:  3,
+					},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						query := fixture.Query().Model(&User{}).Where("name", "like", "reads_state_%")
+						if tc.setup != nil {
+							query = tc.setup(query)
+						}
+						cloned := query.(contractsorm.QueryWithClone).Clone()
+						before := query.ToSql().Get(&[]User{})
 
-					assert.Equal(t, before, query.ToSql().Get(&[]User{}), "the read changed the query")
-					var after []User
-					require.NoError(t, query.Get(&after))
-					assert.Len(t, after, 3, "a later Get must read every matching row")
-				})
-			}
+						tc.run(query)
+
+						assert.NotEqual(t, before, query.ToSql().Get(&[]User{}), "expected %s to mutate receiver in place like Laravel", tc.name)
+						assert.Equal(t, before, cloned.ToSql().Get(&[]User{}), "Clone() must stay untouched")
+
+						var fromMutated []User
+						require.NoError(t, query.Get(&fromMutated))
+						assert.Len(t, fromMutated, tc.wantMutated)
+
+						var fromClone []User
+						require.NoError(t, cloned.Get(&fromClone))
+						assert.Len(t, fromClone, tc.wantCloned)
+					})
+				}
+			})
+
+			t.Run("non-mutating reads leave receiver unchanged", func(t *testing.T) {
+				for _, tc := range []struct {
+					name string
+					run  func(q contractsorm.Query)
+				}{
+					{"Get", func(q contractsorm.Query) { require.NoError(t, q.Get(&users)) }},
+					{"GetColumns", func(q contractsorm.Query) { require.NoError(t, q.Get(&users, "id", "name")) }},
+					{"Pluck", func(q contractsorm.Query) { require.NoError(t, q.Pluck("name", &names)) }},
+					{"Exists", func(q contractsorm.Query) {
+						ok, err := q.Exists()
+						require.NoError(t, err)
+						assert.True(t, ok)
+					}},
+					{"Count", func(q contractsorm.Query) {
+						n, err := q.Count()
+						require.NoError(t, err)
+						assert.Equal(t, int64(3), n)
+					}},
+					{"GetCountForPagination", func(q contractsorm.Query) {
+						n, err := q.GetCountForPagination()
+						require.NoError(t, err)
+						assert.Equal(t, int64(3), n)
+					}},
+					{"Cursor", func(q contractsorm.Query) {
+						for row := range q.Cursor() {
+							require.NoError(t, row.Err())
+						}
+					}},
+					{"ChunkById", func(q contractsorm.Query) {
+						var page []User
+						require.NoError(t, q.ChunkById(2, &page, func(int) error { return nil }))
+					}},
+					{"LazyById", func(q contractsorm.Query) {
+						var item User
+						require.NoError(t, q.LazyById(2, &item, func(int) error { return nil }))
+					}},
+					{"FirstOrCreate", func(q contractsorm.Query) {
+						require.NoError(t, q.FirstOrCreate(&user, map[string]any{"name": "reads_state_a"}))
+					}},
+					{"UpdateOrCreate", func(q contractsorm.Query) {
+						require.NoError(t, q.UpdateOrCreate(&user, map[string]any{"name": "reads_state_a"}, map[string]any{"avatar": "uoc"}))
+					}},
+					{"ToSqlFirst", func(q contractsorm.Query) { q.ToSql().First(&User{}) }},
+					{"ToSqlFind", func(q contractsorm.Query) { q.ToSql().Find(&User{}, ids[0]) }},
+					{"ToRawSqlFirst", func(q contractsorm.Query) { q.ToRawSql().First(&User{}) }},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						query := fixture.Query().Model(&User{}).Where("name", "like", "reads_state_%")
+						before := query.ToSql().Get(&[]User{})
+
+						tc.run(query)
+
+						assert.Equal(t, before, query.ToSql().Get(&[]User{}), "%s must not mutate receiver", tc.name)
+						var after []User
+						require.NoError(t, query.Get(&after))
+						assert.Len(t, after, 3)
+					})
+				}
+			})
+
+			t.Run("ForceDelete skips all scopes and does not mutate receiver", func(t *testing.T) {
+				target := &User{Name: "reads_force_delete_target", Avatar: "skip_me"}
+				require.NoError(t, fixture.Query().Create(target))
+				_, err := fixture.Query().Delete(target)
+				require.NoError(t, err)
+
+				// Mount a scope that would exclude target AND soft-delete target: ForceDelete must
+				// still delete the row (matching Laravel `$this->query->delete()`) and must not set
+				// withTrashed on query.
+				query := fixture.Query().Model(&User{}).
+					ApplyScope("only_kept", func(q contractsorm.Query) contractsorm.Query {
+						return q.Where("avatar", "kept")
+					}).
+					Where("id", target.ID)
+				before := query.ToSql().Get(&[]User{})
+
+				res, err := query.ForceDelete()
+				require.NoError(t, err)
+				assert.Equal(t, int64(1), res.RowsAffected)
+				assert.Equal(t, before, query.ToSql().Get(&[]User{}), "ForceDelete must not mutate withTrashed on receiver")
+
+				var check []User
+				require.NoError(t, fixture.Query().WithTrashed().Where("id", target.ID).Get(&check))
+				assert.Empty(t, check)
+			})
 		})
 	}
 }
 
-// TestReadsLeaveEagerLoadsInPlace pins the other half of the same rule: a read leaves the query's
-// queued eager loads alone. Laravel's builder keeps `$eagerLoad` after a read - a second get() runs
-// the relation query again and still loads the relation into the models (oracle,
-// illuminate/database v12.55.1,
-// /Users/dog/.claude/jobs/013c27a0/tmp/ofa/read_state_eager_probe.php -> read_state_eager_probe.out:
-// with `with('posts')` every read costs its parent query plus the relation query, on Get, First,
-// Find, Paginate, Chunk, Each, Value, Sole and Cursor alike). The port used to consume the entries on
-// the receiver, so a shared query loaded the relation only on its first read.
+// TestReadsLeaveEagerLoadsInPlace pins that a read leaves the query's queued eager loads alone
+// (Laravel's eagerLoadRelations never clears $this->eagerLoad), while eager loads added by a
+// mounted scope live only on the applyScopes copy and never leak back onto the receiver.
 func TestReadsLeaveEagerLoadsInPlace(t *testing.T) {
 	queries := NewTestQueryBuilder().All("", false)
 	if queries[sqlserver.Name] == nil && os.Getenv("GRADII_TEST_SQLSERVER_DSN") != "" {
@@ -120,6 +335,28 @@ func TestReadsLeaveEagerLoadsInPlace(t *testing.T) {
 			require.Len(t, second, 2)
 			for _, user := range second {
 				require.Len(t, user.Books, 1, "the second read must still load Books")
+			}
+
+			// A scope-added With("Books") runs while mounted and must not leak after RemoveScope.
+			scoped := fixture.Query().Model(&User{}).
+				Where("name", "like", "reads_eager_%").
+				ApplyScope("with_books", func(q contractsorm.Query) contractsorm.Query {
+					return q.With("Books")
+				})
+
+			var withScope []User
+			require.NoError(t, scoped.Get(&withScope))
+			require.Len(t, withScope, 2)
+			for _, user := range withScope {
+				require.Len(t, user.Books, 1, "the mounted scope must load Books")
+			}
+
+			scoped.RemoveScope("with_books")
+			var withoutScope []User
+			require.NoError(t, scoped.Get(&withoutScope))
+			require.Len(t, withoutScope, 2)
+			for _, user := range withoutScope {
+				assert.Empty(t, user.Books, "removing the scope must stop loading Books")
 			}
 		})
 	}

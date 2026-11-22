@@ -19,8 +19,7 @@ import (
 // whose registered scopes applyScopes() folds in when the read runs). The port's relation queries
 // carry the mount instead (ApplyScope on the relation's OnQuery), and the compiled eager runners
 // (runRelatedQueryCompiled / runMany2ManyQueryCompiled) keep it on the child, gated by the removals
-// the callback or the relation expresses (RemoveScope(name), or the "*" wildcard WithoutGlobalScopes
-// records).
+// the callback or the relation expresses via RemoveScope(name).
 //
 // Oracle (illuminate/database v12.55.1, real sqlite, /tmp/r10/global_scope_eager_probe.php):
 //   E1  User::with('posts')  -> `select * from "gs_posts" where "gs_posts"."user_id" in (1, 2) and
@@ -220,7 +219,9 @@ func TestEagerGlobalScopes_Many2ManyRemoval(t *testing.T) {
 	recorder.returnRows(`from "eager_scope_roles"`, []string{"id", "name", "pivot_eager_scope_user_id"},
 		[]driver.Value{int64(9), "admin", int64(1)})
 
-	cb := func(query contractsorm.Query) contractsorm.Query { return query.WithoutGlobalScopes() }
+	cb := func(query contractsorm.Query) contractsorm.Query {
+		return query.RemoveScope("visible_scope").RemoveScope("archived_scope")
+	}
 	require.NoError(t, q.loadMany2Many(eagerScopeParents(), &eagerScopeUser{}, desc, eagerLoadEntry{Relation: "Roles", Callback: cb}, nil))
 
 	joined := recorder.at(t, 0)
@@ -261,9 +262,11 @@ func TestEagerGlobalScopes_Removal(t *testing.T) {
 		bindings []driver.Value
 	}{
 		{
-			name:     "callback removes every scope",
+			name:     "callback removes every mounted scope",
 			relation: "Posts",
-			callback: func(query contractsorm.Query) contractsorm.Query { return query.WithoutGlobalScopes() },
+			callback: func(query contractsorm.Query) contractsorm.Query {
+				return query.RemoveScope("visible_scope").RemoveScope("archived_scope")
+			},
 			sql:      `select * from "eager_scope_posts" where "eager_scope_posts"."user_id" in (?)`,
 			bindings: driverBindings([]any{uint(1)}),
 		},

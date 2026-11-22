@@ -80,10 +80,12 @@ func (hasOneOfManyUser) Relations() map[string]contractsorm.Relation {
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "count") },
 		},
-		// latest_login_without_global_scope(): withoutGlobalScopes()->latestOfMany().
+		// latest_login_without_global_scope(): RemoveScope()->latestOfMany().
 		"LatestLoginWithoutGlobalScope": contractsorm.HasOne{
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.WithoutGlobalScopes().LatestOfMany() },
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.RemoveScope(contractsorm.SoftDeletingScope).LatestOfMany()
+			},
 		},
 		// first_login(): ofMany('id', 'min').
 		"FirstLogin": contractsorm.HasOne{
@@ -135,11 +137,11 @@ func (hasOneOfManyUser) Relations() map[string]contractsorm.Relation {
 			Related: &hasOneOfManyPrice{}, ForeignKey: "user_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany("published_at", "id") },
 		},
-		// price_without_global_scope(): the multi-aggregate price() with withoutGlobalScopes().
+		// price_without_global_scope(): the multi-aggregate price() with RemoveScope before OfMany.
 		"PriceWithoutGlobalScope": contractsorm.HasOne{
 			Related: &hasOneOfManyPrice{}, ForeignKey: "user_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.WithoutGlobalScopes().OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("published_at", "<", time.Now()) })
+				return q.RemoveScope(contractsorm.SoftDeletingScope).OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("published_at", "<", time.Now()) })
 			},
 		},
 		// latest_updated_latest_created_state(): ofMany(['updated_at' => 'max', 'created_at' => 'max']) —

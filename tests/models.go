@@ -644,6 +644,15 @@ func AppliedScopes(query contractsorm.Query) contractsorm.Query {
 		})
 }
 
+// RemovedAllScopes drops both scopes AppliedScopes mounted plus the model's built-in
+// SoftDeletingScope on the query.
+func RemovedAllScopes(query contractsorm.Query) contractsorm.Query {
+	return query.
+		RemoveScope("avatar").
+		RemoveScope("name").
+		RemoveScope(contractsorm.SoftDeletingScope)
+}
+
 // UuidEntity model for testing UUID columns
 type UuidEntity struct {
 	Model

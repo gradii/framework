@@ -29,9 +29,9 @@ package global_scopes
 //
 // One Go-side shape differs from Laravel and is spelled out at its test:
 //
-//   - WithoutGlobalScopes() with no names removes every scope (the builder's "*" wildcard, like
-//     Laravel's withoutGlobalScopes()); there is no withoutGlobalScopesExcept, so the
-//     except-specified test passes the other scope's key instead, which removes exactly that scope.
+//   - There is no wildcard withoutGlobalScopes() or withoutGlobalScopesExcept() on Query; each scope
+//     is removed by its name via RemoveScope(name), so the remove-all and except-specified tests
+//     remove the mounted scope keys explicitly.
 //
 // The mounted scopes apply in mount order — the order the corpus's boot() registered them, and the
 // nesting tests below observe it (or_scope is mounted before active_scope, as the child boot()
@@ -89,12 +89,6 @@ type globalScopesTestModel struct {
 }
 
 func (globalScopesTestModel) TableName() string { return "table" }
-
-func (globalScopesTestModel) GlobalScopes() []contractsorm.GlobalScope {
-	return []contractsorm.GlobalScope{
-		{Name: "ActiveScope", Scope: func(query contractsorm.Query) contractsorm.Query { return query.Where("active", 1) }},
-	}
-}
 
 // globalScopesClosureModel ports EloquentClosureGlobalScopesTestModel: a bare closure scope that
 // orders by name (Laravel keys it by closure identity; here it is named "order_by_name") and the
@@ -198,7 +192,9 @@ func (globalScopesWithRelationModel) Relations() map[string]contractsorm.Relatio
 		"Related": contractsorm.HasMany{
 			Related:    &globalScopesTestModel{},
 			ForeignKey: "related_id",
-			OnQuery:    func(query contractsorm.Query) contractsorm.Query { return query.Where("foo", "bar") },
+			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+				return query.Where("foo", "bar").ApplyScope("ActiveScope", globalScopesActiveScope)
+			},
 		},
 	}
 }
@@ -428,8 +424,8 @@ func TestGlobalScopes_AllGlobalScopesCanBeRemovedExceptSpecified(t *testing.T) {
 
 	// Laravel: $model->newQuery()->withoutGlobalScopesExcept(['active_scope']) pins
 	//   select * from "table" where "active" = ?  (bindings [1], oracle): the order-by scope is
-	// removed, the named one stays. The Go builder has no Except form — WithoutGlobalScopes removes
-	// the names it is given — so the port removes the other scope's key, which is the same removal.
+	// removed, the named one stays. The Go builder has no Except form — RemoveScope removes
+	// the named scope — so the port removes the other scope's key, which is the same removal.
 	scoped := func(q contractsorm.Query) contractsorm.Query {
 		return globalScopesClosureScopes(q).RemoveScope("order_by_name")
 	}
@@ -492,13 +488,13 @@ func TestGlobalScopes_RegularScopesWithOrWhereConditionsAreNested(t *testing.T) 
 	//   select * from "table" where ("foo" = ? or "bar" = ?) and ("approved" = ? or "should_approve" = ?)
 	//   (bindings ['foo', 'bar', 1, 0], oracle): Eloquent's callScope groups the pre-existing
 	// or-chain and the scope's own or-chain into separate nested wheres.
-	chained := cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).WithoutGlobalScopes().Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeApproved)
+	chained := cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeApproved)
 	assert.Equal(t, `select * from "table" where ("foo" = ? or "bar" = ?) and ("approved" = ? or "should_approve" = ?)`, chained.ToSql().Get(&globalScopesClosureModel{}))
 
 	// The read proves the intersection: r1 and r2 satisfy both or-chains; r3 (foo only) and r4
 	// (approved only) stay out of the and-form.
 	got := []globalScopesClosureModel{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).WithoutGlobalScopes().Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeApproved).Get(&got))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeApproved).Get(&got))
 	assert.ElementsMatch(t, []string{"r1", "r2"}, globalScopesNames(got))
 }
 
@@ -508,17 +504,16 @@ func TestGlobalScopes_ScopesStartingWithOrBooleanArePreserved(t *testing.T) {
 	globalScopesApprovedSeedRows(t, query)
 
 	// Laravel: withoutGlobalScopes()->where('foo', 'foo')->orWhere('bar', 'bar')->orApproved() pins
-	// (as above: nothing automatic is mounted, so the wildcard call removes nothing)
 	//   select * from "table" where ("foo" = ? or "bar" = ?) or ("approved" = ? or "should_approve" = ?)
 	//   (bindings ['foo', 'bar', 1, 0], oracle): the scope's leading orWhere is preserved as the
 	// nested group's boolean.
-	chained := cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).WithoutGlobalScopes().Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeOrApproved)
+	chained := cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeOrApproved)
 	assert.Equal(t, `select * from "table" where ("foo" = ? or "bar" = ?) or ("approved" = ? or "should_approve" = ?)`, chained.ToSql().Get(&globalScopesClosureModel{}))
 
 	// The read proves the union: r3 (foo only) and r4 (approved only) join r1 and r2; only r5,
 	// which satisfies neither chain, stays out.
 	got := []globalScopesClosureModel{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).WithoutGlobalScopes().Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeOrApproved).Get(&got))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&globalScopesClosureModel{}).Where("foo", "foo").OrWhere("bar", "bar").Scopes(globalScopesClosureModel{}.ScopeOrApproved).Get(&got))
 	assert.ElementsMatch(t, []string{"r1", "r2", "r3", "r4"}, globalScopesNames(got))
 }
 

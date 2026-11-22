@@ -120,7 +120,7 @@ func (ofmClosureRegressionUser) Relations() map[string]contractsorm.Relation {
 					{Column: "published_at", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
 				}, func(sub contractsorm.Query) contractsorm.Query {
-					return sub.WithoutGlobalScopes(contractsorm.SoftDeletableHasManyThrough)
+					return sub.RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 				})
 			},
 		},

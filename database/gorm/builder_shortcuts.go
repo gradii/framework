@@ -234,16 +234,14 @@ func modelUpdatedAtColumn(model any) (string, error) {
 // Builder::value, which is first([$column]) — the scopes are applied before the onceWithColumns
 // decision, exactly as in pluck() — so a selection the caller pre-set or a global scope wrote
 // survives and the single column is installed only when the scoped query carries none (oracle
-// pins in singleColumnFirstQuery).
+// pins in compileSingleColumnFirst).
 func (r *OrmBuilder) Value(column string, dest any) error {
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Pointer || destValue.IsNil() {
 		return errors.DatabaseUnsupportedType.Args(reflect.TypeOf(dest).String(), "pointer")
 	}
 
-	scoped := r.singleColumnFirstQuery(column)
-
-	statement, bindings, err := scoped.compileSelect()
+	scoped, statement, bindings, err := r.compileSingleColumnFirst(column)
 	if err != nil {
 		return err
 	}
@@ -260,14 +258,53 @@ func (r *OrmBuilder) Value(column string, dest any) error {
 	return nil
 }
 
-// singleColumnFirstQuery prepares the read Value and ValueOrFail share: first([$column]) with
-// the select list narrowed to the column for this statement only and the read limited to one
-// row. It runs on the Eloquent builder in Laravel, not the relation, so the through read's
-// laravel_through_key alias is not appended: the oracle measures `select "title" from "posts"
-// inner join "users" ... limit 1` for value() and for valueOrFail() alike, and a many-to-many
-// read's alias list is dropped the same way (`select "email" from "users" inner join "friends"
-// ... limit 1`).
-func (r *OrmBuilder) singleColumnFirstQuery(column string) *OrmBuilder {
+// compileOnceWithColumns compiles a select with columns installed only when r carries neither an
+// explicit select list nor queued selectSubs — mirroring Laravel's Query\Builder::onceWithColumns.
+// When r is not owned, the original select list and select bindings are restored immediately after
+// compilation so the receiver is never mutated and zero clones occur on unscoped queries.
+func (r *OrmBuilder) compileOnceWithColumns(columns []any) (string, []any, error) {
+	query := r
+	var restore func()
+
+	if query.query.Selects() == nil && len(query.conditions.selectSubs) == 0 {
+		if query.owned {
+			query.query.SetSelects(columns)
+			_ = query.query.SetBindings(nil, "select")
+			query.conditions.raw = nil
+		} else {
+			prevCols := query.query.State().Columns
+			prevSelectBindings := query.query.State().Bindings["select"]
+			query.query.SetSelects(columns)
+			_ = query.query.SetBindings(nil, "select")
+			if query.conditions.raw != nil {
+				shallow := *query
+				shallow.conditions.raw = nil
+				shallow.owned = false
+				query = &shallow
+			}
+			restore = func() {
+				query.query.SetSelects(prevCols)
+				query.query.State().Bindings["select"] = prevSelectBindings
+			}
+		}
+	}
+
+	statement, bindings, err := query.compileSelect()
+	if restore != nil {
+		restore()
+	}
+
+	return statement, bindings, err
+}
+
+// compileSingleColumnFirst prepares and compiles the read Value and ValueOrFail share:
+// first([$column]) with the select list narrowed to the column for this statement only and the
+// read limited to one row. It runs on the Eloquent builder in Laravel, not the relation, so the
+// through read's laravel_through_key alias is not appended: the oracle measures `select "title"
+// from "posts" inner join "users" ... limit 1` for value() and for valueOrFail() alike, and a
+// many-to-many read's alias list is dropped the same way (`select "email" from "users" inner join
+// "friends" ... limit 1`).
+func (r *OrmBuilder) compileSingleColumnFirst(column string) (*OrmBuilder, string, []any, error) {
 	// Eloquent's value() and valueOrFail() read through first([$column]) -> limit(1)->get($columns):
 	// the one-row limit is applied before get() runs applyScopes(), so the scopes run over it and a
 	// scope's own limit() overrides the read's (oracle, illuminate/database v12.55.1, executed
@@ -283,18 +320,19 @@ func (r *OrmBuilder) singleColumnFirstQuery(column string) *OrmBuilder {
 	// "users" limit 1` and answers null; select('id','email')->value('email') keeps `select "id",
 	// "email" from "users" limit 1` and reads the email back by name; a withCount('posts') list is
 	// kept as well and value('email') reads it back by name).
-	query := r.withoutThroughReadSelect().withoutPivotReadSelect()
-	query.query.Limit(1)
+	// Mutate r in place with Limit(1), matching Laravel's Eloquent\Builder::value / valueOrFail
+	// (`$this->first([$column])` -> `$this->limit(1)->get([$column])`), while the temporary
+	// single-column select and relation select-rewrite suppression never leak onto r.
+	r.query.Limit(1)
 
-	scoped := query.withScopesApplied().buildConditions()
-
-	if scoped.query.Selects() == nil && len(scoped.conditions.selectSubs) == 0 {
-		scoped.query.SetSelects([]any{column})
-		_ = scoped.query.SetBindings(nil, "select")
-		scoped.conditions.raw = nil
+	scoped := r.withoutThroughReadSelect().withoutPivotReadSelect().buildConditions().withScopesApplied()
+	if scoped.owned {
+		scoped = scoped.buildConditions()
 	}
 
-	return scoped
+	statement, bindings, err := scoped.compileOnceWithColumns([]any{column})
+
+	return scoped, statement, bindings, err
 }
 
 // queryColumnValue runs a compiled single-row read and sets dest to the requested column of the
@@ -369,7 +407,10 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 	// pluck('email') compiles `select name from "users"` and yields [null,null]; scope
 	// select('name') + pluck('email') compiles `select "name" from "users"` and yields [null,null];
 	// a keyed pluck('email','id') keeps the same scope-written list and folds {"":null}).
-	query := r.withScopesApplied().buildConditions()
+	query := r.buildConditions().withScopesApplied()
+	if query.owned {
+		query = query.buildConditions()
+	}
 
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Pointer || destValue.IsNil() {
@@ -390,26 +431,6 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 		columns = append(columns, keyColumn)
 	}
 
-	// onceWithColumns writes the columns only when the scoped query carries none, and restores them
-	// once the callback returns, so the pair is installed under both rules here: a select list the
-	// caller pre-set survives, a scope-written list survives (see above), and a queued selectSub
-	// counts as one, because withAggregate wrote `from.*` and the subselect into Laravel's columns
-	// before pluck ran (oracle, illuminate/database v12.55.1, executed against sqlite:
-	// withCount('posts')->pluck('email') compiles `select "users".*, (select count(*) from "posts"
-	// where "users"."id" = "posts"."user_id") as "posts_count" from "users"`). withScopesApplied
-	// hands back a private copy, which also satisfies the restore half of onceWithColumns: the pair
-	// installed here is written back when the read completes because the copy is dropped, never
-	// because the receiver was mutated (oracle: `$q->pluck('email'); $q->pluck('name')` compiles
-	// `select "email" from "users"` then `select "name" from "users"`; `pluck('email')` followed by
-	// `get()` compiles `select * from "users"`). The fold below reads the plucked column out of the
-	// kept statement by name either way — from the pair, from the caller's select list, from a
-	// scope's list, or from `from.*`.
-	if query.query.Selects() == nil && len(query.conditions.selectSubs) == 0 {
-		query.query.SetSelects(columns)
-		_ = query.query.SetBindings(nil, "select")
-		query.conditions.raw = nil
-	}
-
 	// pluck() is forwarded to the Eloquent builder in Laravel, which writes its own select list —
 	// or keeps the caller's — without going through the relation, so neither relation read's
 	// aliases are appended: the oracle measures `select "title" from "posts" inner join "users"
@@ -417,7 +438,12 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 	// many-to-many read.
 	query = query.withoutThroughReadSelect().withoutPivotReadSelect()
 
-	statement, bindings, err := query.compileSelect()
+	// onceWithColumns writes the columns only when the scoped query carries none, and restores them
+	// once compilation completes (oracle: withCount('posts')->pluck('email') compiles `select
+	// "users".*, (select count(*) ...) as "posts_count" from "users"`; `$q->pluck('email');
+	// $q->pluck('name')` compiles `select "email" from "users"` then `select "name" from "users"`;
+	// `pluck('email')` followed by `get()` compiles `select * from "users"`).
+	statement, bindings, err := query.compileOnceWithColumns(columns)
 	if err != nil {
 		return err
 	}
@@ -551,8 +577,9 @@ func pluckValue(value any, targetType reflect.Type) reflect.Value {
 	return element
 }
 
-// Sole retrieves the one row the query matches. Mirrors BuildsQueries::sole: the statement is limited
-// to two rows, so no row and more than one row are each reported as their own error.
+// Sole retrieves the one row the query matches. Mirrors BuildsQueries::sole: the statement mutates
+// the receiver with limit 2 and runs get(), so no row and more than one row are each reported as
+// their own error.
 func (r *OrmBuilder) Sole(dest any) error {
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Pointer || destValue.IsNil() {
@@ -561,9 +588,8 @@ func (r *OrmBuilder) Sole(dest any) error {
 
 	rows := reflect.New(reflect.SliceOf(destValue.Elem().Type()))
 
-	query := r.clone()
-	query.query.Limit(2)
-	if err := query.Find(rows.Interface()); err != nil {
+	r.query.Limit(2)
+	if err := r.Find(rows.Interface()); err != nil {
 		return err
 	}
 
@@ -580,15 +606,16 @@ func (r *OrmBuilder) Sole(dest any) error {
 }
 
 // FindMany retrieves the rows whose primary key is one of ids. Mirrors Builder::findMany: an empty
-// list reads nothing.
+// list reads nothing; otherwise whereKey(ids) mutates the query in place and Get reads the rows.
 func (r *OrmBuilder) FindMany(dest any, ids []any, columns ...any) error {
 	if len(ids) == 0 {
 		return nil
 	}
 
-	// The key list goes on a copy, so the query is left as it was; dest names the model the keys
-	// belong to when the query carries none (Find(&users, ids) on a bare query).
-	scoped := r.clone().dest(dest).WhereKey(ids)
+	prevDest := r.conditions.dest
+	r.conditions.dest = dest
+	scoped := r.WhereKey(ids)
+	r.conditions.dest = prevDest
 	query, ok := scoped.(*OrmBuilder)
 	if !ok {
 		return errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", scoped))
@@ -751,13 +778,12 @@ func (r *OrmBuilder) step(column, operator string, args []any) (*contractsdb.Res
 	// (oracle v12.55.1, executed: /tmp/massupdate_scope_guard_probe.php quotes the stamp in the
 	// increment SQL).
 	//
-	// The step runs on a copy carrying withoutTouch: neither Builder::increment nor
+	// The step runs on a shallow handle carrying withoutTouch: neither Builder::increment nor
 	// Model::increment propagates touches (they never reach finishSave), while the model-update
-	// branch the step shares with Update does; the copy keeps the caller's query as it was.
-	stepped := r.clone()
-	conditions := stepped.conditions
-	conditions.withoutTouch = true
-	stepped.setConditions(conditions)
+	// branch the step shares with Update does; the shallow copy keeps the caller's query as it was.
+	stepped := *r
+	stepped.conditions.withoutTouch = true
+	stepped.owned = false
 
 	return stepped.Update(stepped.stepValues(column, operator, args))
 }
@@ -881,7 +907,7 @@ func (r *OrmBuilder) Upsert(values any, uniqueBy []string, update ...any) (*cont
 		return query.execStatement(statement, bindings)
 	}
 
-	builder, err := query.newBuilder()
+	builder, _, err := query.compileBuilder(compileModeWrite, true)
 	if err != nil {
 		return nil, err
 	}
