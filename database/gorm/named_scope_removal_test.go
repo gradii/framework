@@ -54,8 +54,8 @@ func namedScopeQuery(t *testing.T) *OrmBuilder {
 	return compiledQuery(t, &namedScopeSoftUser{}, Conditions{}).ApplyScope("nsu_scope", namedScopeUserScope).(*OrmBuilder)
 }
 
-// namedScopeSQL compiles the model's read after folding in its global scopes, the way a normal read
-// does (addGlobalScopes then compileSelect), so every removal gate is exercised.
+// namedScopeSQL compiles the model's read after applying its mounted and built-in soft-delete
+// scopes via compileSelect, so every removal gate is exercised.
 func namedScopeSQL(t *testing.T, q *OrmBuilder) (string, []any) {
 	t.Helper()
 
@@ -65,9 +65,9 @@ func namedScopeSQL(t *testing.T, q *OrmBuilder) (string, []any) {
 	return statement, bindings
 }
 
-// TestSoftDeleteNamedScope_RemovalByNameAndWildcard pins every removal shape against the built-in
-// predicate and a user scope side by side.
-func TestSoftDeleteNamedScope_RemovalByNameAndWildcard(t *testing.T) {
+// TestSoftDeleteNamedScope_RemovalByName pins every named removal shape against the built-in
+// predicate and a builder-mounted scope side by side.
+func TestSoftDeleteNamedScope_RemovalByName(t *testing.T) {
 	t.Run("default keeps both", func(t *testing.T) {
 		statement, _ := namedScopeSQL(t, namedScopeQuery(t))
 		// Oracle /tmp/r14si/probe.out N1: SoftDeletingScope registers first, so it applies first.
@@ -154,12 +154,11 @@ func (namedScopeEagerUser) Relations() map[string]contractsorm.Relation {
 }
 
 // TestSoftDeleteNamedScope_EagerKeepsUserScopes pins the eager path's named removal: the relation's
-// own mount survives (it reaches the eager child) and only the soft-delete predicate is dropped — the
-// split the eager runner's binding gate keeps by skipping the related-model bind only for the
-// all-scope "*", never for a single name. Oracle (illuminate/database v12.55.1, real sqlite,
-// /tmp/r12/scope_removal_probe2.php §F9): the eager read drops `deleted_at is null`; §F4 shows a
-// named related removal leaves the through predicate, and §E shows withTrashedParents keeps it —
-// each removal reaches exactly its own scope.
+// own mount survives (it reaches the eager child) and only the soft-delete predicate is dropped
+// when RemoveScope(SoftDeletingScope) is called on the eager callback. Oracle (illuminate/database
+// v12.55.1, real sqlite, /tmp/r12/scope_removal_probe2.php §F9): the eager read drops `deleted_at
+// is null`; §F4 shows a named related removal leaves the through predicate, and §E shows
+// withTrashedParents keeps it — each removal reaches exactly its own scope.
 func TestSoftDeleteNamedScope_EagerKeepsUserScopes(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &namedScopeEagerUser{})
 	desc, err := relations.ResolveRelation(&namedScopeEagerUser{}, "Posts")

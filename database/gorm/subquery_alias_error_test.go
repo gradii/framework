@@ -31,12 +31,12 @@ func (sqAliasNode) Relations() map[string]contractsorm.Relation {
 			LocalKey:   "id",
 		},
 		"Friends": contractsorm.Many2Many{
-			Related:           &sqAliasNode{},
-			Table:             "sq_friendships",
-			ForeignPivotKey:   "user_id",
-			RelatedPivotKey:   "friend_id",
-			ParentKey:         "id",
-			RelatedKey:        "id",
+			Related:         &sqAliasNode{},
+			Table:           "sq_friendships",
+			ForeignPivotKey: "user_id",
+			RelatedPivotKey: "friend_id",
+			ParentKey:       "id",
+			RelatedKey:      "id",
 		},
 		"RootParentDirect": contractsorm.BelongsTo{
 			Related:    &sqAliasNode{},

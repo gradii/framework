@@ -249,10 +249,11 @@ func TestEagerGlobalScopes_Through(t *testing.T) {
 	assert.Equal(t, driverBindings([]any{uint(1), uint(2), 1}), related.args)
 }
 
-// TestEagerGlobalScopes_Removal pins every removal shape on the has-many eager read: the callback
-// (the "*" wildcard drops all, RemoveScope(name) drops one) and the same declared on the relation
-// (oracle E3/E4/E5/E6). A relation that declares no scope needs no removal — there is nothing
-// automatic left to drop — so the old "relation removes every scope" case has no subject.
+// TestEagerGlobalScopes_Removal pins every removal shape on the has-many eager read: removing all
+// mounted scopes by name or removing a single named scope via RemoveScope(name), both from the
+// eager callback and from the relation's OnQuery (oracle E3/E4/E5/E6). A relation that declares no
+// scope needs no removal — there is nothing automatic left to drop — so the old "relation removes
+// every scope" case has no subject.
 func TestEagerGlobalScopes_Removal(t *testing.T) {
 	cases := []struct {
 		name     string

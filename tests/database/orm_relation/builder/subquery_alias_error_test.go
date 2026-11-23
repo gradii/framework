@@ -11,10 +11,10 @@ import (
 )
 
 type selfTreeNode struct {
-	ID          uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	ID          uint64  `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
 	ParentID    *uint64 `gorm:"column:parent_id" db:"parent_id"`
-	Name        string `gorm:"column:name" db:"name"`
-	ParentCount int64  `gorm:"column:parent_count;->" db:"parent_count"`
+	Name        string  `gorm:"column:name" db:"name"`
+	ParentCount int64   `gorm:"column:parent_count;->" db:"parent_count"`
 }
 
 func (selfTreeNode) TableName() string { return "self_tree_nodes" }

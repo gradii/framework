@@ -121,11 +121,11 @@ func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, [
 // compileDelete renders the query as a delete statement.
 //
 // The rows are named by the query's destination or model when either carries a key, and a statement
-// that would remove every row is refused rather than compiled. The query's scopes — the caller's own
-// and the model's global ones — are folded in first, so a scope's where is what the guard sees: GORM
-// built the scopes onto the statement and then checked it, and a scoped delete is safe for the same
-// reason an explicit one is. The guard reads the compiled where clause (hasWhereConditions), so the
-// model's soft-delete predicate counts the same way.
+// that would remove every row is refused rather than compiled. The query's scopes — mounted
+// ApplyScope callbacks and built-in soft-delete scopes — are folded in first, so a scope's where is
+// what the guard sees: GORM built the scopes onto the statement and then checked it, and a scoped
+// delete is safe for the same reason an explicit one is. The guard reads the compiled where clause
+// (hasWhereConditions), so the model's soft-delete predicate counts the same way.
 func (r *OrmBuilder) compileDelete() (string, []any, error) {
 	query := r.withScopesApplied()
 	hadDeferredConstraint := holdsDeferredConstraint(query.query.State().Wheres)

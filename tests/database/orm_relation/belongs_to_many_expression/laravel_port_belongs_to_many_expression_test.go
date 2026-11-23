@@ -35,10 +35,10 @@ package belongs_to_many_expression
 // ON "taggables"."tag_id" = "tags"."id"`), which these tests do not depend on — they assert the
 // corpus's outcomes (the tag rows read), not the statement text.
 //
-// The global-scope tests below run for real: the tag model reads its scopes from a package variable
-// (the Go stand-in for Model::addGlobalScope on the Tag class), and the relation read applies them
-// through the same addGlobalScopes path an ordinary model query uses — the two tests show the
-// scope's panic surfacing from Related(...).Get and withoutGlobalScopes() letting the read through.
+// The builder-local scope tests below run for real: they mount the throwing scope directly on the
+// relation query via ApplyScope and apply it through the same withScopesApplied path an ordinary
+// model query uses — the two tests show the scope's panic surfacing from Related(...).Get and
+// RemoveScope letting the read through.
 
 import (
 	"testing"

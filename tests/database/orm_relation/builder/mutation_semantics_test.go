@@ -328,6 +328,68 @@ func TestBuilderReadsMatchLaravelMutationSemantics(t *testing.T) {
 		assert.Empty(t, check)
 	})
 
+	t.Run("ForceDelete keeps explicit OnlyTrashed while skipping mounted scopes and leaving receiver unmutated", func(t *testing.T) {
+		live := &mutationUser{Name: "reads_fd_only_trashed_live", Avatar: "skip_me"}
+		trashed := &mutationUser{Name: "reads_fd_only_trashed_dead", Avatar: "skip_me"}
+		require.NoError(t, cloneRelationQuery(t, base).Create(live))
+		require.NoError(t, cloneRelationQuery(t, base).Create(trashed))
+		_, err := cloneRelationQuery(t, base).Delete(trashed)
+		require.NoError(t, err)
+
+		query := cloneRelationQuery(t, base).Model(&mutationUser{}).
+			ApplyScope("only_kept", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("avatar", "kept")
+			}).
+			OnlyTrashed().
+			WhereIn("id", []any{live.ID, trashed.ID})
+		before := query.ToSql().Get(&[]mutationUser{})
+
+		res, err := query.ForceDelete()
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), res.RowsAffected)
+		assert.Equal(t, before, query.ToSql().Get(&[]mutationUser{}))
+
+		var remaining []mutationUser
+		require.NoError(t, cloneRelationQuery(t, base).WithTrashed().WhereIn("id", []any{live.ID, trashed.ID}).Get(&remaining))
+		require.Len(t, remaining, 1)
+		assert.Equal(t, live.ID, remaining[0].ID)
+
+		_, err = cloneRelationQuery(t, base).Where("id", live.ID).ForceDelete(&mutationUser{})
+		require.NoError(t, err)
+	})
+
+	t.Run("ForceDelete keeps explicit WhereHas while skipping mounted scopes and leaving receiver unmutated", func(t *testing.T) {
+		withBook := &mutationUser{Name: "reads_fd_wherehas_match", Avatar: "skip_me"}
+		withoutBook := &mutationUser{Name: "reads_fd_wherehas_other", Avatar: "skip_me"}
+		require.NoError(t, cloneRelationQuery(t, base).Create(withBook))
+		require.NoError(t, cloneRelationQuery(t, base).Create(withoutBook))
+		require.NoError(t, cloneRelationQuery(t, base).Create(&mutationBook{UserID: withBook.ID, Name: "reads_fd_special_book"}))
+		_, err := cloneRelationQuery(t, base).Delete(withBook)
+		require.NoError(t, err)
+
+		query := cloneRelationQuery(t, base).Model(&mutationUser{}).
+			ApplyScope("only_kept", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("avatar", "kept")
+			}).
+			WhereHas("Books", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("name", "reads_fd_special_book")
+			})
+		before := query.ToSql().Get(&[]mutationUser{})
+
+		res, err := query.ForceDelete()
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), res.RowsAffected)
+		assert.Equal(t, before, query.ToSql().Get(&[]mutationUser{}))
+
+		var remaining []mutationUser
+		require.NoError(t, cloneRelationQuery(t, base).WithTrashed().WhereIn("id", []any{withBook.ID, withoutBook.ID}).Get(&remaining))
+		require.Len(t, remaining, 1)
+		assert.Equal(t, withoutBook.ID, remaining[0].ID)
+
+		_, err = cloneRelationQuery(t, base).Where("id", withoutBook.ID).ForceDelete(&mutationUser{})
+		require.NoError(t, err)
+	})
+
 	t.Run("scope-added eager loads do not leak onto receiver", func(t *testing.T) {
 		query := cloneRelationQuery(t, base).Model(&mutationUser{}).
 			Where("name", "like", "reads_state_%").

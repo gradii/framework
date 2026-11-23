@@ -246,9 +246,7 @@ func (relLatestOwner) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"LatestMid": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", active).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
-					return sub.ApplyScope("active", active)
-				})
+				return q.ApplyScope("active", active).OfMany("", "")
 			}},
 	}
 }
@@ -316,22 +314,177 @@ func TestOneOfManyAggregate_CarriesRelatedUserScopes(t *testing.T) {
 func TestOneOfManyAggregate_LazyReadCarriesRelatedUserScopes(t *testing.T) {
 	q := newRelQueryWith(t, &relDeepMid{})
 	rel := q.Related(&relLatestOwner{ID: 1}, "LatestMid")
-	// The outer read wears the scope mounted on the relation query, and the aggregate subquery wears
-	// the scope mounted in the relation's OfMany closure (replayed via applySubqueryMountedScopes).
-	built, ok := ormBuilderOf(rel)
-	require.True(t, ok)
-	built.ApplyScope("active", func(query contractsorm.Query) contractsorm.Query { return query.Where("active", 1) })
+	// OnQuery mounted "active" before OfMany, so both the snapshotted aggregate subquery and the
+	// outer read carry the mounted scope without needing a duplicate OfMany closure.
 	sql := newRelationSQL(t, rel, &[]relDeepMid{})
 	assert.Contains(t, sql, `from "rel_deep_mids" where "rel_deep_mids"."owner_id" = ? and "rel_deep_mids"."owner_id" is not null and "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id"`)
 	assert.True(t, strings.HasSuffix(sql, `where "rel_deep_mids"."owner_id" = ? and "rel_deep_mids"."owner_id" is not null and "rel_deep_mids"."deleted_at" is null and "active" = ?`), sql)
 
 	q2 := newRelQueryWith(t, &relDeepMid{})
 	rel2 := q2.Related(&relLatestOwnerRm{ID: 1}, "LatestMid")
+	// Mounting a scope after OfMany (on the returned relation query) governs the outer read only;
+	// the aggregate subquery keeps its OfMany-time snapshot (without "active").
 	built2, ok := ormBuilderOf(rel2)
 	require.True(t, ok)
 	built2.ApplyScope("active", func(query contractsorm.Query) contractsorm.Query { return query.Where("active", 1) })
 	sql2 := newRelationSQL(t, rel2, &[]relDeepMid{})
 	assert.Contains(t, sql2, `from "rel_deep_mids" where "rel_deep_mids"."owner_id" = ? and "rel_deep_mids"."owner_id" is not null and "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id"`)
+	assert.True(t, strings.HasSuffix(sql2, `where "rel_deep_mids"."owner_id" = ? and "rel_deep_mids"."owner_id" is not null and "rel_deep_mids"."deleted_at" is null and "active" = ?`), sql2)
+}
+
+type relOfManySnapshotOwner struct {
+	ID  uint
+	Mid *relDeepMid `gorm:"-"`
+}
+
+func (relOfManySnapshotOwner) TableName() string { return "rel_deep_owners" }
+
+func (relOfManySnapshotOwner) Relations() map[string]contractsorm.Relation {
+	active := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
+	high := func(q contractsorm.Query) contractsorm.Query { return q.Where("id", ">", 5) }
+	return map[string]contractsorm.Relation{
+		"LatestPreMount": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", active).LatestOfMany()
+			}},
+		"OldestPreMount": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", active).OldestOfMany()
+			}},
+		"LatestPostMount": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.LatestOfMany().ApplyScope("active", active)
+			}},
+		"LatestPostRemove": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", active).LatestOfMany().RemoveScope("active")
+			}},
+		"OfManyClosureRemove": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", active).OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.RemoveScope("active")
+				})
+			}},
+		"OfManyClosureAdd": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", active).OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("high", high)
+				})
+			}},
+		"OfManyMultiLevelAdd": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("active", active).OfManyColumns([]contractsorm.OfManyColumn{
+					{Column: "active", Aggregate: "max"},
+					{Column: "id", Aggregate: "max"},
+				}, func(sub contractsorm.Query) contractsorm.Query {
+					return sub.ApplyScope("high", high)
+				})
+			}},
+		"ThroughMultiLevelPreRemoveParents": contractsorm.HasOneThrough{
+			Related:   &relDeepLeaf{},
+			Through:   &relDeepMid{},
+			FirstKey:  "owner_id",
+			SecondKey: "mid_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.RemoveScope(contractsorm.SoftDeletableHasManyThrough).
+					ApplyScope("active", active).
+					OfManyColumns([]contractsorm.OfManyColumn{
+						{Column: "a", Aggregate: "max"},
+						{Column: "id", Aggregate: "max"},
+					})
+			},
+		},
+	}
+}
+
+// TestOneOfManyConfig_ScopesSnapshotAndMerge pins that setOneOfMany snapshots r.conditions.scopes
+// at OfMany / LatestOfMany / OldestOfMany call time and merges them with any closure scopes or
+// removals in oneOfManyJoin: pre-OfMany mounts reach every aggregate level, post-OfMany mounts and
+// removals govern only the outer query, and closure ApplyScope/RemoveScope merge on top of the
+// snapshot for the aggregate alone.
+func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
+	t.Run("ApplyScope before LatestOfMany reaches aggregate and outer query", func(t *testing.T) {
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("LatestPreMount").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "latest_pre_mount" on "latest_pre_mount"."id_aggregate" = "rel_deep_mids"."id" and "latest_pre_mount"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{1, 1}, bindings)
+	})
+
+	t.Run("ApplyScope before OldestOfMany reaches aggregate and outer query", func(t *testing.T) {
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OldestPreMount").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MIN("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "oldest_pre_mount" on "oldest_pre_mount"."id_aggregate" = "rel_deep_mids"."id" and "oldest_pre_mount"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{1, 1}, bindings)
+	})
+
+	t.Run("ApplyScope after LatestOfMany governs outer query only", func(t *testing.T) {
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("LatestPostMount").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "latest_post_mount" on "latest_post_mount"."id_aggregate" = "rel_deep_mids"."id" and "latest_post_mount"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{1}, bindings)
+	})
+
+	t.Run("RemoveScope after LatestOfMany keeps pre-mount in aggregate and drops from outer", func(t *testing.T) {
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("LatestPostRemove").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "latest_post_remove" on "latest_post_remove"."id_aggregate" = "rel_deep_mids"."id" and "latest_post_remove"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null)`, sql)
+		assert.Equal(t, []any{1}, bindings)
+	})
+
+	t.Run("OfMany closure RemoveScope drops pre-mount from aggregate only", func(t *testing.T) {
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OfManyClosureRemove").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select max("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "of_many_closure_remove" on "of_many_closure_remove"."id_aggregate" = "rel_deep_mids"."id" and "of_many_closure_remove"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{1}, bindings)
+	})
+
+	t.Run("OfMany closure ApplyScope merges after pre-mount in aggregate only", func(t *testing.T) {
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OfManyClosureAdd").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select max("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" > ? group by "rel_deep_mids"."owner_id") as "of_many_closure_add" on "of_many_closure_add"."id_aggregate" = "rel_deep_mids"."id" and "of_many_closure_add"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{1, 5, 1}, bindings)
+	})
+
+	t.Run("OfManyColumns multi-level merges pre-mount and closure ApplyScope in every aggregate level", func(t *testing.T) {
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OfManyMultiLevelAdd").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select max("rel_deep_mids"."id") as "id_aggregate", min("rel_deep_mids"."active") as "active_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" inner join (select max("rel_deep_mids"."active") as "active_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" > ? group by "rel_deep_mids"."owner_id") as "of_many_multi_level_add" on "of_many_multi_level_add"."active_aggregate" = "rel_deep_mids"."active" and "of_many_multi_level_add"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" > ? group by "rel_deep_mids"."owner_id") as "of_many_multi_level_add" on "of_many_multi_level_add"."id_aggregate" = "rel_deep_mids"."id" and "of_many_multi_level_add"."active_aggregate" = "rel_deep_mids"."active" and "of_many_multi_level_add"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{1, 5, 1, 5, 1}, bindings)
+	})
+
+	t.Run("HasOneThrough multi-level pre-OfMany RemoveScope(SoftDeletableHasManyThrough) keeps through soft delete in every aggregate level", func(t *testing.T) {
+		// Oracle (illuminate/database v12.55.1, real sqlite): withTrashedParents() before
+		// multi-column ofMany drops the through soft-delete predicate from the outer query
+		// only; every aggregate level still filters the soft-deletable through table alongside
+		// the snapshotted mounted scope.
+		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("ThroughMultiLevelPreRemoveParents").(*OrmBuilder)
+		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_leaves" inner join "rel_deep_mids" on "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" inner join (select max("rel_deep_leaves"."id") as "id_aggregate", min("rel_deep_leaves"."a") as "a_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_leaves" inner join "rel_deep_mids" on "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" inner join (select max("rel_deep_leaves"."a") as "a_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_leaves" inner join "rel_deep_mids" on "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" where "rel_deep_leaves"."deleted_at" is null and "active" = ? and "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "through_multi_level_pre_remove_parents" on "through_multi_level_pre_remove_parents"."a_aggregate" = "rel_deep_leaves"."a" and "through_multi_level_pre_remove_parents"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_leaves"."deleted_at" is null and "active" = ? and "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "through_multi_level_pre_remove_parents" on "through_multi_level_pre_remove_parents"."id_aggregate" = "rel_deep_leaves"."id" and "through_multi_level_pre_remove_parents"."a_aggregate" = "rel_deep_leaves"."a" and "through_multi_level_pre_remove_parents"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_leaves"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{1, 1, 1}, bindings)
+	})
+
+	t.Run("Conditions.clone isolates oneOfMany scopes and removal names", func(t *testing.T) {
+		orig := newRelQueryWith(t, &relDeepMid{}).
+			RemoveScope("removed_before").
+			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }).
+			LatestOfMany().(*OrmBuilder)
+
+		cloned := orig.clone()
+		require.NotNil(t, cloned.conditions.oneOfMany)
+		cloned.conditions.oneOfMany.scopes[0].name = "mutated"
+		cloned.conditions.oneOfMany.removals.names[0] = "mutated_removal"
+
+		assert.Equal(t, "active", orig.conditions.oneOfMany.scopes[0].name)
+		assert.Equal(t, "removed_before", orig.conditions.oneOfMany.removals.names[0])
+	})
 }
 
 // withCount on an ofMany relation shares the aggregate, so the count body carries the related user
@@ -518,10 +671,11 @@ func TestSubqueryScopeRemoval_MorphToExistenceSubqueryHelperCarriesRemovals(t *t
 // subqThroughOwner declares the relation-default forms for the tsd_countries -> tsd_posts through
 // tsd_users relation (both models soft-deletable). Laravel registers the through predicate as the
 // named "SoftDeletableHasManyThrough" global scope (HasOneOrManyThrough::performJoin), so - exactly
-// as on the main path (applyThroughSoftDelete) - a removal of that name (or the "*" wildcard
-// withoutGlobalScopes()) drops it from the existence subquery, while a
-// withTrashed()/onlyTrashed()/SoftDeletingScope removal keeps it (those target the related model's
-// scope alone). Oracle (illuminate/database v12.55.1, real sqlite, /tmp/g13b_v/probeC.php).
+// as on the main path (applyThroughSoftDelete) - removing that name via
+// RemoveScope(SoftDeletableHasManyThrough) drops it from the existence subquery, while a
+// WithTrashed()/OnlyTrashed()/RemoveScope(SoftDeletingScope) call keeps it (those target the
+// related model's scope alone). Oracle (illuminate/database v12.55.1, real sqlite,
+// /tmp/g13b_v/probeC.php).
 type subqThroughOwner struct {
 	ID    uint
 	Posts []*tsdPost `gorm:"-"`

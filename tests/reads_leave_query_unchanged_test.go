@@ -30,7 +30,7 @@ func TestReadsMatchLaravelMutationSemantics(t *testing.T) {
 
 	for name, fixture := range queries {
 		t.Run(name, func(t *testing.T) {
-			fixture.CreateTable(TestTableUsers)
+			fixture.CreateTable(TestTableUsers, TestTableBooks)
 			var ids []any
 			for _, user := range []string{"reads_state_a", "reads_state_b", "reads_state_c"} {
 				created := &User{Name: user}
@@ -298,6 +298,66 @@ func TestReadsMatchLaravelMutationSemantics(t *testing.T) {
 				var check []User
 				require.NoError(t, fixture.Query().WithTrashed().Where("id", target.ID).Get(&check))
 				assert.Empty(t, check)
+			})
+
+			t.Run("ForceDelete keeps explicit OnlyTrashed and WhereHas while skipping mounted scopes", func(t *testing.T) {
+				live := &User{Name: "reads_fd_only_trashed_live", Avatar: "skip_me"}
+				trashed := &User{Name: "reads_fd_only_trashed_dead", Avatar: "skip_me"}
+				require.NoError(t, fixture.Query().Create(live))
+				require.NoError(t, fixture.Query().Create(trashed))
+				_, err := fixture.Query().Delete(trashed)
+				require.NoError(t, err)
+
+				onlyTrashedQuery := fixture.Query().Model(&User{}).
+					ApplyScope("only_kept", func(q contractsorm.Query) contractsorm.Query {
+						return q.Where("avatar", "kept")
+					}).
+					OnlyTrashed().
+					WhereIn("id", []any{live.ID, trashed.ID})
+				beforeOnlyTrashed := onlyTrashedQuery.ToSql().Get(&[]User{})
+
+				res, err := onlyTrashedQuery.ForceDelete()
+				require.NoError(t, err)
+				assert.Equal(t, int64(1), res.RowsAffected)
+				assert.Equal(t, beforeOnlyTrashed, onlyTrashedQuery.ToSql().Get(&[]User{}))
+
+				var remaining []User
+				require.NoError(t, fixture.Query().WithTrashed().WhereIn("id", []any{live.ID, trashed.ID}).Get(&remaining))
+				require.Len(t, remaining, 1)
+				assert.Equal(t, live.ID, remaining[0].ID)
+
+				_, err = fixture.Query().Where("id", live.ID).ForceDelete(&User{})
+				require.NoError(t, err)
+
+				withBook := &User{Name: "reads_fd_wherehas_match", Avatar: "skip_me"}
+				withoutBook := &User{Name: "reads_fd_wherehas_other", Avatar: "skip_me"}
+				require.NoError(t, fixture.Query().Create(withBook))
+				require.NoError(t, fixture.Query().Create(withoutBook))
+				require.NoError(t, fixture.Query().Create(&Book{UserID: withBook.ID, Name: "reads_fd_special_book"}))
+				_, err = fixture.Query().Delete(withBook)
+				require.NoError(t, err)
+
+				whereHasQuery := fixture.Query().Model(&User{}).
+					ApplyScope("only_kept", func(q contractsorm.Query) contractsorm.Query {
+						return q.Where("avatar", "kept")
+					}).
+					WhereHas("Books", func(q contractsorm.Query) contractsorm.Query {
+						return q.Where("name", "reads_fd_special_book")
+					})
+				beforeWhereHas := whereHasQuery.ToSql().Get(&[]User{})
+
+				res, err = whereHasQuery.ForceDelete()
+				require.NoError(t, err)
+				assert.Equal(t, int64(1), res.RowsAffected)
+				assert.Equal(t, beforeWhereHas, whereHasQuery.ToSql().Get(&[]User{}))
+
+				remaining = nil
+				require.NoError(t, fixture.Query().WithTrashed().WhereIn("id", []any{withBook.ID, withoutBook.ID}).Get(&remaining))
+				require.Len(t, remaining, 1)
+				assert.Equal(t, withoutBook.ID, remaining[0].ID)
+
+				_, err = fixture.Query().Where("id", withoutBook.ID).ForceDelete(&User{})
+				require.NoError(t, err)
 			})
 		})
 	}

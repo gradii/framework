@@ -1865,9 +1865,11 @@ func (r *OrmBuilder) setOneOfMany(columns []oneOfManyColumn, keyAggregate string
 		columns:      columns,
 		keyAggregate: keyAggregate,
 		constraints:  append([]func(contractsorm.Query) contractsorm.Query(nil), constraints...),
-		// The removals are taken now, as newOneOfManySubQuery takes removedScopes() when ofMany
-		// runs: only the ones written before OfMany reach the aggregate (oracle, illuminate/database
-		// v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/r15b-probes/oracle.php O1-O5, O7, L1-L3 and
+		scopes:       append([]mountedScope(nil), r.conditions.scopes...),
+		// The removals (and mounted scopes) are taken now, as newOneOfManySubQuery takes
+		// removedScopes() when ofMany runs: only the ones written before OfMany reach the
+		// aggregate (oracle, illuminate/database v12.55.1, real sqlite,
+		// /Users/dog/.claude/jobs/013c27a0/tmp/r15b-probes/oracle.php O1-O5, O7, L1-L3 and
 		// /tmp/r14v/probe_ofmany_orders.php: latestOfMany()->withoutGlobalScope('active') keeps
 		// `"deleted_at" is null and "active" = ?` in the aggregate and drops "active" from the outer
 		// query only).
@@ -3586,8 +3588,7 @@ func (r *OrmBuilder) RemoveScope(name string) contractsorm.Query {
 }
 
 // mountsScopeName reports whether scopes mounts a scope under name — a registration under one of the
-// built-in names, the caller's own or a model's, which takes the place of the scope the framework
-// would otherwise mount itself.
+// built-in names, which takes the place of the scope the framework would otherwise mount itself.
 func mountsScopeName(scopes []mountedScope, name string) bool {
 	for _, mounted := range scopes {
 		if mounted.name == name {

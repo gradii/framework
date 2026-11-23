@@ -147,6 +147,12 @@ type oneOfManyConfig struct {
 	keyAggregate string
 	constraints  []func(contractsorm.Query) contractsorm.Query
 
+	// scopes is the snapshot of builder-local scopes mounted on the relation query when OfMany was
+	// called. Snapshotting them alongside removals lets scopes mounted before OfMany / LatestOfMany /
+	// OldestOfMany reach every aggregate level, while scopes mounted after OfMany govern only the
+	// outer relation query.
+	scopes []mountedScope
+
 	// removals is the scope-removal state the relation query carried when OfMany was called.
 	// Laravel's newOneOfManySubQuery builds the aggregate from withoutGlobalScopes(
 	// $this->removedScopes()) at ofMany time, so a removal written before OfMany reaches the
@@ -304,6 +310,8 @@ func (c Conditions) clone() Conditions {
 		oneOfMany := *c.oneOfMany
 		oneOfMany.columns = append([]oneOfManyColumn(nil), c.oneOfMany.columns...)
 		oneOfMany.constraints = append([]func(contractsorm.Query) contractsorm.Query(nil), c.oneOfMany.constraints...)
+		oneOfMany.scopes = append([]mountedScope(nil), c.oneOfMany.scopes...)
+		oneOfMany.removals.names = append([]string(nil), c.oneOfMany.removals.names...)
 		out.oneOfMany = &oneOfMany
 	}
 	if c.throughRead != nil {

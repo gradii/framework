@@ -1,6 +1,7 @@
 package gorm
 
 import (
+	"database/sql/driver"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -261,23 +262,107 @@ func TestWithTrashedAndOnlyTrashed_DropCustomSoftDeletingScope(t *testing.T) {
 }
 
 // TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork pins that an outer builder's
-// mounted scope stays on the outer query and never leaks into WhereHas / WithCount subqueries,
-// while scopes mounted directly inside a WhereHas / WithCount callback apply inside that subquery.
+// mounted scope stays on the outer query and never leaks into WhereHas / WithCount / WithExists /
+// plain eager With / through eager With subqueries, while scopes mounted directly on a subquery
+// callback or relation OnQuery apply inside that subquery.
 func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).
-		ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
-			return q.Where("id", ">", 10)
-		}).
-		WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
-			return q.ApplyScope("sub_only", func(q contractsorm.Query) contractsorm.Query {
-				return q.Where("id", "<", 99)
-			})
-		}).(*OrmBuilder)
+	t.Run("WhereHas", func(t *testing.T) {
+		q := newRelQueryWith(t, &relDeepOwner{}).
+			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("id", ">", 10)
+			}).
+			WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("sub_only", func(q contractsorm.Query) contractsorm.Query {
+					return q.Where("id", "<", 99)
+				})
+			}).(*OrmBuilder)
 
-	statement, bindings, err := q.dest(&[]relDeepOwner{}).compileSelect()
-	require.NoError(t, err)
-	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" < ?) and "id" > ?`, statement)
-	assert.Equal(t, []any{1, 99, 10}, bindings)
+		statement, bindings, err := q.dest(&[]relDeepOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" < ?) and "id" > ?`, statement)
+		assert.Equal(t, []any{1, 99, 10}, bindings)
+	})
+
+	t.Run("WithCount and WithExists", func(t *testing.T) {
+		q := newRelQueryWith(t, &relDeepOwner{}).
+			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("id", ">", 10)
+			}).
+			WithCount(contractsorm.RelationCount{
+				Name: "Mids",
+				Callback: func(q contractsorm.Query) contractsorm.Query {
+					return q.ApplyScope("count_only", func(q contractsorm.Query) contractsorm.Query {
+						return q.Where("id", "<", 50)
+					})
+				},
+			}).
+			WithExists("Mids").(*OrmBuilder)
+
+		statement, bindings, err := q.dest(&[]relDeepOwner{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select "rel_deep_owners".*, (select count(*) from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" < ?) as "mids_count", exists(select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?) as "mids_exists" from "rel_deep_owners" where "id" > ?`, statement)
+		assert.Equal(t, []any{1, 50, 1, 10}, bindings)
+	})
+
+	t.Run("plain eager With", func(t *testing.T) {
+		q, recorder := newRecordingRelQuery(t, &eagerScopeUser{})
+		recorder.returnRows(`from "eager_scope_users"`, []string{"id", "name"}, []driver.Value{int64(1), "alice"})
+		recorder.returnRows(`from "eager_scope_posts"`, []string{"id", "user_id", "title", "visible", "archived_at"})
+
+		var users []eagerScopeUser
+		err := q.
+			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("name", "alice")
+			}).
+			With("Posts", func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("child_only", func(q contractsorm.Query) contractsorm.Query {
+					return q.Where("title", "hello")
+				})
+			}).
+			Get(&users)
+		require.NoError(t, err)
+		require.Equal(t, 2, recorder.count())
+
+		parentStmt := recorder.at(t, 0)
+		assert.Equal(t, `select * from "eager_scope_users" where "name" = ?`, parentStmt.sql)
+		assert.Equal(t, driverBindings([]any{"alice"}), parentStmt.args)
+
+		childStmt := recorder.at(t, 1)
+		assert.Equal(t, `select * from "eager_scope_posts" where "eager_scope_posts"."user_id" in (?) and "visible" = ? and "archived_at" is null and "title" = ?`, childStmt.sql)
+		assert.Equal(t, driverBindings([]any{uint(1), 1, "hello"}), childStmt.args)
+	})
+
+	t.Run("through eager With", func(t *testing.T) {
+		q, recorder := newRecordingRelQuery(t, &eagerScopeCountry{})
+		recorder.returnRows(`from "eager_scope_countries"`, []string{"id", "name"}, []driver.Value{int64(1), "US"})
+		recorder.returnRows(`from "eager_scope_tusers"`, []string{"eager_scope_country_id", "id"}, []driver.Value{int64(1), int64(10)})
+		recorder.returnRows(`from "eager_scope_tposts"`, []string{"id", "eager_scope_user_id", "title", "visible", "archived_at", "laravel_through_key"})
+
+		var countries []eagerScopeCountry
+		err := q.
+			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("name", "US")
+			}).
+			With("Posts", func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("through_child_only", func(q contractsorm.Query) contractsorm.Query {
+					return q.Where("title", "news")
+				})
+			}).
+			Get(&countries)
+		require.NoError(t, err)
+		require.Equal(t, 3, recorder.count())
+
+		parentStmt := recorder.at(t, 0)
+		assert.Equal(t, `select * from "eager_scope_countries" where "name" = ?`, parentStmt.sql)
+		assert.Equal(t, driverBindings([]any{"US"}), parentStmt.args)
+
+		pivotStmt := recorder.at(t, 1)
+		assert.NotContains(t, pivotStmt.sql, `"name" = ?`)
+
+		relatedStmt := recorder.at(t, 2)
+		assert.Equal(t, `select "eager_scope_tposts".*, "eager_scope_tusers"."eager_scope_country_id" as "laravel_through_key" from "eager_scope_tposts" inner join "eager_scope_tusers" on "eager_scope_tusers"."id" = "eager_scope_tposts"."eager_scope_user_id" where "eager_scope_tusers"."eager_scope_country_id" in (?) and "visible" = ? and "archived_at" is null and "title" = ?`, relatedStmt.sql)
+		assert.Equal(t, driverBindings([]any{uint(1), 1, "news"}), relatedStmt.args)
+	})
 }
 
 // TestFirst_MountedScopeLimitSurvivesFirst pins that First / ToSql.First apply Limit(1) before
@@ -322,18 +407,61 @@ func TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses(t *
 
 // TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged pins that compileForceDelete /
 // ToSql().ForceDelete() mirror Laravel's Eloquent\Builder::forceDelete (`return $this->query->delete()`):
-// neither SoftDeletingScope nor mounted ApplyScope callbacks apply, and the receiver is untouched.
+// neither SoftDeletingScope nor mounted ApplyScope callbacks apply, explicit deferred OnlyTrashed /
+// WhereHas clauses still render, and the receiver is untouched.
+// Oracle (illuminate/database v12.55.1, real sqlite):
+//   - onlyTrashed + withGlobalScope -> `delete from "owners" where "owners"."deleted_at" is not null`
+//   - whereHas + withGlobalScope    -> `delete from "owners" where exists (select * from "mids" where ...)`
 func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
-	q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
-		ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
-			return q.Where("name", "active")
-		}).
-		Where("id", 9).(*OrmBuilder)
+	t.Run("plain where", func(t *testing.T) {
+		q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("name", "active")
+			}).
+			Where("id", 9).(*OrmBuilder)
 
-	before := q.ToSql().Get(&[]appliedScopeUser{})
-	assert.Equal(t, `delete from "asu_users" where "id" = ?`, q.ToSql().ForceDelete(&appliedScopeUser{}))
-	assert.Equal(t, before, q.ToSql().Get(&[]appliedScopeUser{}))
-	assert.False(t, q.conditions.withTrashed)
+		before := q.ToSql().Get(&[]appliedScopeUser{})
+		assert.Equal(t, `delete from "asu_users" where "id" = ?`, q.ToSql().ForceDelete(&appliedScopeUser{}))
+		assert.Equal(t, before, q.ToSql().Get(&[]appliedScopeUser{}))
+		assert.False(t, q.conditions.withTrashed)
+	})
+
+	t.Run("keeps explicit OnlyTrashed while skipping mounted scope", func(t *testing.T) {
+		q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("name", "active")
+			}).
+			OnlyTrashed().
+			Where("id", 9).(*OrmBuilder)
+
+		before := q.ToSql().Get(&[]appliedScopeUser{})
+		sql, bindings, err := q.compileForceDelete()
+		require.NoError(t, err)
+		assert.Equal(t, `delete from "asu_users" where "asu_users"."deleted_at" is not null and "id" = ?`, sql)
+		assert.Equal(t, []any{9}, bindings)
+		assert.Equal(t, `delete from "asu_users" where "asu_users"."deleted_at" is not null and "id" = ?`, q.ToSql().ForceDelete(&appliedScopeUser{}))
+		assert.Equal(t, before, q.ToSql().Get(&[]appliedScopeUser{}))
+		assert.False(t, q.conditions.withTrashed)
+		assert.True(t, q.conditions.onlyTrashed)
+	})
+
+	t.Run("keeps explicit WhereHas while skipping outer mounted scope", func(t *testing.T) {
+		q := newRelQueryWith(t, &relDeepOwner{}).
+			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("id", ">", 100)
+			}).
+			WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("id", 20)
+			}).(*OrmBuilder)
+
+		before := q.ToSql().Get(&[]relDeepOwner{})
+		sql, bindings, err := q.compileForceDelete()
+		require.NoError(t, err)
+		assert.Equal(t, `delete from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "id" = ? and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
+		assert.Equal(t, []any{20, 1}, bindings)
+		assert.Equal(t, before, q.ToSql().Get(&[]relDeepOwner{}))
+		assert.False(t, q.conditions.withTrashed)
+	})
 }
 
 // TestSaveQuietly_DoesNotMuteEventsOnReceiver pins that SaveQuietly suppresses events on a clone

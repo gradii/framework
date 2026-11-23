@@ -54,7 +54,7 @@ type prKeyless struct {
 
 func (prKeyless) TableName() string { return "pr_keyless" }
 
-func TestFresh_ReadsBackByKeyWithoutGlobalScopes(t *testing.T) {
+func TestFresh_ReadsBackByKeyUnscoped(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &prScopedUser{})
 	q = q.ApplyScope("hide_taylor", prHideTaylor).(*OrmBuilder)
 	recorder.returnRows(`from "pr_users"`, []string{"id", "email"},

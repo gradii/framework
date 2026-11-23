@@ -1273,38 +1273,27 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 			}
 		}
 
-		// The related model's soft-delete predicate and its remaining global scopes reach every
-		// aggregate level the way Laravel's scopes do: the SoftDeletingScope first (the trait boots
-		// before the model's own scopes), then each user scope in declaration order; the removals
-		// the relation query carried when OfMany was called - its OnQuery's withTrashed()/
-		// onlyTrashed()/withoutGlobalScope() written before OfMany - govern both, the way
-		// newOneOfManySubQuery starts from withoutGlobalScopes($this->removedScopes()) at ofMany
-		// time. A removal written after OfMany governs the outer query only (oracle,
-		// /Users/dog/.claude/jobs/013c27a0/tmp/r15b-probes/oracle.php O1-O5, L1-L3), and so does the caller's existence/count closure (oracle,
-		// /tmp/r13v/ofmany_probe.php + ofmany2_probe.php + ofmany3_probe.php: the aggregate carries
-		// `and "om_posts"."deleted_at" is null and "published" = ?`, dropping either under the
-		// relation's removals; a caller's withoutGlobalScopes() removes them only from the outer
-		// query).
-		// onlyTrashed is a macro: it removes SoftDeletingScope and writes its whereNotNull onto the
-		// relation query alone. The aggregate subquery (newOneOfManySubQuery) inherits only the
-		// removal, so it carries no soft-delete predicate at all (oracle,
-		// /Users/dog/.claude/jobs/013c27a0/tmp/r14-probes/probe_ofmany.out E3) - applySubquerySoftDelete
-		// writes nothing for an onlyTrashed removal.
+		// The related model's built-in soft-delete predicate and the builder-local scopes snapshotted
+		// before OfMany (merged with any scopes or removals from the OfMany closure) reach every
+		// aggregate level: SoftDeletingScope first, then each mounted scope in mount order. The
+		// scopes and removals the relation query carried when OfMany was called — its OnQuery's
+		// ApplyScope()/WithTrashed()/OnlyTrashed()/RemoveScope() written before OfMany — govern the
+		// aggregate, mirroring Laravel's newOneOfManySubQuery starting from withoutGlobalScopes(
+		// $this->removedScopes()) at ofMany time. Mounts or removals written after OfMany govern the
+		// outer query only (oracle, /Users/dog/.claude/jobs/013c27a0/tmp/r15b-probes/oracle.php
+		// O1-O5, L1-L3), and so does the caller's existence/count closure.
+		// OnlyTrashed removes SoftDeletingScope and writes its whereNotNull onto the relation query
+		// alone; the aggregate subquery inherits only the removal, so applySubquerySoftDelete writes
+		// nothing for an onlyTrashed removal (oracle,
+		// /Users/dog/.claude/jobs/013c27a0/tmp/r14-probes/probe_ofmany.out E3).
 		//
-		// A removal the constraint closure made on its subquery - withTrashed(), onlyTrashed(), a
-		// named scope removal - governs that subquery as well (oracle, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s4, s5:
+		// A mount or removal the constraint closure made on its subquery — WithTrashed(),
+		// OnlyTrashed(), ApplyScope(), RemoveScope() — merges on top of the snapshot for every
+		// aggregate level (oracle, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s4, s5:
 		// ofMany(['id' => 'max'], fn ($q) => $q->withTrashed()) drops the aggregate's "is null"
 		// while the outer query keeps it).
-		removals := cfg.removals
-		var mountedScopes []mountedScope
-		var constrainedRemovals subqueryScopeRemovals
-		if constrained != nil {
-			mountedScopes, constrainedRemovals = mergeSubqueryScopes(nil, constrained)
-			removals = cfg.removals.merge(constrainedRemovals)
-			for _, mounted := range mountedScopes {
-				removals.names = dropScopeName(removals.names, mounted.name)
-			}
-		}
+		mountedScopes, removals := mergeMountedScopes(cfg.scopes, cfg.removals, constrained)
+		constrainedRemovals := scopeRemovalsOf(constrained)
 		// Each predicate is a scope Laravel applies through callScope, which wraps the wheres before
 		// it in one group when they carry an "or" - a closure's orWhere, here (oracle,
 		// /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s2: `where ("title" = ? or "title" = ? and "p"."u_id" = ? and
@@ -1314,7 +1303,14 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 				r.applySubquerySoftDelete(sub, desc.RelatedTable, desc.RelatedModel, removals)
 			})
 		}
-		sub, updatedRemovals, err := r.applySubqueryMountedScopes(sub, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
+		// Keep cfg.removals's SoftDeletableHasManyThrough out of applySubqueryMountedScopes's
+		// initial removal set unless the closure itself removed it, so a pre-OfMany removal does not
+		// leak through updatedRemovals into level i > 0 when mounted scopes are present.
+		scopeRemovals := removals
+		if !constrainedRemovals.removes(contractsorm.SoftDeletableHasManyThrough) {
+			scopeRemovals.names = dropScopeName(scopeRemovals.names, contractsorm.SoftDeletableHasManyThrough)
+		}
+		sub, updatedRemovals, err := r.applySubqueryMountedScopes(sub, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, scopeRemovals)
 		if err != nil {
 			return "", nil, err
 		}

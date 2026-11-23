@@ -1447,15 +1447,16 @@ func (r *OrmBuilder) relatedChild(table string, column string, values []any) *Or
 	return child
 }
 
-// subqueryScopeRemovals carries the global-scope-removal state a relation's default query (OnQuery)
-// and the caller's existence/count closure leave on the subquery builder, so the related model's
-// soft-delete predicate and its remaining global scopes honour it the way Laravel's subquery builder
-// does. Laravel runs the closure on the subquery (Builder::has -> callScope) and merges the relation's
-// own removals (addHasWhere -> mergeConstraintsFrom -> withoutGlobalScopes($from->removedScopes())),
-// so both sets land on one builder and every deferred scope is applied on top of them: a name
-// recorded by RemoveScope drops exactly that scope, and withTrashed() and onlyTrashed()
-// drop the SoftDeletingScope - onlyTrashed's own "is not null" is a where its call wrote, a deferred
-// entry rendered at the call's position by finishSubqueryScope, not a scope.
+// subqueryScopeRemovals carries the scope-removal state a relation's default query (OnQuery) and
+// the caller's existence/count closure leave on the subquery builder, so the related model's
+// built-in soft-delete predicate and the subquery's mounted scopes honour it the way Laravel's
+// subquery builder does. Laravel runs the closure on the subquery (Builder::has -> callScope) and
+// merges the relation's own removals (addHasWhere -> mergeConstraintsFrom ->
+// withoutGlobalScopes($from->removedScopes())), so both sets land on one builder and every deferred
+// scope is applied on top of them: a name recorded by RemoveScope drops exactly that scope, and
+// WithTrashed() and OnlyTrashed() drop SoftDeletingScope - OnlyTrashed's own "is not null" is a
+// where its call wrote, a deferred entry rendered at the call's position by finishSubqueryScope,
+// not a scope.
 type subqueryScopeRemovals struct {
 	names       []string
 	withTrashed bool
@@ -1509,12 +1510,12 @@ func (r *OrmBuilder) applySubquerySoftDelete(builder *querybuilder.Builder, tabl
 		return
 	}
 
-	// The predicate is a global scope on the subquery builder, so a withTrashed()/onlyTrashed() the
-	// relation's default query or the caller's closure left on it - or a withoutGlobalScope of the
-	// SoftDeletingScope name / withoutGlobalScopes() - governs it as applySoftDelete governs the
-	// main-path predicate: each of them drops it. onlyTrashed is Laravel's macro, which removes the
-	// scope and writes its whereNotNull where it was called; finishSubqueryScope rendered that
-	// predicate among the closure's / relation's own wheres, so nothing is written for it here.
+	// The built-in soft-delete predicate is governed by WithTrashed() / OnlyTrashed() and
+	// RemoveScope(SoftDeletingScope) on the relation's default query or the caller's closure, just
+	// as applySoftDelete governs the main-path predicate: each of them drops it. OnlyTrashed
+	// mirrors Laravel's macro, which removes the scope and writes its whereNotNull where it was
+	// called; finishSubqueryScope rendered that predicate among the closure's / relation's own
+	// wheres, so nothing is written for it here.
 	if removals.onlyTrashed || removals.withTrashed || removals.removes(contractsorm.SoftDeletingScope) {
 		return
 	}
@@ -1557,18 +1558,31 @@ func (r *OrmBuilder) applySubqueryThroughSoftDelete(builder *querybuilder.Builde
 // callback's ApplyScope replaces or appends to OnQuery's mounts and clears any earlier removal of
 // that name.
 func mergeSubqueryScopes(relationScoped, callbackScoped *OrmBuilder) ([]mountedScope, subqueryScopeRemovals) {
-	removals := scopeRemovalsOf(relationScoped)
-	var scopes []mountedScope
+	var baseScopes []mountedScope
 	if relationScoped != nil {
-		scopes = append(scopes, relationScoped.conditions.scopes...)
+		baseScopes = relationScoped.conditions.scopes
 	}
-	if callbackScoped != nil {
-		cbRemovals := scopeRemovalsOf(callbackScoped)
+
+	return mergeMountedScopes(baseScopes, scopeRemovalsOf(relationScoped), callbackScoped)
+}
+
+// mergeMountedScopes folds an overlay builder's removals and mounted scopes on top of a snapshotted
+// base scope list and removal set, returning fresh slices so callers can safely reuse the base
+// across multiple aggregate levels.
+func mergeMountedScopes(baseScopes []mountedScope, baseRemovals subqueryScopeRemovals, overlay *OrmBuilder) ([]mountedScope, subqueryScopeRemovals) {
+	removals := subqueryScopeRemovals{
+		names:       append([]string(nil), baseRemovals.names...),
+		withTrashed: baseRemovals.withTrashed,
+		onlyTrashed: baseRemovals.onlyTrashed,
+	}
+	scopes := append([]mountedScope(nil), baseScopes...)
+	if overlay != nil {
+		cbRemovals := scopeRemovalsOf(overlay)
 		removals = removals.merge(cbRemovals)
 		for _, name := range cbRemovals.names {
 			scopes = removeMountedScope(scopes, name)
 		}
-		for _, mounted := range callbackScoped.conditions.scopes {
+		for _, mounted := range overlay.conditions.scopes {
 			scopes = setMountedScope(scopes, mounted.name, mounted.scope)
 			removals.names = dropScopeName(removals.names, mounted.name)
 		}

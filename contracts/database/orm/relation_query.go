@@ -42,15 +42,15 @@ type RelationQuery interface {
 	Is(model any) bool
 	// IsNot is the negation of Is, mirroring ComparesRelatedModels::isNot.
 	IsNot(model any) bool
-	// RawUpdate updates the related rows through the relation query without global scopes,
-	// mirroring Relation::rawUpdate. attrs maps column names to values and the result reports the
-	// affected rows.
+	// RawUpdate updates the related rows through the relation query without builder-mounted or
+	// built-in soft-delete scopes, mirroring Relation::rawUpdate. attrs maps column names to values
+	// and the result reports the affected rows.
 	RawUpdate(attrs map[string]any) (*db.Result, error)
 	// Touch stamps the related model's updated-at column (or the named column) to now on every row
-	// the relation resolves to, mirroring Relation::touch: the constrained update with global
-	// scopes dropped, no model events. BelongsTo / MorphTo with an absent parent key and a related
-	// model that ignores touches are no-ops reporting zero affected rows. It shadows Query.Touch by
-	// design — same signature, relation semantics.
+	// the relation resolves to, mirroring Relation::touch: the constrained update with builder-mounted
+	// and built-in soft-delete scopes dropped, no model events. BelongsTo / MorphTo with an absent
+	// parent key and a related model that ignores touches are no-ops reporting zero affected rows. It
+	// shadows Query.Touch by design — same signature, relation semantics.
 	Touch(column ...string) (*db.Result, error)
 	// GetParent gets the parent model instance the relation was resolved from.
 	GetParent() any
@@ -308,8 +308,9 @@ type HasOneThroughRelation interface {
 	WithDefault(value any) HasOneThroughRelation
 
 	// WithTrashedParents includes soft-deleted THROUGH rows in the relation — HasOneOrManyThrough's
-	// withTrashedParents (vendor v12.55.1, HasOneOrManyThrough.php:157), the through-side switch
-	// `$this->query->withoutGlobalScope('SoftDeletableHasManyThrough'); return $this;`. It drops
+	// withTrashedParents (vendor v12.55.1, HasOneOrManyThrough.php:157), implemented via
+	// RemoveScope(SoftDeletableHasManyThrough) (mirroring Laravel's
+	// `$this->query->withoutGlobalScope('SoftDeletableHasManyThrough'); return $this;`). It drops
 	// exactly the named through-side predicate performJoin registered and leaves the related
 	// model's own SoftDeletingScope in place — the mirror of the trashed family, which targets the
 	// related scope alone and keeps the through predicate. The relation object is returned, so the
@@ -320,10 +321,11 @@ type HasOneThroughRelation interface {
 	// `$country->posts()` compiles `select "sr_posts".*, "sr_users"."country_id" as
 	// "laravel_through_key" from "sr_posts" inner join "sr_users" on "sr_users"."id" =
 	// "sr_posts"."sr_user_id" where "sr_users"."country_id" = ? and "sr_posts"."deleted_at" is null
-	// and "sr_users"."deleted_at" is null`; `->withTrashedParents()` compiles the same with the
+	// and "sr_users"."deleted_at" is null`; `WithTrashedParents()` compiles the same with the
 	// through predicate dropped (`... and "sr_posts"."deleted_at" is null`), identical to
-	// `->withoutGlobalScope('SoftDeletableHasManyThrough')`; and the eager form
-	// `with(['posts' => fn ($q) => $q->withTrashedParents()])` drops it too.
+	// `RemoveScope(SoftDeletableHasManyThrough)`; and the eager form
+	// `With("Posts", func(q Query) Query { return q.(HasOneThroughRelation).WithTrashedParents() })`
+	// drops it too.
 	WithTrashedParents() HasOneThroughRelation
 }
 
