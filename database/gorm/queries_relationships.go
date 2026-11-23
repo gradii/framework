@@ -576,7 +576,7 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 	// clauses after the caller's closure: Laravel merges the join inside getRelationExistenceQuery
 	// but mergeConstraintsFrom appends the relation's own wheres after callScope has run the
 	// closure, so the closure's clauses bind first.
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias)
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier)
 	if err != nil {
 		return nil, "", err
 	}
@@ -683,7 +683,7 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 		builder.WhereRaw(r.ident(ref.PrimaryTable, ref.PrimaryColumn)+" = "+r.ident(ref.ForeignTable, ref.ForeignColumn), nil, core.BooleanAnd)
 	}
 	builder.WhereRaw(r.ident(desc.RelatedTable, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, desc.RelatedTable, desc.RelatedModel, "")
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, desc.RelatedTable, desc.RelatedModel, "", desc.ParentTable)
 	if err != nil {
 		return nil, err
 	}
@@ -1356,7 +1356,7 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	// "photos"."imageable_id" = "posts"."id")`).
 	builder.WhereRaw(r.ident(desc.ParentTable, desc.MorphIDColumn)+" = "+r.ident(relatedTable, ownerKey), nil, core.BooleanAnd)
 
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedTable, relatedModel, "")
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedTable, relatedModel, "", desc.ParentTable)
 	if err != nil {
 		return nil, err
 	}
@@ -1740,7 +1740,7 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 // existence query, before or after OfMany; only the closures OfMany was given constrain the
 // aggregate subquery (oracle, illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s7
 // WHEREHAS).
-func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, model any, selfAlias string) (*OrmBuilder, string, []any, error) {
+func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, model any, selfAlias string, forbiddenAliases ...string) (*OrmBuilder, string, []any, error) {
 	if desc.OnQuery == nil {
 		return nil, "", nil, nil
 	}
@@ -1763,7 +1763,12 @@ func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, 
 	}
 
 	if scoped.conditions.oneOfMany != nil {
-		join, args, err := r.oneOfManyJoin(scoped, desc, scoped.conditions.oneOfMany, nil, false)
+		forbidden := make([]string, 0, len(forbiddenAliases)+1)
+		if table != "" {
+			forbidden = append(forbidden, table)
+		}
+		forbidden = append(forbidden, forbiddenAliases...)
+		join, args, err := r.oneOfManyJoin(scoped, desc, scoped.conditions.oneOfMany, nil, false, forbidden...)
 		if err != nil {
 			// A failing ofMany closure must fail the statement: falling through would run the plain
 			// existence check over every related row.

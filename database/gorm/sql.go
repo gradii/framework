@@ -320,7 +320,7 @@ func (r *OrmBuilder) needsThroughSoftDelete() bool {
 // needsSelectRewrite reports whether compileSelect / compileChunkSelect will append pivot or
 // through read columns to the builder.
 func (r *OrmBuilder) needsSelectRewrite() bool {
-	return r.conditions.pivotRead != nil || (r.conditions.throughRead != nil && r.conditions.oneOfMany == nil)
+	return r.conditions.pivotRead != nil || r.conditions.throughRead != nil
 }
 
 // compileMutatesBuilder reports whether compiling builder directly would mutate its clauses or

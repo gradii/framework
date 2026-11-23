@@ -296,19 +296,31 @@ type Query interface {
 	//
 	// Laravel takes the closure on the array form only; the string form taking it too is a Go
 	// convenience for a single column.
+	//
+	// Join alias convention: the aggregate subquery alias is the snake_case of the relation's
+	// Relations() map key (falling back to "of_many" when empty), with "_of_many" appended
+	// repeatedly while it collides (case-insensitively on the unqualified table name) with the
+	// related table, the through table, or (in correlated existence/aggregate subqueries) the
+	// enclosing parent qualifier. There is no explicit alias parameter.
 	OfMany(column, aggregate string, constraint ...func(Query) Query) Query
 	// OfManyColumns configures the relation the way ofMany's ordered column map does, e.g.
 	// ofMany(['published_at' => 'max', 'id' => 'max']): the pairs are taken in order with each
 	// later pair breaking ties in the earlier ones, and the related model's key is appended with
-	// MAX when the columns omit it. constraint is ofMany's closure, as for OfMany.
+	// MAX when the columns omit it. constraint is ofMany's closure, as for OfMany. Uses the same
+	// join alias convention as OfMany (snake_case of the Relations() map key, with "_of_many"
+	// appended on table collision; no explicit alias parameter).
 	OfManyColumns(columns []OfManyColumn, constraint ...func(Query) Query) Query
 	// LatestOfMany is shorthand for ofMany with every column aggregated "MAX" — Laravel's
 	// latestOfMany($column), which defaults to "id". The related model's key is appended as MAX
-	// when the columns omit it. Mirrors fedaco's latestOfMany().
+	// when the columns omit it. Mirrors fedaco's latestOfMany(). Uses the same join alias
+	// convention as OfMany (snake_case of the Relations() map key, with "_of_many" appended on
+	// table collision; no explicit alias parameter).
 	LatestOfMany(column ...string) Query
 	// OldestOfMany is shorthand for ofMany with every column aggregated "MIN" — Laravel's
 	// oldestOfMany($column), which defaults to "id". The related model's key is appended as MAX
 	// when the columns omit it, exactly as ofMany appends it. Mirrors fedaco's oldestOfMany().
+	// Uses the same join alias convention as OfMany (snake_case of the Relations() map key, with
+	// "_of_many" appended on table collision; no explicit alias parameter).
 	OldestOfMany(column ...string) Query
 	// Offset specifies the number of records to skip before starting to return the records.
 	Offset(offset int) Query

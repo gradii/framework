@@ -2,10 +2,14 @@ package gorm
 
 import querybuilder "github.com/gradii/framework/database/query"
 
-// applyThroughReadSelect rewrites a plain through relation read's select list the way
-// HasOneOrManyThrough::shouldSelect does for get()/first()/cursor()/find()/findMany(): the related
-// table's own columns — `<related>.*`, or the columns the caller already chose — plus the through's
-// parent key aliased as `laravel_through_key`. The oracle (illuminate/database v12.55.1, executed
+// applyThroughReadSelect rewrites a through relation read's select list the way
+// HasOneOrManyThrough::prepareQueryBuilder and HasOneOrManyThrough::shouldSelect do for model-row
+// reads (get/first/find/findMany/sole/cursor/chunk/chunkById/lazy/paginate/simplePaginate and eager
+// loads): the related table's own columns — `<related>.*`, or the columns already chosen — plus the
+// through's parent key aliased as `laravel_through_key`. Both plain and one-of-many through
+// model-row reads receive `"<through>"."<firstKey>" as "laravel_through_key"`; non-empty select
+// lists (such as `"<related>".*` installed by applyOneOfManyToReadPath or an explicit Select) are
+// preserved without duplicating `"<related>".*`. The oracle (illuminate/database v12.55.1, executed
 // against sqlite with a country->posts-through-users schema) measures `$country->posts()->get()` as
 //
 //	select "posts".*, "users"."country_id" as "laravel_through_key"
@@ -16,16 +20,13 @@ import querybuilder "github.com/gradii/framework/database/query"
 // "laravel_through_key" ... limit 1`. The alias is what keeps the joined through row's same-named
 // columns (id, email, timestamps) from overwriting the related row's when the row hydrates.
 //
-// One-of-many through reads keep the select the relation read path already installed (`<related>.*`
-// next to the aggregate join): the port's of-many corpora pin the relation builder's own select,
-// which carries no alias.
-//
-// The reads Laravel forwards to the Eloquent builder rather than the relation — pluck, value and
-// exists — suppress this rewrite through withoutThroughReadSelect, because there the builder
-// replaces or writes the select list without the alias.
+// Non-model reads that Laravel forwards to the Eloquent builder rather than the relation — pluck,
+// value, valueOrFail, and exists — suppress this rewrite (through withoutThroughReadSelect or
+// compileModeRawSelect), because there the builder writes or preserves its own select list without
+// the alias.
 func (r *OrmBuilder) applyThroughReadSelect(builder *querybuilder.Builder) {
 	cfg := r.conditions.throughRead
-	if cfg == nil || r.conditions.oneOfMany != nil {
+	if cfg == nil {
 		return
 	}
 

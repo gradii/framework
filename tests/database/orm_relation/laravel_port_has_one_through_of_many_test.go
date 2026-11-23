@@ -355,17 +355,20 @@ func TestHasOneThroughOfMany_CorrectLatestOfManyQuery(t *testing.T) {
 
 	user := hasOneThroughOfManySeedUser(t, query, 1)
 
-	// Laravel pins the SQL $user->latest_login()->getQuery()->toSql(); the oracle prints
-	//   select "logins".* from "logins" inner join "intermediates" on "intermediates"."id" =
-	//   "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate",
-	//   "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" =
-	//   "logins"."intermediate_id" where "intermediates"."user_id" = ? group by
-	//   "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id"
-	//   and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?
-	// The Go form of $user->latest_login() is Query.Related; ToSql renders the statement without
-	// executing it.
+	// Laravel's HasOneOrManyThrough::prepareQueryBuilder appends `"intermediates"."user_id" as
+	// "laravel_through_key"` onto `"logins".*` for every model-row read (get, first, find, eager
+	// loads), measured with the oracle against illuminate/database v12.55.1:
+	//   select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner
+	//   join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select
+	//   MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join
+	//   "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where
+	//   "intermediates"."user_id" = ? group by "intermediates"."user_id") as "latest_login" on
+	//   "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" =
+	//   "intermediates"."user_id" where "intermediates"."user_id" = ?
+	// The Go form of $user->latest_login()->get() is Query.Related; ToSql().Get renders that
+	// statement without executing it.
 	statement := cloneRelationQuery(t, query).Related(&user, "LatestLogin").ToSql().Get(&hasOneThroughOfManyLogin{})
-	assert.Equal(t, `select "logins".* from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = ? group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, statement)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = ? group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, statement)
 }
 
 func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t *testing.T) {
@@ -387,7 +390,8 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t
 	// The Go ORM has no addEagerConstraints probe (a live relation cannot take an eager in-list), so
 	// the port runs the real eager read that constraint belongs to and asserts the statement the
 	// loader emits, measured with the oracle for the same read (keys [1]): the in-list sits inside
-	// the aggregate subquery and the outer query carries no constraint.
+	// the aggregate subquery, the outer query carries no constraint, and the select list includes
+	// laravel_through_key.
 	ctx := databasedb.EnableQueryLog(context.Background())
 	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
 	require.True(t, ok, "the ORM query must support WithContext")
@@ -399,7 +403,7 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 3, "the main read, the through-rows read and the aggregate read")
-	assert.Equal(t, `select "logins".* from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[2].Query)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[2].Query)
 }
 
 func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T) {
@@ -416,8 +420,8 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T)
 	// — the live relation’s through-key constraint composed with the eager in-list, which no Go
 	// chain produces (the builder exposes no live relation object). The port asserts the eager read
 	// the constraint belongs to: the query-level statement the loader emits, measured with the
-	// oracle for the same read (keys [1]), with the in-list inside the aggregate subquery and no
-	// constraint on the outer query.
+	// oracle for the same read (keys [1]), with the in-list inside the aggregate subquery, no
+	// constraint on the outer query, and laravel_through_key in the select list.
 	ctx := databasedb.EnableQueryLog(context.Background())
 	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
 	require.True(t, ok, "the ORM query must support WithContext")
@@ -429,7 +433,7 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T)
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 3, "the main read, the through-rows read and the aggregate read")
-	assert.Equal(t, `select "logins".* from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[2].Query)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[2].Query)
 }
 
 func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScope(t *testing.T) {
@@ -446,11 +450,11 @@ func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithout
 
 	user := hasOneThroughOfManySeedUser(t, query, 1)
 
-	// Laravel pins price_without_global_scope()->getQuery()->toSql(); the oracle prints the nested
-	// aggregate joins below nested over the through joins — no orderBy survives, and the closure's
-	// own where runs inside every level.
+	// Laravel pins price_without_global_scope() over the nested aggregate joins with no surviving
+	// orderBy and the closure's own where inside every level; ToSql().Get renders the model-row
+	// read select list with laravel_through_key appended.
 	statement := cloneRelationQuery(t, query).Related(&user, "PriceWithoutGlobalScope").ToSql().Get(&hasOneThroughOfManyPrice{})
-	assert.Equal(t, `select "prices".* from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" where "published_at" < ? and "intermediates"."user_id" = ? group by "intermediates"."user_id") as "price_without_global_scope" on "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "intermediates"."user_id" where "published_at" < ? group by "intermediates"."user_id") as "price_without_global_scope" on "price_without_global_scope"."id_aggregate" = "prices"."id" and "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, statement)
+	assert.Equal(t, `select "prices".*, "intermediates"."user_id" as "laravel_through_key" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" where "published_at" < ? and "intermediates"."user_id" = ? group by "intermediates"."user_id") as "price_without_global_scope" on "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "intermediates"."user_id" where "published_at" < ? group by "intermediates"."user_id") as "price_without_global_scope" on "price_without_global_scope"."id_aggregate" = "prices"."id" and "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, statement)
 }
 
 func TestHasOneThroughOfMany_QualifyingSubSelectColumn(t *testing.T) {
@@ -932,4 +936,687 @@ func TestHasOneThroughOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistinc
 	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestUpdatedLatestCreatedState"))
 	require.NotNil(t, user.LatestUpdatedLatestCreatedState)
 	assert.Equal(t, expectedState.ID, user.LatestUpdatedLatestCreatedState.ID)
+}
+
+// --- Phase 2.1 & 2.3 SQLite integration tests --------------------------------
+
+type hasOneThroughOfManySoftUser struct {
+	ID          uint                             `gorm:"column:id;primaryKey;autoIncrement"`
+	LatestLogin *hasOneThroughOfManySoftLoginRow `gorm:"-"`
+}
+
+func (hasOneThroughOfManySoftUser) TableName() string { return "hot_sd_users" }
+
+func (hasOneThroughOfManySoftUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"LatestLogin": contractsorm.HasOneThrough{
+			Related:        &hasOneThroughOfManySoftLoginRow{},
+			Through:        &hasOneThroughOfManySoftIntermediate{},
+			FirstKey:       "user_id",
+			SecondKey:      "intermediate_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type hasOneThroughOfManySoftIntermediate struct {
+	databaseorm.SoftDeletes
+
+	ID     uint `gorm:"column:id;primaryKey;autoIncrement"`
+	UserID uint `gorm:"column:user_id"`
+}
+
+func (hasOneThroughOfManySoftIntermediate) TableName() string { return "hot_sd_intermediates" }
+
+type hasOneThroughOfManySoftLoginRow struct {
+	databaseorm.SoftDeletes
+
+	ID             uint   `gorm:"column:id;primaryKey;autoIncrement"`
+	IntermediateID uint   `gorm:"column:intermediate_id"`
+	Label          string `gorm:"column:label"`
+}
+
+func (hasOneThroughOfManySoftLoginRow) TableName() string { return "hot_sd_logins" }
+
+// hasOneThroughOfManyCollisionUser declares a HasOneThrough relation whose Relations() key matches
+// its through table ("intermediates"), proving oneOfManyAlias appends "_of_many" so SQLite executes
+// and hydrates without a duplicate-table or ambiguous-column error.
+type hasOneThroughOfManyCollisionUser struct {
+	ID            uint                      `gorm:"column:id;primaryKey;autoIncrement"`
+	Intermediates *hasOneThroughOfManyLogin `gorm:"-"`
+}
+
+func (hasOneThroughOfManyCollisionUser) TableName() string { return "users" }
+
+func (hasOneThroughOfManyCollisionUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Intermediates": contractsorm.HasOneThrough{
+			Related:        &hasOneThroughOfManyLogin{},
+			Through:        &hasOneThroughOfManyIntermediate{},
+			FirstKey:       "user_id",
+			SecondKey:      "intermediate_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
+	t.Run("direct Related Get, First, and explicit Select+Get emit laravel_through_key and hydrate", func(t *testing.T) {
+		query := newRelationQuery(t)
+		hasOneThroughOfManySchema(t, query)
+
+		user := hasOneThroughOfManySeedUser(t, query, 1)
+		intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
+		_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+		latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
+
+		_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
+		latestFooState := hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "active"})
+		_ = hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{Type: "bar", State: "ignored"})
+
+		// Direct Related().Get
+		ctxGet := databasedb.EnableQueryLog(context.Background())
+		qGet, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var logins []hasOneThroughOfManyLogin
+		require.NoError(t, qGet.WithContext(ctxGet).Related(&user, "LatestLogin").Get(&logins))
+		require.Len(t, logins, 1)
+		assert.Equal(t, latestLogin.ID, logins[0].ID)
+		assert.Equal(t, intermediates[1].ID, logins[0].IntermediateID)
+
+		getLogs := databasedb.GetQueryLog(ctxGet)
+		require.Len(t, getLogs, 1)
+		assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1`, getLogs[0].Query)
+
+		// Direct Related().First
+		ctxFirst := databasedb.EnableQueryLog(context.Background())
+		qFirst, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var firstLogin hasOneThroughOfManyLogin
+		require.NoError(t, qFirst.WithContext(ctxFirst).Related(&user, "LatestLogin").First(&firstLogin))
+		assert.Equal(t, latestLogin.ID, firstLogin.ID)
+		assert.Equal(t, intermediates[1].ID, firstLogin.IntermediateID)
+
+		firstLogs := databasedb.GetQueryLog(ctxFirst)
+		require.Len(t, firstLogs, 1)
+		assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1 limit 1`, firstLogs[0].Query)
+
+		// Direct Related().Select(...).Get
+		ctxSelect := databasedb.EnableQueryLog(context.Background())
+		qSelect, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var states []hasOneThroughOfManyState
+		require.NoError(t, qSelect.WithContext(ctxSelect).Related(&user, "FooState").Select("states.id", "states.state").Get(&states))
+		require.Len(t, states, 1)
+		assert.Equal(t, latestFooState.ID, states[0].ID)
+		assert.Equal(t, "active", states[0].State)
+		assert.Empty(t, states[0].Type, "unselected column should remain zero")
+
+		selectLogs := databasedb.GetQueryLog(ctxSelect)
+		require.Len(t, selectLogs, 1)
+		assert.Equal(t, `select "states"."id", "states"."state", "intermediates"."user_id" as "laravel_through_key" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."id") as "id_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" where "type" = 'foo' and "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "foo_state" on "foo_state"."id_aggregate" = "states"."id" and "foo_state"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1`, selectLogs[0].Query)
+	})
+
+	t.Run("eager With LatestLogin and multi-column OfManyColumns emit laravel_through_key and hydrate", func(t *testing.T) {
+		query := newRelationQuery(t)
+		hasOneThroughOfManySchema(t, query)
+
+		user1 := hasOneThroughOfManySeedUser(t, query, 1)
+		intermediates1 := hasOneThroughOfManySeedIntermediates(t, query, &user1, 2)
+		user2 := hasOneThroughOfManySeedUser(t, query, 2)
+		intermediates2 := hasOneThroughOfManySeedIntermediates(t, query, &user2, 2)
+
+		_ = hasOneThroughOfManyCreateLogin(t, query, intermediates1[0])
+		u1Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates1[1])
+		_ = hasOneThroughOfManyCreateLogin(t, query, intermediates2[1])
+		u2Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates2[0])
+
+		_ = hasOneThroughOfManyCreateState(t, query, intermediates1[0], hasOneThroughOfManyState{
+			Type: "t", State: "older",
+			CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
+			UpdatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
+		})
+		u1State := hasOneThroughOfManyCreateState(t, query, intermediates1[1], hasOneThroughOfManyState{
+			Type: "t", State: "winner-u1",
+			CreatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
+			UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
+		})
+		u2State := hasOneThroughOfManyCreateState(t, query, intermediates2[1], hasOneThroughOfManyState{
+			Type: "t", State: "winner-u2",
+			CreatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
+			UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
+		})
+		_ = hasOneThroughOfManyCreateState(t, query, intermediates2[0], hasOneThroughOfManyState{
+			Type: "t", State: "older-created",
+			CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
+			UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
+		})
+
+		// Eager With("LatestLogin")
+		ctxLogin := databasedb.EnableQueryLog(context.Background())
+		qLogin, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var users []hasOneThroughOfManyUser
+		require.NoError(t, qLogin.WithContext(ctxLogin).Model(&hasOneThroughOfManyUser{}).With("LatestLogin").Get(&users))
+		require.Len(t, users, 2)
+		require.NotNil(t, users[0].LatestLogin)
+		assert.Equal(t, u1Latest.ID, users[0].LatestLogin.ID)
+		require.NotNil(t, users[1].LatestLogin)
+		assert.Equal(t, u2Latest.ID, users[1].LatestLogin.ID)
+
+		loginLogs := databasedb.GetQueryLog(ctxLogin)
+		require.Len(t, loginLogs, 3)
+		assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, loginLogs[2].Query)
+
+		// Eager With("LatestUpdatedLatestCreatedState") — multi-column OfManyColumns
+		ctxState := databasedb.EnableQueryLog(context.Background())
+		qState, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var usersWithState []hasOneThroughOfManyUser
+		require.NoError(t, qState.WithContext(ctxState).Model(&hasOneThroughOfManyUser{}).With("LatestUpdatedLatestCreatedState").Get(&usersWithState))
+		require.Len(t, usersWithState, 2)
+		require.NotNil(t, usersWithState[0].LatestUpdatedLatestCreatedState)
+		assert.Equal(t, u1State.ID, usersWithState[0].LatestUpdatedLatestCreatedState.ID)
+		assert.Equal(t, "winner-u1", usersWithState[0].LatestUpdatedLatestCreatedState.State)
+		require.NotNil(t, usersWithState[1].LatestUpdatedLatestCreatedState)
+		assert.Equal(t, u2State.ID, usersWithState[1].LatestUpdatedLatestCreatedState.ID)
+		assert.Equal(t, "winner-u2", usersWithState[1].LatestUpdatedLatestCreatedState.State)
+
+		stateLogs := databasedb.GetQueryLog(ctxState)
+		require.Len(t, stateLogs, 3)
+		assert.Equal(t, `select "states".*, "intermediates"."user_id" as "laravel_through_key" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select MAX("states"."id") as "id_aggregate", min("states"."created_at") as "created_at_aggregate", min("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."created_at") as "created_at_aggregate", min("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id" group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."created_at_aggregate" = "states"."created_at" and "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id" group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."id_aggregate" = "states"."id" and "latest_updated_latest_created_state"."created_at_aggregate" = "states"."created_at" and "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id"`, stateLogs[2].Query)
+	})
+
+	t.Run("soft-deletable through and related models filter deleted rows and emit laravel_through_key", func(t *testing.T) {
+		query := newRelationQuery(t)
+		runRelationSchema(t, query,
+			`create table hot_sd_users (id integer primary key autoincrement)`,
+			`create table hot_sd_intermediates (id integer primary key autoincrement, user_id integer not null, deleted_at datetime null)`,
+			`create table hot_sd_logins (id integer primary key autoincrement, intermediate_id integer not null, label varchar not null, deleted_at datetime null)`,
+		)
+
+		_, err := cloneRelationQuery(t, query).Exec(`insert into hot_sd_users (id) values (1)`)
+		require.NoError(t, err)
+		_, err = cloneRelationQuery(t, query).Exec(`insert into hot_sd_intermediates (id, user_id, deleted_at) values (1, 1, null), (2, 1, '2026-01-01 00:00:00')`)
+		require.NoError(t, err)
+		_, err = cloneRelationQuery(t, query).Exec(`insert into hot_sd_logins (id, intermediate_id, label, deleted_at) values (1, 1, 'active-keep', null), (2, 1, 'deleted-login', '2026-01-01 00:00:00'), (3, 2, 'deleted-through', null)`)
+		require.NoError(t, err)
+
+		// Direct Related().Get
+		ctxDirect := databasedb.EnableQueryLog(context.Background())
+		qDirect, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		user := hasOneThroughOfManySoftUser{ID: 1}
+		var logins []hasOneThroughOfManySoftLoginRow
+		require.NoError(t, qDirect.WithContext(ctxDirect).Related(&user, "LatestLogin").Get(&logins))
+		require.Len(t, logins, 1)
+		assert.Equal(t, uint(1), logins[0].ID)
+		assert.Equal(t, "active-keep", logins[0].Label)
+
+		directLogs := databasedb.GetQueryLog(ctxDirect)
+		require.Len(t, directLogs, 1)
+		assert.Equal(t, `select "hot_sd_logins".*, "hot_sd_intermediates"."user_id" as "laravel_through_key" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" inner join (select MAX("hot_sd_logins"."id") as "id_aggregate", "hot_sd_intermediates"."user_id" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" where "hot_sd_intermediates"."user_id" = 1 and "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null group by "hot_sd_intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "hot_sd_logins"."id" and "latest_login"."user_id" = "hot_sd_intermediates"."user_id" where "hot_sd_intermediates"."user_id" = 1 and "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null`, directLogs[0].Query)
+
+		// Eager With("LatestLogin")
+		ctxEager := databasedb.EnableQueryLog(context.Background())
+		qEager, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var users []hasOneThroughOfManySoftUser
+		require.NoError(t, qEager.WithContext(ctxEager).Model(&hasOneThroughOfManySoftUser{}).With("LatestLogin").Get(&users))
+		require.Len(t, users, 1)
+		require.NotNil(t, users[0].LatestLogin)
+		assert.Equal(t, uint(1), users[0].LatestLogin.ID)
+		assert.Equal(t, "active-keep", users[0].LatestLogin.Label)
+
+		eagerLogs := databasedb.GetQueryLog(ctxEager)
+		require.Len(t, eagerLogs, 3)
+		assert.Equal(t, `select "hot_sd_logins".*, "hot_sd_intermediates"."user_id" as "laravel_through_key" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" inner join (select MAX("hot_sd_logins"."id") as "id_aggregate", "hot_sd_intermediates"."user_id" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" where "hot_sd_intermediates"."user_id" in (1) and "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null group by "hot_sd_intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "hot_sd_logins"."id" and "latest_login"."user_id" = "hot_sd_intermediates"."user_id" where "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null`, eagerLogs[2].Query)
+	})
+
+	t.Run("scalar Pluck, Value, ValueOrFail, and Exists omit laravel_through_key", func(t *testing.T) {
+		query := newRelationQuery(t)
+		hasOneThroughOfManySchema(t, query)
+
+		user := hasOneThroughOfManySeedUser(t, query, 1)
+		intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
+		_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
+		_ = hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "active"})
+
+		const fooStateBase = `select "states".* from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."id") as "id_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" where "type" = 'foo' and "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "foo_state" on "foo_state"."id_aggregate" = "states"."id" and "foo_state"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1`
+
+		// Pluck
+		ctxPluck := databasedb.EnableQueryLog(context.Background())
+		qPluck, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var plucked []string
+		require.NoError(t, qPluck.WithContext(ctxPluck).Related(&user, "FooState").Pluck("state", &plucked))
+		assert.Equal(t, []string{"active"}, plucked)
+		pluckLogs := databasedb.GetQueryLog(ctxPluck)
+		require.Len(t, pluckLogs, 1)
+		assert.Equal(t, fooStateBase, pluckLogs[0].Query)
+		assert.NotContains(t, pluckLogs[0].Query, "laravel_through_key")
+
+		// Value
+		ctxValue := databasedb.EnableQueryLog(context.Background())
+		qValue, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var val string
+		require.NoError(t, qValue.WithContext(ctxValue).Related(&user, "FooState").Value("state", &val))
+		assert.Equal(t, "active", val)
+		valueLogs := databasedb.GetQueryLog(ctxValue)
+		require.Len(t, valueLogs, 1)
+		assert.Equal(t, fooStateBase+` limit 1`, valueLogs[0].Query)
+		assert.NotContains(t, valueLogs[0].Query, "laravel_through_key")
+
+		// ValueOrFail
+		ctxValueOrFail := databasedb.EnableQueryLog(context.Background())
+		qValueOrFail, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		var valOrFail string
+		require.NoError(t, qValueOrFail.WithContext(ctxValueOrFail).Related(&user, "FooState").ValueOrFail("state", &valOrFail))
+		assert.Equal(t, "active", valOrFail)
+		valueOrFailLogs := databasedb.GetQueryLog(ctxValueOrFail)
+		require.Len(t, valueOrFailLogs, 1)
+		assert.Equal(t, fooStateBase+` limit 1`, valueOrFailLogs[0].Query)
+		assert.NotContains(t, valueOrFailLogs[0].Query, "laravel_through_key")
+
+		// Exists
+		ctxExists := databasedb.EnableQueryLog(context.Background())
+		qExists, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+		require.True(t, ok)
+
+		exists, err := qExists.WithContext(ctxExists).Related(&user, "FooState").Exists()
+		require.NoError(t, err)
+		assert.True(t, exists)
+		existsLogs := databasedb.GetQueryLog(ctxExists)
+		require.Len(t, existsLogs, 1)
+		assert.Equal(t, `select exists(`+fooStateBase+`) as "exists"`, existsLogs[0].Query)
+		assert.NotContains(t, existsLogs[0].Query, "laravel_through_key")
+	})
+}
+
+func TestHasOneThroughOfMany_ThroughTableCollisionExecutesAndHydrates(t *testing.T) {
+	query := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, query)
+
+	user1 := hasOneThroughOfManySeedUser(t, query, 1)
+	intermediates1 := hasOneThroughOfManySeedIntermediates(t, query, &user1, 2)
+	user2 := hasOneThroughOfManySeedUser(t, query, 2)
+	intermediates2 := hasOneThroughOfManySeedIntermediates(t, query, &user2, 2)
+
+	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates1[0])
+	u1Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates1[1])
+	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates2[0])
+	u2Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates2[1])
+
+	// Direct Related() read on a relation named "Intermediates" (colliding with the through table)
+	ctxDirect := databasedb.EnableQueryLog(context.Background())
+	qDirect, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok)
+
+	collisionUser1 := hasOneThroughOfManyCollisionUser{ID: user1.ID}
+	var directLogin hasOneThroughOfManyLogin
+	require.NoError(t, qDirect.WithContext(ctxDirect).Related(&collisionUser1, "Intermediates").First(&directLogin))
+	assert.Equal(t, u1Latest.ID, directLogin.ID)
+	assert.Equal(t, intermediates1[1].ID, directLogin.IntermediateID)
+
+	directLogs := databasedb.GetQueryLog(ctxDirect)
+	require.Len(t, directLogs, 1)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "intermediates_of_many" on "intermediates_of_many"."id_aggregate" = "logins"."id" and "intermediates_of_many"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1 limit 1`, directLogs[0].Query)
+
+	// Eager With("Intermediates") across both users
+	ctxEager := databasedb.EnableQueryLog(context.Background())
+	qEager, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok)
+
+	var users []hasOneThroughOfManyCollisionUser
+	require.NoError(t, qEager.WithContext(ctxEager).Model(&hasOneThroughOfManyCollisionUser{}).With("Intermediates").Get(&users))
+	require.Len(t, users, 2)
+	require.NotNil(t, users[0].Intermediates)
+	assert.Equal(t, u1Latest.ID, users[0].Intermediates.ID)
+	assert.Equal(t, intermediates1[1].ID, users[0].Intermediates.IntermediateID)
+	require.NotNil(t, users[1].Intermediates)
+	assert.Equal(t, u2Latest.ID, users[1].Intermediates.ID)
+	assert.Equal(t, intermediates2[1].ID, users[1].Intermediates.IntermediateID)
+
+	eagerLogs := databasedb.GetQueryLog(ctxEager)
+	require.Len(t, eagerLogs, 3)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "intermediates_of_many" on "intermediates_of_many"."id_aggregate" = "logins"."id" and "intermediates_of_many"."user_id" = "intermediates"."user_id"`, eagerLogs[2].Query)
+}
+
+// --- alias collision edge-case fixtures and SQLite execution tests -----------
+
+type hasOneThroughOfManyMixedCaseIntermediate struct {
+	ID     uint `gorm:"column:id;primaryKey;autoIncrement"`
+	UserID uint `gorm:"column:user_id"`
+}
+
+func (hasOneThroughOfManyMixedCaseIntermediate) TableName() string { return "Intermediates" }
+
+type hasOneThroughOfManyMixedCaseUser struct {
+	ID            uint                      `gorm:"column:id;primaryKey;autoIncrement"`
+	Intermediates *hasOneThroughOfManyLogin `gorm:"-"`
+}
+
+func (hasOneThroughOfManyMixedCaseUser) TableName() string { return "users" }
+
+func (hasOneThroughOfManyMixedCaseUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Intermediates": contractsorm.HasOneThrough{
+			Related:        &hasOneThroughOfManyLogin{},
+			Through:        &hasOneThroughOfManyMixedCaseIntermediate{},
+			FirstKey:       "user_id",
+			SecondKey:      "intermediate_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type hasOneThroughOfManyChainedMid struct {
+	ID     uint `gorm:"column:id;primaryKey;autoIncrement"`
+	UserID uint `gorm:"column:user_id"`
+}
+
+func (hasOneThroughOfManyChainedMid) TableName() string { return "items_of_many" }
+
+type hasOneThroughOfManyChainedItem struct {
+	ID    uint `gorm:"column:id;primaryKey;autoIncrement"`
+	MidID uint `gorm:"column:mid_id"`
+}
+
+func (hasOneThroughOfManyChainedItem) TableName() string { return "items" }
+
+type hasOneThroughOfManyChainedUser struct {
+	ID    uint                            `gorm:"column:id;primaryKey;autoIncrement"`
+	Items *hasOneThroughOfManyChainedItem `gorm:"-"`
+}
+
+func (hasOneThroughOfManyChainedUser) TableName() string { return "users" }
+
+func (hasOneThroughOfManyChainedUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Items": contractsorm.HasOneThrough{
+			Related:        &hasOneThroughOfManyChainedItem{},
+			Through:        &hasOneThroughOfManyChainedMid{},
+			FirstKey:       "user_id",
+			SecondKey:      "mid_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type hasOneThroughOfManyEmptyNameMid struct {
+	ID     uint `gorm:"column:id;primaryKey;autoIncrement"`
+	UserID uint `gorm:"column:user_id"`
+}
+
+func (hasOneThroughOfManyEmptyNameMid) TableName() string { return "of_many" }
+
+type hasOneThroughOfManyEmptyNameUser struct {
+	ID uint `gorm:"column:id;primaryKey;autoIncrement"`
+}
+
+func (hasOneThroughOfManyEmptyNameUser) TableName() string { return "users" }
+
+func (hasOneThroughOfManyEmptyNameUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"_": contractsorm.HasOneThrough{
+			Related:        &hasOneThroughOfManyLogin{},
+			Through:        &hasOneThroughOfManyEmptyNameMid{},
+			FirstKey:       "user_id",
+			SecondKey:      "intermediate_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type hasOneThroughOfManyParentShadowMid struct {
+	ID     uint `gorm:"column:id;primaryKey;autoIncrement"`
+	UserID uint `gorm:"column:user_id"`
+}
+
+func (hasOneThroughOfManyParentShadowMid) TableName() string { return "mids" }
+
+type hasOneThroughOfManyParentShadowLogin struct {
+	ID     uint `gorm:"column:id;primaryKey;autoIncrement"`
+	MidID  uint `gorm:"column:mid_id"`
+	UserID uint `gorm:"column:user_id"`
+}
+
+func (hasOneThroughOfManyParentShadowLogin) TableName() string { return "lgs" }
+
+type hasOneThroughOfManyParentShadowUser struct {
+	UserID uint                                  `gorm:"column:user_id;primaryKey"`
+	Users  *hasOneThroughOfManyParentShadowLogin `gorm:"-"`
+}
+
+func (hasOneThroughOfManyParentShadowUser) TableName() string { return "users" }
+
+func (hasOneThroughOfManyParentShadowUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Users": contractsorm.HasOneThrough{
+			Related:        &hasOneThroughOfManyParentShadowLogin{},
+			Through:        &hasOneThroughOfManyParentShadowMid{},
+			FirstKey:       "user_id",
+			SecondKey:      "mid_id",
+			LocalKey:       "user_id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type hasOneThroughOfManyParentShadowAggDest struct {
+	UserID      uint `gorm:"column:user_id"`
+	UsersCount  int  `gorm:"column:users_count"`
+	UsersExists bool `gorm:"column:users_exists"`
+}
+
+type hasOneThroughOfManyParentShadowIDUser struct {
+	ID    uint                                  `gorm:"column:id;primaryKey"`
+	Users *hasOneThroughOfManyParentShadowLogin `gorm:"-"`
+}
+
+func (hasOneThroughOfManyParentShadowIDUser) TableName() string { return "users" }
+
+func (hasOneThroughOfManyParentShadowIDUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Users": contractsorm.HasOneThrough{
+			Related:        &hasOneThroughOfManyParentShadowLogin{},
+			Through:        &hasOneThroughOfManyParentShadowMid{},
+			FirstKey:       "user_id",
+			SecondKey:      "mid_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type hasOneOfManyParentShadowUser struct {
+	UserID uint                                  `gorm:"column:user_id;primaryKey"`
+	Users  *hasOneThroughOfManyParentShadowLogin `gorm:"-"`
+}
+
+func (hasOneOfManyParentShadowUser) TableName() string { return "users" }
+
+func (hasOneOfManyParentShadowUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Users": contractsorm.HasOne{
+			Related:    &hasOneThroughOfManyParentShadowLogin{},
+			ForeignKey: "user_id",
+			LocalKey:   "user_id",
+			OnQuery:    func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+func TestHasOneThroughOfMany_MixedCaseThroughTableCollisionExecutes(t *testing.T) {
+	query := newRelationQuery(t)
+	runRelationSchema(t, query,
+		`create table users (id integer primary key autoincrement)`,
+		`create table "Intermediates" (id integer primary key autoincrement, user_id integer not null)`,
+		`create table logins (id integer primary key autoincrement, intermediate_id integer not null)`,
+	)
+
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseUser{}).Create(map[string]any{"id": 1}))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseIntermediate{}).Create(map[string]any{"id": 10, "user_id": 1}))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseIntermediate{}).Create(map[string]any{"id": 11, "user_id": 1}))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 100, "intermediate_id": 10}))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 101, "intermediate_id": 11}))
+
+	u := hasOneThroughOfManyMixedCaseUser{ID: 1}
+	var direct hasOneThroughOfManyLogin
+	require.NoError(t, cloneRelationQuery(t, query).Related(&u, "Intermediates").First(&direct))
+	assert.Equal(t, uint(101), direct.ID)
+	assert.Equal(t, uint(11), direct.IntermediateID)
+
+	var eager []hasOneThroughOfManyMixedCaseUser
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseUser{}).With("Intermediates").Get(&eager))
+	require.Len(t, eager, 1)
+	require.NotNil(t, eager[0].Intermediates)
+	assert.Equal(t, uint(101), eager[0].Intermediates.ID)
+
+	var filtered []hasOneThroughOfManyMixedCaseUser
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseUser{}).WhereHas("Intermediates").Get(&filtered))
+	require.Len(t, filtered, 1)
+	assert.Equal(t, uint(1), filtered[0].ID)
+}
+
+func TestHasOneThroughOfMany_ChainedAndEmptyAliasCollisionsExecute(t *testing.T) {
+	t.Run("chained related and through collision disambiguates twice", func(t *testing.T) {
+		query := newRelationQuery(t)
+		runRelationSchema(t, query,
+			`create table users (id integer primary key autoincrement)`,
+			`create table items_of_many (id integer primary key autoincrement, user_id integer not null)`,
+			`create table items (id integer primary key autoincrement, mid_id integer not null)`,
+		)
+
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedUser{}).Create(map[string]any{"id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedItem{}).Create(map[string]any{"id": 200, "mid_id": 10}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedItem{}).Create(map[string]any{"id": 201, "mid_id": 10}))
+
+		u := hasOneThroughOfManyChainedUser{ID: 1}
+		var direct hasOneThroughOfManyChainedItem
+		require.NoError(t, cloneRelationQuery(t, query).Related(&u, "Items").First(&direct))
+		assert.Equal(t, uint(201), direct.ID)
+
+		var eager []hasOneThroughOfManyChainedUser
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedUser{}).With("Items").Get(&eager))
+		require.Len(t, eager, 1)
+		require.NotNil(t, eager[0].Items)
+		assert.Equal(t, uint(201), eager[0].Items.ID)
+	})
+
+	t.Run("delimiter-only relation name falling back to of_many disambiguates against through table of_many", func(t *testing.T) {
+		query := newRelationQuery(t)
+		runRelationSchema(t, query,
+			`create table users (id integer primary key autoincrement)`,
+			`create table of_many (id integer primary key autoincrement, user_id integer not null)`,
+			`create table logins (id integer primary key autoincrement, intermediate_id integer not null)`,
+		)
+
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyEmptyNameUser{}).Create(map[string]any{"id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyEmptyNameMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 300, "intermediate_id": 10}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 301, "intermediate_id": 10}))
+
+		u := hasOneThroughOfManyEmptyNameUser{ID: 1}
+		var direct hasOneThroughOfManyLogin
+		require.NoError(t, cloneRelationQuery(t, query).Related(&u, "_").First(&direct))
+		assert.Equal(t, uint(301), direct.ID)
+	})
+}
+
+func TestHasOneThroughOfMany_ParentTableCollisionInExistenceAndAggregates(t *testing.T) {
+	t.Run("HasOneThrough WhereHas WithCount WithExists with same-named local key do not shadow outer parent", func(t *testing.T) {
+		query := newRelationQuery(t)
+		runRelationSchema(t, query,
+			`create table users (user_id integer primary key)`,
+			`create table mids (id integer primary key autoincrement, user_id integer not null)`,
+			`create table lgs (id integer primary key autoincrement, mid_id integer not null, user_id integer not null default 0)`,
+		)
+
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).Create(map[string]any{"user_id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).Create(map[string]any{"user_id": 2}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 10, "user_id": 1}))
+
+		var hasUsers []hasOneThroughOfManyParentShadowUser
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).WhereHas("Users").OrderBy("user_id").Get(&hasUsers))
+		require.Len(t, hasUsers, 1)
+		assert.Equal(t, uint(1), hasUsers[0].UserID)
+
+		var doesntHaveUsers []hasOneThroughOfManyParentShadowUser
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).WhereDoesntHave("Users").OrderBy("user_id").Get(&doesntHaveUsers))
+		require.Len(t, doesntHaveUsers, 1)
+		assert.Equal(t, uint(2), doesntHaveUsers[0].UserID)
+
+		var agg []hasOneThroughOfManyParentShadowAggDest
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).WithCount("Users").WithExists("Users").OrderBy("user_id").Get(&agg))
+		require.Len(t, agg, 2)
+		assert.Equal(t, uint(1), agg[0].UserID)
+		assert.Equal(t, 1, agg[0].UsersCount)
+		assert.True(t, agg[0].UsersExists)
+		assert.Equal(t, uint(2), agg[1].UserID)
+		assert.Equal(t, 0, agg[1].UsersCount)
+		assert.False(t, agg[1].UsersExists)
+	})
+
+	t.Run("HasOneThrough WhereHas with standard id local key executes without column shadowing error", func(t *testing.T) {
+		query := newRelationQuery(t)
+		runRelationSchema(t, query,
+			`create table users (id integer primary key)`,
+			`create table mids (id integer primary key autoincrement, user_id integer not null)`,
+			`create table lgs (id integer primary key autoincrement, mid_id integer not null, user_id integer not null default 0)`,
+		)
+
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowIDUser{}).Create(map[string]any{"id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowIDUser{}).Create(map[string]any{"id": 2}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 10, "user_id": 1}))
+
+		var hasUsers []hasOneThroughOfManyParentShadowIDUser
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowIDUser{}).WhereHas("Users").OrderBy("id").Get(&hasUsers))
+		require.Len(t, hasUsers, 1)
+		assert.Equal(t, uint(1), hasUsers[0].ID)
+	})
+
+	t.Run("HasOne WhereHas with relation name matching parent table does not shadow outer parent", func(t *testing.T) {
+		query := newRelationQuery(t)
+		runRelationSchema(t, query,
+			`create table users (user_id integer primary key)`,
+			`create table lgs (id integer primary key autoincrement, mid_id integer not null default 0, user_id integer not null)`,
+		)
+
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyParentShadowUser{}).Create(map[string]any{"user_id": 1}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyParentShadowUser{}).Create(map[string]any{"user_id": 2}))
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 0, "user_id": 1}))
+
+		var hasUsers []hasOneOfManyParentShadowUser
+		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyParentShadowUser{}).WhereHas("Users").OrderBy("user_id").Get(&hasUsers))
+		require.Len(t, hasUsers, 1)
+		assert.Equal(t, uint(1), hasUsers[0].UserID)
+	})
 }

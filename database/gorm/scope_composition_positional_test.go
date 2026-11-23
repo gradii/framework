@@ -3,7 +3,6 @@ package gorm
 import (
 	"database/sql/driver"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -590,11 +589,8 @@ func TestScopeComposition_EagerThroughReadLeavesTheThroughUserScopesOut(t *testi
 		recorder.returnRows(`from "t_posts"`, []string{desc.FirstKey, desc.SecondLocalKey}, []driver.Value{int64(1), int64(1)})
 		require.NoError(t, q.loadThrough(parents(), &scrThroughUser{}, desc, eagerLoadEntry{Relation: "LatestComment"}, nil, false))
 
-		// The statement from its from clause on is the oracle's (alias aside). Its select list lacks
-		// Laravel's `"t_posts"."t_user_id" as "laravel_through_key"` - a separate select-list gap of
-		// the eager of-many through read, not a scope-composition one, so it is left out of this pin.
 		related := recorder.last(t)
-		assert.True(t, strings.HasSuffix(related.sql, ` from "t_comments" inner join "t_posts" on "t_posts"."id" = "t_comments"."t_post_id" inner join (select MAX("t_comments"."id") as "id_aggregate", "t_posts"."t_user_id" from "t_comments" inner join "t_posts" on "t_posts"."id" = "t_comments"."t_post_id" where "t_posts"."t_user_id" in (1, 2) and "t_comments"."deleted_at" is null and "t_posts"."deleted_at" is null group by "t_posts"."t_user_id") as "latest_comment" on "latest_comment"."id_aggregate" = "t_comments"."id" and "latest_comment"."t_user_id" = "t_posts"."t_user_id" where "t_comments"."deleted_at" is null and "t_posts"."deleted_at" is null`), related.sql)
+		assert.Equal(t, `select "t_comments".*, "t_posts"."t_user_id" as "laravel_through_key" from "t_comments" inner join "t_posts" on "t_posts"."id" = "t_comments"."t_post_id" inner join (select MAX("t_comments"."id") as "id_aggregate", "t_posts"."t_user_id" from "t_comments" inner join "t_posts" on "t_posts"."id" = "t_comments"."t_post_id" where "t_posts"."t_user_id" in (1, 2) and "t_comments"."deleted_at" is null and "t_posts"."deleted_at" is null group by "t_posts"."t_user_id") as "latest_comment" on "latest_comment"."id_aggregate" = "t_comments"."id" and "latest_comment"."t_user_id" = "t_posts"."t_user_id" where "t_comments"."deleted_at" is null and "t_posts"."deleted_at" is null`, related.sql)
 		assert.NotContains(t, related.sql, `"published"`)
 	})
 }

@@ -815,7 +815,8 @@ func (r *OrmBuilder) loadThrough(parents []reflect.Value, parentModel any, desc 
 	// through key aliased laravel_through_key, the list shouldSelect installs on the relation read
 	// path). A callback's relation-level limit partitions by that first key, so the join has to be
 	// on the child before the rewrite runs. The one-of-many variant layers the aggregate join over
-	// this same base and keeps its own select.
+	// this same base and shares the throughRead select rewrite, appending laravel_through_key onto
+	// `<related>.*` or any explicit select list.
 	buildRelatedChild := func(chunk []any) *OrmBuilder {
 		child := r.relatedChild(desc.RelatedTable, desc.ThroughTable+"."+desc.FirstKey, chunk)
 		child.query.JoinRaw(r.throughJoinFragment(desc), nil, "inner")
@@ -1096,8 +1097,10 @@ func (r *OrmBuilder) runChunkedRelatedQueryCompiled(keys []any, desc *relationDe
 //	"price"."user_id" = "prices"."user_id"
 //
 // The related model's key is appended as a MAX pair when the declaration omits it, so ties always
-// resolve to one row. The alias is the relation name in snake case ("_of_many" appended when it
-// equals the related table's name), matching Laravel's getDefaultOneOfManyJoinAlias, and each
+// resolve to one row. The alias is the relation name in snake case (falling back to "of_many" when
+// empty, with "_of_many" appended repeatedly while it collides case-insensitively on the unqualified
+// table name with the related table, the through table, or any extra forbidden qualifiers in scope
+// such as the enclosing parent qualifier in correlated existence/aggregate subqueries), and each
 // aggregate column is "<column>_aggregate". The constraint closures OfMany was given (Laravel's
 // ofMany closure) run against every subquery; nothing written on builder itself moves, before or
 // after OfMany, because Laravel leaves those conditions on the relation query. Only the eager
@@ -1112,12 +1115,12 @@ func (r *OrmBuilder) runChunkedRelatedQueryCompiled(keys []any, desc *relationDe
 // It returns the UNKEYED join fragment — "(sub) as alias on ..." with no join keyword — because the
 // join list is rendered with a keyword prefix appended (JoinRaw(..., "inner")); carrying an
 // "inner join " prefix here would render the keyword twice.
-func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor, cfg *oneOfManyConfig, parentValue any, readPath bool) (string, []any, error) {
+func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor, cfg *oneOfManyConfig, parentValue any, readPath bool, forbiddenAliases ...string) (string, []any, error) {
 	if cfg == nil {
 		return "", nil, nil
 	}
 
-	alias := oneOfManyAlias(desc)
+	alias := oneOfManyAlias(desc, forbiddenAliases...)
 	var (
 		groupCols   []string // the columns every subquery selects and groups by besides its aggregates
 		joinTail    []string // the ON conditions appended after a subquery's aggregate columns
@@ -1403,16 +1406,48 @@ func oneOfManyEffectiveColumns(desc *relationDescriptor, cfg *oneOfManyConfig) [
 	return append(append([]oneOfManyColumn(nil), cfg.columns...), oneOfManyColumn{column: key, aggregate: aggregate})
 }
 
-// oneOfManyAlias names the aggregate subquery the way Laravel's getDefaultOneOfManyJoinAlias does:
-// the relation name in snake case, with "_of_many" appended when that name equals the related
-// table's name.
-func oneOfManyAlias(desc *relationDescriptor) string {
+// oneOfManyAlias names the aggregate subquery derived from the relation's Relations() map key in
+// snake case, falling back to "of_many" when the snake-cased name is empty, and appending
+// "_of_many" repeatedly while it collides (case-insensitively on the unqualified table name) with
+// the related table, the through table (for HasOneThrough), or any additional forbidden qualifiers
+// in scope (such as the outer parent table in correlated existence/aggregate subqueries).
+//
+// Laravel's getDefaultOneOfManyJoinAlias uses PHP's fixed-depth debug_backtrace() (often yielding
+// literal method names like "latestOfMany"/"oldestOfMany" or "{closure}"), and only checks for
+// collision against the related table, which produces duplicate-table or shadowed-table SQL errors
+// when the alias matches a joined through table or an enclosing correlated parent table. Goravel
+// intentionally derives a deterministic alias from desc.Name and guards against all tables in scope.
+func oneOfManyAlias(desc *relationDescriptor, forbiddenAliases ...string) string {
 	alias := str.Of(desc.Name).Snake().String()
-	if alias == desc.RelatedTable {
+	if alias == "" {
+		alias = "of_many"
+	}
+	for oneOfManyAliasCollides(alias, desc.RelatedTable, desc.ThroughTable) || oneOfManyAliasCollides(alias, forbiddenAliases...) {
 		alias += "_of_many"
 	}
 
 	return alias
+}
+
+func oneOfManyAliasCollides(alias string, tables ...string) bool {
+	for _, table := range tables {
+		if name := unqualifiedTableName(table); name != "" && strings.EqualFold(alias, name) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// unqualifiedTableName extracts the bare table identifier from a possibly schema-qualified name
+// (e.g. "public.intermediates" -> "intermediates").
+func unqualifiedTableName(table string) string {
+	table = strings.TrimSpace(table)
+	if idx := strings.LastIndex(table, "."); idx >= 0 {
+		table = strings.TrimSpace(table[idx+1:])
+	}
+
+	return table
 }
 
 // copyOneOfManyClosureClauses moves what an ofMany closure wrote besides wheres and joins onto an

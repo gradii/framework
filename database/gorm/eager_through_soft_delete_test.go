@@ -189,7 +189,7 @@ func TestThroughSoftDelete_OfMany(t *testing.T) {
 	rel := q.Related(&tsdCountry{ID: 1}, "LatestPost")
 	sql := newRelationSQL(t, rel, &tsdPost{})
 
-	assert.Equal(t, `select "tsd_posts".* from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" inner join (select MAX("tsd_posts"."id") as "id_aggregate", "tsd_users"."country_id" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" = ? and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null group by "tsd_users"."country_id") as "latest_post" on "latest_post"."id_aggregate" = "tsd_posts"."id" and "latest_post"."country_id" = "tsd_users"."country_id" where "tsd_users"."country_id" = ? and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null`, sql)
+	assert.Equal(t, `select "tsd_posts".*, "tsd_users"."country_id" as "laravel_through_key" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" inner join (select MAX("tsd_posts"."id") as "id_aggregate", "tsd_users"."country_id" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" = ? and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null group by "tsd_users"."country_id") as "latest_post" on "latest_post"."id_aggregate" = "tsd_posts"."id" and "latest_post"."country_id" = "tsd_users"."country_id" where "tsd_users"."country_id" = ? and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null`, sql)
 }
 
 // TestThroughSoftDelete_ExistenceSubquery pins the whereHas body carries both predicates (oracle N12).

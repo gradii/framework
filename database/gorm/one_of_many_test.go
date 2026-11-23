@@ -709,35 +709,41 @@ type oomThroughPrice struct {
 func (oomThroughPrice) TableName() string { return "prices" }
 
 // TestRelated_ThroughOfMany_ReadPathSQL pins the through relation's read path with the aggregate
-// join installed — the statement Laravel's ofMany renders for $user->latest_login() (oracle,
-// sqlite).
+// join installed — the statement Laravel's HasOneOrManyThrough::prepareQueryBuilder renders for
+// $user->latest_login()->get() (oracle, sqlite), including laravel_through_key.
 func TestRelated_ThroughOfMany_ReadPathSQL(t *testing.T) {
 	q := newRelQueryWith(t, &oomThroughUser{})
 	rel := q.Related(&oomThroughUser{ID: 1}, "LatestLogin")
 
 	sql := newRelationSQL(t, rel, &[]oomThroughLogin{})
-	assert.Equal(t, `select "logins".* from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = ? group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, sql)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = ? group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, sql)
 }
 
 // TestRelated_ThroughOfMany_MultiAggregate_ReadPathSQL pins the nested aggregate joins for the
-// through price() shape with its scoping closure (oracle, sqlite).
+// through price() shape with its scoping closure (oracle, sqlite), including laravel_through_key.
 func TestRelated_ThroughOfMany_MultiAggregate_ReadPathSQL(t *testing.T) {
 	q := newRelQueryWith(t, &oomThroughUser{})
 	rel := q.Related(&oomThroughUser{ID: 1}, "Price")
 
 	sql := newRelationSQL(t, rel, &[]oomThroughPrice{})
-	assert.Equal(t, `select "prices".* from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" where "published_at" < ? and "intermediates"."user_id" = ? group by "intermediates"."user_id") as "price" on "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id" where "published_at" < ? group by "intermediates"."user_id") as "price" on "price"."id_aggregate" = "prices"."id" and "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, sql)
+	assert.Equal(t, `select "prices".*, "intermediates"."user_id" as "laravel_through_key" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" where "published_at" < ? and "intermediates"."user_id" = ? group by "intermediates"."user_id") as "price" on "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id" where "published_at" < ? group by "intermediates"."user_id") as "price" on "price"."id_aggregate" = "prices"."id" and "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, sql)
 }
 
 // renderEagerThroughOfManySQL runs the steps loadThrough's one-of-many branch takes: the related
-// child carries the through join and the parent-key in-list, the relation's own scope runs, and
-// the aggregate join is queued with the "inner" keyword.
+// child carries the through join, the throughRead select-rewrite config, and the parent-key
+// in-list, the relation's own scope runs, and the aggregate join is queued with the "inner"
+// keyword.
 func renderEagerThroughOfManySQL(t *testing.T, desc *relationDescriptor, keys []any) (string, []any) {
 	t.Helper()
 
 	q := newRelQueryWith(t, &relUser{})
 	child := q.relatedChild(desc.RelatedTable, desc.ThroughTable+"."+desc.FirstKey, keys)
 	child.query.JoinRaw(q.throughJoinFragment(desc), nil, "inner")
+	child.conditions.throughRead = &throughReadConfig{
+		relatedTable: desc.RelatedTable,
+		throughTable: desc.ThroughTable,
+		firstKey:     desc.FirstKey,
+	}
 	if desc.OnQuery != nil {
 		if scoped, ok := desc.OnQuery(child).(*OrmBuilder); ok {
 			child = scoped
@@ -759,8 +765,8 @@ func renderEagerThroughOfManySQL(t *testing.T, desc *relationDescriptor, keys []
 }
 
 // TestEagerThroughOfMany_SQL pins the through eager read's statement: the parent-key in-list moves
-// into the innermost aggregate subquery and the outer query carries no constraint (oracle, sqlite:
-// the same statement for the eager read with keys 1, 2).
+// into the innermost aggregate subquery, the outer query carries no constraint, and the select list
+// appends laravel_through_key (oracle, sqlite: the same statement for the eager read with keys 1, 2).
 func TestEagerThroughOfMany_SQL(t *testing.T) {
 	desc := &relationDescriptor{
 		Name:           "LatestLogin",
@@ -778,20 +784,20 @@ func TestEagerThroughOfMany_SQL(t *testing.T) {
 	statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1), uint(2)})
 
 	assert.Empty(t, bindings)
-	assert.Equal(t, `select "logins".* from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, statement)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, statement)
 
 	// The corpus’s eager read loads a single user (keys [1]); the oracle inlines the in-list as
 	// `in (1)` with no bindings and leaves the outer query unconstrained.
 	statement, bindings = renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
 
 	assert.Empty(t, bindings)
-	assert.Equal(t, `select "logins".* from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, statement)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, statement)
 }
 
 // TestEagerThroughOfMany_MultiAggregate_SQL pins the eager read for the through price() shape with
 // its scoping closure: one nested aggregate join per declared column over the through join, the
-// closure’s where inside every level, and the parent in-list inside the innermost subquery (oracle,
-// sqlite, keys [1]).
+// closure’s where inside every level, the parent in-list inside the innermost subquery, and
+// laravel_through_key in the outer select (oracle, sqlite, keys [1]).
 func TestEagerThroughOfMany_MultiAggregate_SQL(t *testing.T) {
 	desc := &relationDescriptor{
 		Name:           "Price",
@@ -816,5 +822,354 @@ func TestEagerThroughOfMany_MultiAggregate_SQL(t *testing.T) {
 	for _, binding := range bindings {
 		assert.Equal(t, "2026-10-31 00:00:00", binding)
 	}
-	assert.Equal(t, `select "prices".* from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" where "published_at" < ? and "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "price" on "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id" where "published_at" < ? group by "intermediates"."user_id") as "price" on "price"."id_aggregate" = "prices"."id" and "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id"`, statement)
+	assert.Equal(t, `select "prices".*, "intermediates"."user_id" as "laravel_through_key" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" where "published_at" < ? and "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "price" on "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id" where "published_at" < ? group by "intermediates"."user_id") as "price" on "price"."id_aggregate" = "prices"."id" and "price"."published_at_aggregate" = "prices"."published_at" and "price"."user_id" = "intermediates"."user_id"`, statement)
+}
+
+// TestOneOfManyAlias pins the subquery join alias convention: snake_case of the Relations() map
+// key, falling back to "of_many" when empty, and appending "_of_many" repeatedly while it collides
+// (case-insensitively on the unqualified table name) with the related table, the through table, or
+// any extra forbidden qualifiers (such as the outer parent qualifier in correlated subqueries).
+func TestOneOfManyAlias(t *testing.T) {
+	tests := []struct {
+		name      string
+		desc      *relationDescriptor
+		forbidden []string
+		want      string
+	}{
+		{
+			name: "snake_case relation name",
+			desc: &relationDescriptor{Name: "LatestLogin", RelatedTable: "logins", ThroughTable: "intermediates"},
+			want: "latest_login",
+		},
+		{
+			name: "related table collision appends _of_many",
+			desc: &relationDescriptor{Name: "Logins", RelatedTable: "logins", ThroughTable: "intermediates"},
+			want: "logins_of_many",
+		},
+		{
+			name: "through table collision appends _of_many",
+			desc: &relationDescriptor{Name: "Intermediates", RelatedTable: "logins", ThroughTable: "intermediates"},
+			want: "intermediates_of_many",
+		},
+		{
+			name: "mixed-case through table collision is case-insensitive",
+			desc: &relationDescriptor{Name: "Intermediates", RelatedTable: "logins", ThroughTable: "Intermediates"},
+			want: "intermediates_of_many",
+		},
+		{
+			name: "uppercase related table collision is case-insensitive",
+			desc: &relationDescriptor{Name: "Logins", RelatedTable: "LOGINS", ThroughTable: "intermediates"},
+			want: "logins_of_many",
+		},
+		{
+			name: "schema-qualified through table collision checks unqualified segment",
+			desc: &relationDescriptor{Name: "Intermediates", RelatedTable: "logins", ThroughTable: "public.intermediates"},
+			want: "intermediates_of_many",
+		},
+		{
+			name: "schema-qualified mixed-case related table collision",
+			desc: &relationDescriptor{Name: "Logins", RelatedTable: "catalog.dbo.Logins", ThroughTable: "intermediates"},
+			want: "logins_of_many",
+		},
+		{
+			name: "chained collision between related and through tables appends _of_many repeatedly",
+			desc: &relationDescriptor{Name: "Items", RelatedTable: "items", ThroughTable: "items_of_many"},
+			want: "items_of_many_of_many",
+		},
+		{
+			name: "symmetric chained collision between through and related tables",
+			desc: &relationDescriptor{Name: "Intermediates", RelatedTable: "intermediates_of_many", ThroughTable: "intermediates"},
+			want: "intermediates_of_many_of_many",
+		},
+		{
+			name: "chained schema-qualified and mixed-case collision",
+			desc: &relationDescriptor{Name: "Items", RelatedTable: "public.Items", ThroughTable: "ITEMS_OF_MANY"},
+			want: "items_of_many_of_many",
+		},
+		{
+			name: "empty relation name falls back to of_many",
+			desc: &relationDescriptor{Name: "", RelatedTable: "logins", ThroughTable: "intermediates"},
+			want: "of_many",
+		},
+		{
+			name: "empty relation name colliding with through table of_many",
+			desc: &relationDescriptor{Name: "", RelatedTable: "logins", ThroughTable: "of_many"},
+			want: "of_many_of_many",
+		},
+		{
+			name: "empty relation name colliding with related table of_many",
+			desc: &relationDescriptor{Name: "", RelatedTable: "of_many", ThroughTable: ""},
+			want: "of_many_of_many",
+		},
+		{
+			name: "delimiter-only relation name falls back and checks collisions",
+			desc: &relationDescriptor{Name: "_ - ", RelatedTable: "of_many", ThroughTable: "of_many_of_many"},
+			want: "of_many_of_many_of_many",
+		},
+		{
+			name: "empty through table does not collide with empty name check",
+			desc: &relationDescriptor{Name: "LatestBook", RelatedTable: "books", ThroughTable: ""},
+			want: "latest_book",
+		},
+		{
+			name:      "extra forbidden parent qualifier collision appends _of_many",
+			desc:      &relationDescriptor{Name: "Users", RelatedTable: "lgs", ThroughTable: "mids"},
+			forbidden: []string{"users"},
+			want:      "users_of_many",
+		},
+		{
+			name:      "schema-qualified mixed-case forbidden qualifier and chained through collision",
+			desc:      &relationDescriptor{Name: "Users", RelatedTable: "lgs", ThroughTable: "users_of_many"},
+			forbidden: []string{"public.Users"},
+			want:      "users_of_many_of_many",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, oneOfManyAlias(tt.desc, tt.forbidden...))
+		})
+	}
+}
+
+// TestEagerThroughOfMany_ThroughTableCollisionAlias_SQL pins that a HasOneThrough relation whose
+// snake_case name matches its through table aliases the aggregate subquery as "<through>_of_many"
+// instead of colliding with the joined through table.
+func TestEagerThroughOfMany_ThroughTableCollisionAlias_SQL(t *testing.T) {
+	desc := &relationDescriptor{
+		Name:           "Intermediates",
+		Kind:           relKindHasOneThrough,
+		RelatedTable:   "logins",
+		ThroughTable:   "intermediates",
+		RelatedModel:   &oomThroughLogin{},
+		FirstKey:       "user_id",
+		SecondKey:      "intermediate_id",
+		LocalKey:       "id",
+		SecondLocalKey: "id",
+		OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+	}
+
+	statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
+
+	assert.Empty(t, bindings)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "intermediates_of_many" on "intermediates_of_many"."id_aggregate" = "logins"."id" and "intermediates_of_many"."user_id" = "intermediates"."user_id"`, statement)
+}
+
+func TestEagerThroughOfMany_AliasCollisionEdgeCases_SQL(t *testing.T) {
+	t.Run("mixed-case through table avoids case-insensitive collision", func(t *testing.T) {
+		desc := &relationDescriptor{
+			Name:           "Intermediates",
+			Kind:           relKindHasOneThrough,
+			RelatedTable:   "logins",
+			ThroughTable:   "Intermediates",
+			RelatedModel:   &oomThroughLogin{},
+			FirstKey:       "user_id",
+			SecondKey:      "intermediate_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		}
+
+		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
+
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select "logins".*, "Intermediates"."user_id" as "laravel_through_key" from "logins" inner join "Intermediates" on "Intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "Intermediates"."user_id" from "logins" inner join "Intermediates" on "Intermediates"."id" = "logins"."intermediate_id" where "Intermediates"."user_id" in (1) group by "Intermediates"."user_id") as "intermediates_of_many" on "intermediates_of_many"."id_aggregate" = "logins"."id" and "intermediates_of_many"."user_id" = "Intermediates"."user_id"`, statement)
+	})
+
+	t.Run("schema-qualified through table avoids unqualified collision", func(t *testing.T) {
+		desc := &relationDescriptor{
+			Name:           "Intermediates",
+			Kind:           relKindHasOneThrough,
+			RelatedTable:   "logins",
+			ThroughTable:   "public.intermediates",
+			RelatedModel:   &oomThroughLogin{},
+			FirstKey:       "user_id",
+			SecondKey:      "intermediate_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		}
+
+		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
+
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select "logins".*, "public"."intermediates"."user_id" as "laravel_through_key" from "logins" inner join "public"."intermediates" on "public"."intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "public"."intermediates"."user_id" from "logins" inner join "public"."intermediates" on "public"."intermediates"."id" = "logins"."intermediate_id" where "public"."intermediates"."user_id" in (1) group by "public"."intermediates"."user_id") as "intermediates_of_many" on "intermediates_of_many"."id_aggregate" = "logins"."id" and "intermediates_of_many"."user_id" = "public"."intermediates"."user_id"`, statement)
+	})
+
+	t.Run("chained collision between related and through tables appends _of_many twice", func(t *testing.T) {
+		desc := &relationDescriptor{
+			Name:           "Items",
+			Kind:           relKindHasOneThrough,
+			RelatedTable:   "items",
+			ThroughTable:   "items_of_many",
+			RelatedModel:   &oomThroughLogin{},
+			FirstKey:       "user_id",
+			SecondKey:      "mid_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		}
+
+		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
+
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select "items".*, "items_of_many"."user_id" as "laravel_through_key" from "items" inner join "items_of_many" on "items_of_many"."id" = "items"."mid_id" inner join (select MAX("items"."id") as "id_aggregate", "items_of_many"."user_id" from "items" inner join "items_of_many" on "items_of_many"."id" = "items"."mid_id" where "items_of_many"."user_id" in (1) group by "items_of_many"."user_id") as "items_of_many_of_many" on "items_of_many_of_many"."id_aggregate" = "items"."id" and "items_of_many_of_many"."user_id" = "items_of_many"."user_id"`, statement)
+	})
+
+	t.Run("empty relation name colliding with through table of_many appends _of_many", func(t *testing.T) {
+		desc := &relationDescriptor{
+			Name:           "",
+			Kind:           relKindHasOneThrough,
+			RelatedTable:   "logins",
+			ThroughTable:   "of_many",
+			RelatedModel:   &oomThroughLogin{},
+			FirstKey:       "user_id",
+			SecondKey:      "intermediate_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		}
+
+		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
+
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select "logins".*, "of_many"."user_id" as "laravel_through_key" from "logins" inner join "of_many" on "of_many"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "of_many"."user_id" from "logins" inner join "of_many" on "of_many"."id" = "logins"."intermediate_id" where "of_many"."user_id" in (1) group by "of_many"."user_id") as "of_many_of_many" on "of_many_of_many"."id_aggregate" = "logins"."id" and "of_many_of_many"."user_id" = "of_many"."user_id"`, statement)
+	})
+}
+
+type oomParentCollisionMid struct {
+	ID     uint
+	UserID uint
+}
+
+func (oomParentCollisionMid) TableName() string { return "mids" }
+
+type oomParentCollisionLogin struct {
+	ID     uint
+	MidID  uint
+	UserID uint
+}
+
+func (oomParentCollisionLogin) TableName() string { return "lgs" }
+
+type oomParentCollisionMorphLogo struct {
+	ID           uint
+	LogoableID   uint
+	LogoableType string
+}
+
+func (oomParentCollisionMorphLogo) TableName() string { return "lgs" }
+
+type oomParentCollisionThroughUser struct {
+	UserID uint `gorm:"column:user_id;primaryKey"`
+	Users  *oomParentCollisionLogin
+}
+
+func (oomParentCollisionThroughUser) TableName() string { return "users" }
+
+func (oomParentCollisionThroughUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Users": contractsorm.HasOneThrough{
+			Related:        &oomParentCollisionLogin{},
+			Through:        &oomParentCollisionMid{},
+			FirstKey:       "user_id",
+			SecondKey:      "mid_id",
+			LocalKey:       "user_id",
+			SecondLocalKey: "id",
+			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type oomParentCollisionHasOneUser struct {
+	UserID uint `gorm:"column:user_id;primaryKey"`
+	Users  *oomParentCollisionLogin
+}
+
+func (oomParentCollisionHasOneUser) TableName() string { return "users" }
+
+func (oomParentCollisionHasOneUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Users": contractsorm.HasOne{
+			Related:    &oomParentCollisionLogin{},
+			ForeignKey: "user_id",
+			LocalKey:   "user_id",
+			OnQuery:    func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+type oomParentCollisionMorphUser struct {
+	ID    uint `gorm:"column:id;primaryKey"`
+	Users *oomParentCollisionMorphLogo
+}
+
+func (oomParentCollisionMorphUser) TableName() string { return "users" }
+
+func (oomParentCollisionMorphUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Users": contractsorm.MorphOne{
+			Related: &oomParentCollisionMorphLogo{},
+			Name:    "logoable",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		},
+	}
+}
+
+// TestExistenceSubquery_OneOfMany_ParentTableCollision_SQL pins that correlated existence and
+// aggregate subqueries (WhereHas, WithCount, WithExists, WhereHasMorph) disambiguate the
+// one-of-many subquery alias when it would collide with the outer parent table, so the inner
+// derived table never shadows the outer correlation predicate.
+func TestExistenceSubquery_OneOfMany_ParentTableCollision_SQL(t *testing.T) {
+	t.Run("HasOneThrough WhereHas avoids shadowing outer parent table", func(t *testing.T) {
+		q := newRelQueryWith(t, &oomParentCollisionThroughUser{}).WhereHas("Users").(*OrmBuilder)
+		sql, bindings, err := q.compileSelect()
+		require.NoError(t, err)
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select * from "users" where exists (select * from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" inner join (select MAX("lgs"."id") as "id_aggregate", "mids"."user_id" from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" group by "mids"."user_id") as "users_of_many" on "users_of_many"."id_aggregate" = "lgs"."id" and "users_of_many"."user_id" = "mids"."user_id" where "users"."user_id" = "mids"."user_id")`, sql)
+	})
+
+	t.Run("HasOneThrough WithCount avoids shadowing outer parent table", func(t *testing.T) {
+		q := newRelQueryWith(t, &oomParentCollisionThroughUser{}).WithCount("Users").(*OrmBuilder)
+		sql, bindings, err := q.compileSelect()
+		require.NoError(t, err)
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select "users".*, (select count(*) from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" inner join (select MAX("lgs"."id") as "id_aggregate", "mids"."user_id" from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" group by "mids"."user_id") as "users_of_many" on "users_of_many"."id_aggregate" = "lgs"."id" and "users_of_many"."user_id" = "mids"."user_id" where "users"."user_id" = "mids"."user_id") as "users_count" from "users"`, sql)
+	})
+
+	t.Run("HasOneThrough WithExists avoids shadowing outer parent table", func(t *testing.T) {
+		q := newRelQueryWith(t, &oomParentCollisionThroughUser{}).WithExists("Users").(*OrmBuilder)
+		sql, bindings, err := q.compileSelect()
+		require.NoError(t, err)
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select "users".*, exists(select * from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" inner join (select MAX("lgs"."id") as "id_aggregate", "mids"."user_id" from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" group by "mids"."user_id") as "users_of_many" on "users_of_many"."id_aggregate" = "lgs"."id" and "users_of_many"."user_id" = "mids"."user_id" where "users"."user_id" = "mids"."user_id") as "users_exists" from "users"`, sql)
+	})
+
+	t.Run("HasOneThrough direct Related read keeps plain alias when outer parent table is absent", func(t *testing.T) {
+		q := newRelQueryWith(t, &oomParentCollisionThroughUser{})
+		sql := newRelationSQL(t, q.Related(&oomParentCollisionThroughUser{UserID: 1}, "Users"), &oomParentCollisionLogin{})
+		assert.Equal(t, `select "lgs".*, "mids"."user_id" as "laravel_through_key" from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" inner join (select MAX("lgs"."id") as "id_aggregate", "mids"."user_id" from "lgs" inner join "mids" on "mids"."id" = "lgs"."mid_id" where "mids"."user_id" = ? group by "mids"."user_id") as "users" on "users"."id_aggregate" = "lgs"."id" and "users"."user_id" = "mids"."user_id" where "mids"."user_id" = ?`, sql)
+	})
+
+	t.Run("HasOne WhereHas avoids shadowing outer parent table", func(t *testing.T) {
+		q := newRelQueryWith(t, &oomParentCollisionHasOneUser{}).WhereHas("Users").(*OrmBuilder)
+		sql, bindings, err := q.compileSelect()
+		require.NoError(t, err)
+		assert.Empty(t, bindings)
+		assert.Equal(t, `select * from "users" where exists (select * from "lgs" inner join (select MAX("lgs"."id") as "id_aggregate", "lgs"."user_id" from "lgs" group by "lgs"."user_id") as "users_of_many" on "users_of_many"."id_aggregate" = "lgs"."id" and "users_of_many"."user_id" = "lgs"."user_id" where "users"."user_id" = "lgs"."user_id")`, sql)
+	})
+
+	t.Run("MorphOne WhereHas and WhereHasMorph avoid shadowing outer parent table", func(t *testing.T) {
+		qHas := newRelQueryWith(t, &oomParentCollisionMorphUser{}).WhereHas("Users").(*OrmBuilder)
+		sqlHas, bindingsHas, err := qHas.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, []any{"users"}, bindingsHas)
+		assert.Equal(t, `select * from "users" where exists (select * from "lgs" inner join (select MAX("lgs"."id") as "id_aggregate", "lgs"."logoable_id", "lgs"."logoable_type" from "lgs" group by "lgs"."logoable_id", "lgs"."logoable_type") as "users_of_many" on "users_of_many"."id_aggregate" = "lgs"."id" and "users_of_many"."logoable_type" = "lgs"."logoable_type" and "users_of_many"."logoable_id" = "lgs"."logoable_id" where "users"."id" = "lgs"."logoable_id" and "lgs"."logoable_type" = ?)`, sqlHas)
+
+		qMorph := newRelQueryWith(t, &oomParentCollisionMorphUser{}).WhereHasMorph("Users", []any{&oomParentCollisionMorphUser{}}).(*OrmBuilder)
+		sqlMorph, bindingsMorph, err := qMorph.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, []any{"users"}, bindingsMorph)
+		assert.Equal(t, `select * from "users" where (exists (select * from "lgs" inner join (select MAX("lgs"."id") as "id_aggregate", "lgs"."logoable_id", "lgs"."logoable_type" from "lgs" group by "lgs"."logoable_id", "lgs"."logoable_type") as "users_of_many" on "users_of_many"."id_aggregate" = "lgs"."id" and "users_of_many"."logoable_type" = "lgs"."logoable_type" and "users_of_many"."logoable_id" = "lgs"."logoable_id" where "users"."id" = "lgs"."logoable_id" and "lgs"."logoable_type" = ?))`, sqlMorph)
+	})
 }
