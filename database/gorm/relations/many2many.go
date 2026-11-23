@@ -373,14 +373,15 @@ func (m *belongsToManyRelationQuery) GetExistenceCompareKey() string {
 //
 // A column argument is `any` the way Laravel's qualifyPivotColumn takes one: a database/query
 // Expression passes through untouched — the grammar splices it verbatim, unqualified — while a
-// plain string is qualified with the pivot table unless it already carries a qualifier. The clause
-// kinds whose Query entry point takes a plain string column (WhereIn / WhereNull / WhereBetween /
-// OrderBy) splice an Expression through the Raw counterparts instead, so it rides the statement
-// exactly as Laravel's call renders it (oracle: wherePivot($expr,'=','v') -> `and
-// CONCAT(foo, '_', bar) = ?`; wherePivotBetween -> `... between ? and ?`; wherePivotIn ->
-// `... in (?)`; wherePivotNull -> `... is null`; orderByPivot -> `order by CONCAT(foo, '_', bar)
-// asc`; an empty value list renders Laravel's constants — `and 0 = 1` for in, `and 1 = 1` for
-// not in).
+// plain string is qualified with the pivot table unless it already carries a qualifier. WherePivot
+// and WherePivotIn delegate directly to Query.Where / Query.WhereIn (which accept both Expression
+// columns and subquery values). The remaining clause kinds whose Query entry point takes a plain
+// string column (WhereNull / WhereBetween / OrderBy) splice an Expression through the Raw
+// counterparts instead, so it rides the statement exactly as Laravel's call renders it (oracle:
+// wherePivot($expr,'=','v') -> `and CONCAT(foo, '_', bar) = ?`; wherePivotBetween -> `... between
+// ? and ?`; wherePivotIn -> `... in (?)`; wherePivotNull -> `... is null`; orderByPivot ->
+// `order by CONCAT(foo, '_', bar) asc`; an empty value list renders Laravel's constants —
+// `and 0 = 1` for in, `and 1 = 1` for not in).
 //
 // Documented divergences (vs the same oracle): a plain-string orWherePivotNotNull rides a
 // one-clause nested group — `or ("taggables"."type" is not null)` — because the Query contract
@@ -401,36 +402,6 @@ func (m *belongsToManyRelationQuery) pivotColumn(column any) any {
 	return m.pivotQualified(column)
 }
 
-// pivotPlaceholders renders one "?" per value, comma-separated — the right-hand side Laravel's
-// whereIn parameterizes an Expression column into.
-func pivotPlaceholders(count int) string {
-	if count == 0 {
-		return ""
-	}
-
-	return strings.Repeat("?, ", count-1) + "?"
-}
-
-// pivotInClause renders the raw "(not) in" clause an Expression column produces: the expression's
-// SQL verbatim with one placeholder per value — the statement Laravel's whereIn renders — or the
-// empty-list constant Laravel compiles (0 = 1 matches nothing, 1 = 1 matches everything).
-func pivotInClause(column string, values []any, not bool) (string, []any) {
-	if len(values) == 0 {
-		if not {
-			return "1 = 1", nil
-		}
-
-		return "0 = 1", nil
-	}
-
-	keyword := "in"
-	if not {
-		keyword = "not in"
-	}
-
-	return column + " " + keyword + " (" + pivotPlaceholders(len(values)) + ")", values
-}
-
 func (m *belongsToManyRelationQuery) WherePivot(column any, args ...any) contractsorm.BelongsToManyRelation {
 	m.rebuild(m.Builder.Where(m.pivotColumn(column), args...))
 
@@ -443,54 +414,26 @@ func (m *belongsToManyRelationQuery) OrWherePivot(column any, args ...any) contr
 	return m
 }
 
-func (m *belongsToManyRelationQuery) WherePivotIn(column any, values []any) contractsorm.BelongsToManyRelation {
-	if querybuilder.IsExpression(column) {
-		clause, args := pivotInClause(querybuilder.ExpressionValue(column), values, false)
-		m.rebuild(m.Builder.WhereRaw(clause, args...))
-
-		return m
-	}
-
-	m.rebuild(m.Builder.WhereIn(m.pivotQualified(column), values))
+func (m *belongsToManyRelationQuery) WherePivotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.rebuild(m.Builder.WhereIn(m.pivotColumn(column), values))
 
 	return m
 }
 
-func (m *belongsToManyRelationQuery) WherePivotNotIn(column any, values []any) contractsorm.BelongsToManyRelation {
-	if querybuilder.IsExpression(column) {
-		clause, args := pivotInClause(querybuilder.ExpressionValue(column), values, true)
-		m.rebuild(m.Builder.WhereRaw(clause, args...))
-
-		return m
-	}
-
-	m.rebuild(m.Builder.WhereNotIn(m.pivotQualified(column), values))
+func (m *belongsToManyRelationQuery) WherePivotNotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.rebuild(m.Builder.WhereNotIn(m.pivotColumn(column), values))
 
 	return m
 }
 
-func (m *belongsToManyRelationQuery) OrWherePivotIn(column any, values []any) contractsorm.BelongsToManyRelation {
-	if querybuilder.IsExpression(column) {
-		clause, args := pivotInClause(querybuilder.ExpressionValue(column), values, false)
-		m.rebuild(m.Builder.OrWhereRaw(clause, args...))
-
-		return m
-	}
-
-	m.rebuild(m.Builder.OrWhereIn(m.pivotQualified(column), values))
+func (m *belongsToManyRelationQuery) OrWherePivotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.rebuild(m.Builder.OrWhereIn(m.pivotColumn(column), values))
 
 	return m
 }
 
-func (m *belongsToManyRelationQuery) OrWherePivotNotIn(column any, values []any) contractsorm.BelongsToManyRelation {
-	if querybuilder.IsExpression(column) {
-		clause, args := pivotInClause(querybuilder.ExpressionValue(column), values, true)
-		m.rebuild(m.Builder.OrWhereRaw(clause, args...))
-
-		return m
-	}
-
-	m.rebuild(m.Builder.OrWhereNotIn(m.pivotQualified(column), values))
+func (m *belongsToManyRelationQuery) OrWherePivotNotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.rebuild(m.Builder.OrWhereNotIn(m.pivotColumn(column), values))
 
 	return m
 }

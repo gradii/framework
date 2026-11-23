@@ -911,9 +911,11 @@ func (r *relationQuery) parentKeyColumn() string {
 
 // pivotQualified qualifies a caller's pivot column with the relation's pivot table; a column
 // that already carries a qualifier passes through — Laravel's BelongsToMany::qualifyPivotColumn.
+// Dots inside a JSON "->" path are ignored when checking whether the column is already qualified.
 func (r *relationQuery) pivotQualified(column any) string {
 	name := fmt.Sprint(column)
-	if r.info.PivotTable == "" || strings.Contains(name, ".") {
+	base, _, _ := strings.Cut(name, "->")
+	if r.info.PivotTable == "" || strings.Contains(base, ".") {
 		return name
 	}
 
@@ -924,7 +926,8 @@ func (r *relationQuery) pivotQualified(column any) string {
 // a column that already carries a qualifier passes through, and so do a missing table or column —
 // the convention pivotQualified and the morph-leaf QualifiedMorphType already document here.
 func qualifyRelatedColumn(table, column string) string {
-	if table == "" || column == "" || strings.Contains(column, ".") {
+	base, _, _ := strings.Cut(column, "->")
+	if table == "" || column == "" || strings.Contains(base, ".") {
 		return column
 	}
 

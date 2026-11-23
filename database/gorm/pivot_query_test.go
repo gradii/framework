@@ -5,10 +5,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
 	databaseorm "github.com/gradii/framework/database/orm"
+	"github.com/gradii/framework/errors"
 )
 
 // pivotScopedQuery returns a base query addressed at table and wrapped by the builder-level twin of
@@ -373,4 +375,79 @@ func TestQueryPivotQuery_Where_InvalidOperatorIsBoundNotConcatenated(t *testing.
 	sql := newRelationSQL(t, pq.q, &[]map[string]any{})
 	assert.Contains(t, sql, `"rel_user_roles"."scope" = ?`)
 	assert.NotContains(t, sql, "OR 1=1")
+}
+
+func TestQueryPivotQuery_AlreadyQualifiedColumnNotDoubleQualified(t *testing.T) {
+	pq := pivotScopedQuery(t, "rel_user_roles")
+	pq.Where("rel_user_roles.active", 1).WhereIn("rel_user_roles.scope", []any{"a", "b"})
+	sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+	require.NoError(t, err)
+	assert.Equal(t, `select * from "rel_user_roles" where "rel_user_roles"."active" = ? and "rel_user_roles"."scope" in (?, ?)`, sql)
+	assert.Equal(t, []any{1, "a", "b"}, bindings)
+}
+
+func TestQueryPivotQuery_SubqueriesQualifiedAndBare(t *testing.T) {
+	t.Run("qualified bare=false Where/WhereIn/WhereNotIn with closure and OrmBuilder", func(t *testing.T) {
+		pq := pivotScopedQuery(t, "rel_user_roles")
+		subBuilder := subqBase(t, &subqItem{}).Select("kind").Where("amount", ">", 10)
+		pq.Where("scope", func(s contractsorm.Query) contractsorm.Query {
+			return s.Table("allowed_scopes").Select("name").Where("active", true)
+		}).WhereIn("role_code", subBuilder).WhereNotIn("tier", func(s contractsorm.Query) contractsorm.Query {
+			return s.Table("blocked_tiers").Select("tier").Where("reason", "revoked")
+		})
+
+		sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select * from "rel_user_roles" where "rel_user_roles"."scope" = (select "name" from "allowed_scopes" where "active" = ?) and "rel_user_roles"."role_code" in (select "kind" from "subq_items" where "amount" > ? and "subq_items"."deleted_at" is null) and "rel_user_roles"."tier" not in (select "tier" from "blocked_tiers" where "reason" = ?)`,
+			sql,
+		)
+		assert.Equal(t, []any{true, 10, "revoked"}, bindings)
+	})
+
+	t.Run("bare=true replay Where/WhereIn/WhereNotIn with subqueries", func(t *testing.T) {
+		base := newRelQueryWith(t, &relUser{}).Table("rel_user_roles").(*OrmBuilder)
+		pq := newBareQueryPivotQuery(base.queryGrammar, base, "rel_user_roles")
+		pq.Where("scope", ">=", func(s contractsorm.Query) contractsorm.Query {
+			return s.Table("allowed_scopes").Select("min_scope").Where("enabled", 1)
+		}).WhereIn("role_id", func(s contractsorm.Query) contractsorm.Query {
+			return s.Table("active_roles").Select("id").Where("group", "ops")
+		}).WhereNotIn("role_id", func(s contractsorm.Query) contractsorm.Query {
+			return s.Table("retired_roles").Select("id")
+		})
+
+		sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select * from "rel_user_roles" where "scope" >= (select "min_scope" from "allowed_scopes" where "enabled" = ?) and "role_id" in (select "id" from "active_roles" where "group" = ?) and "role_id" not in (select "id" from "retired_roles")`,
+			sql,
+		)
+		assert.Equal(t, []any{1, "ops"}, bindings)
+	})
+
+	t.Run("Where invalid operator with closure subquery never invokes closure", func(t *testing.T) {
+		invoked := false
+		pq := pivotScopedQuery(t, "rel_user_roles")
+		pq.Where("scope", "INVALID_OP", func(s contractsorm.Query) contractsorm.Query {
+			invoked = true
+			return s.Table("allowed_scopes").Select("name")
+		})
+		sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+		require.NoError(t, err)
+		assert.False(t, invoked)
+		assert.Equal(t, `select * from "rel_user_roles" where "rel_user_roles"."scope" = ?`, sql)
+		assert.Equal(t, []any{"INVALID_OP"}, bindings)
+	})
+}
+
+func TestQueryPivotQuery_JsonColumnWithDotsStillQualifies(t *testing.T) {
+	pq := pivotScopedQuery(t, "rel_user_roles")
+	assert.Equal(t, "rel_user_roles.meta->flag", pq.pivotColumn("meta->flag"))
+	assert.Equal(t, "rel_user_roles.payload->a.b", pq.pivotColumn("payload->a.b"))
+	assert.Equal(t, "rel_user_roles.payload->a.b", pq.pivotColumn("rel_user_roles.payload->a.b"))
+
+	pq.WhereIn("role", 123)
+	_, _, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errors.QueryWhereInValuesInvalid)
 }

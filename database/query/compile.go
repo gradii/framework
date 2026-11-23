@@ -164,7 +164,10 @@ func (b *Builder) resolveUpdateValues(ordered core.UpdateValues) (core.UpdateVal
 		contributions[i] = value
 
 		if query, ok := value.Value.(*Builder); ok {
-			sql, bindings := b.parseSub(query)
+			sql, bindings, err := b.parseSub(query)
+			if err != nil {
+				continue
+			}
 			compiled[i] = core.UpdateValue{Column: value.Column, Value: Expression{Value: "(" + sql + ")"}}
 			contributions[i] = core.UpdateValue{Column: value.Column, Value: core.SubQueryBindings{Values: bindings}}
 		}

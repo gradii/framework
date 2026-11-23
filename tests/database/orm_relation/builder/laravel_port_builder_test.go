@@ -83,8 +83,6 @@ const (
 
 	builderSkipNoMorphedTo = "our ORM diverges: the Go builder has no WhereMorphedTo / WhereNotMorphedTo / OrWhereMorphedTo family (nor the class-string, null or morph-map variants). Oracle pins e.g. `where ((\"...\".\"morph_type\" = ? and \"...\".\"morph_id\" in (?)))` and, for sqlite's null-safe form, `where not ((\"...\".\"morph_type\" is ? and \"...\".\"morph_id\" in (?)))`"
 
-	builderSkipNoSubqueryWhereIn = "our ORM diverges: WhereIn takes a value slice; there is no subquery form, so whereIn('foo', $model->newQuery()->select('id')) cannot compile; oracle pins `select * from \"table\" where \"foo\" in (select \"id\" from \"table\" where \"table\".\"deleted_at\" is null)`"
-
 	builderSkipNoSelectSub = "our ORM diverges: the corpus closure calls `$q->selectSub($query, 'bam_3_count')` and the ORM query exposes no SelectSub (only SelectRaw), so the closure as written cannot be ported; the oracle's observable - the SQL keeps only the aggregate column and the bindings stay empty (the extra select column is truncated and its binding cleared) - is guaranteed structurally by the Go pipeline (an aggregate callback contributes only where clauses), so a raw-SQL emulation would pass vacuously"
 
 	builderSkipUpdateGuard = "our ORM diverges: an update with no where clause or model key is refused (OrmMissingWhereClause — ToSql().Update returns \"\"), where the corpus compiles the full-table `update \"table\" set \"foo\" = ?, \"updated_at\" = ?` (oracle, sqlite grammar); with a keyed model the Go statement adds `where \"id\" = ?`, so the pinned statement cannot be produced"
@@ -2848,12 +2846,40 @@ func TestBuilder_WhereMorphedToAlias(t *testing.T) {
 	t.Skip(builderSkipNoMorphedTo)
 }
 
-// --- skips: whereIn subquery -----------------------------------------------------
+// --- ports: whereIn subquery -----------------------------------------------------
 
 func TestBuilder_WhereIn(t *testing.T) {
-	// Laravel: whereIn('foo', $model->newQuery()->select('id')) pins an in-subquery whose inner
-	// statement keeps the model's soft-delete scope when the outer query drops its own.
-	t.Skip(builderSkipNoSubqueryWhereIn)
+	query := newRelationQuery(t)
+	runRelationSchema(t, query, `create table "table" (id integer primary key autoincrement, foo integer, deleted_at datetime)`)
+
+	// Laravel: whereIn('foo', $model->newQuery()->select('id')) on an outer query whose global
+	// scopes are removed pins `select * from "table" where "foo" in (select "id" from "table" where
+	// "table"."deleted_at" is null)` with empty bindings (oracle-measured).
+	sub := cloneRelationQuery(t, query).Model(&builderStubNested{}).Select("id")
+	built := cloneRelationQuery(t, query).Model(&builderStubNested{}).
+		WithTrashed().
+		WhereIn("foo", sub)
+
+	var rows []builderStubNested
+	expectedSQL := `select * from "table" where "foo" in (select "id" from "table" where "table"."deleted_at" is null)`
+	assert.Equal(t, expectedSQL, built.ToSql().Get(&rows))
+	assert.Equal(t, expectedSQL, built.ToRawSql().Get(&rows))
+
+	// Execute against real SQLite: row 1 (live, foo=1) and row 2 (soft-deleted, foo=1) both match
+	// because outer dropped SoftDeletingScope while inner selects only live ids; row 3 (live, foo=2)
+	// does not match because id 2 is soft-deleted.
+	live := &builderStubNested{Foo: "1"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(live))
+	trashed := &builderStubNested{Foo: "1"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(trashed))
+	_, err := cloneRelationQuery(t, query).Delete(trashed)
+	require.NoError(t, err)
+	pointingToTrashed := &builderStubNested{Foo: "2"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(pointingToTrashed))
+
+	var matchedIDs []uint64
+	require.NoError(t, built.OrderBy("id").Pluck("id", &matchedIDs))
+	assert.Equal(t, []uint64{live.ID, trashed.ID}, matchedIDs)
 }
 
 // --- skips: update family --------------------------------------------------------

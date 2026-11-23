@@ -50,9 +50,17 @@ func (b *Builder) addWhere(column any, args []any, boolean string) *Builder {
 		return b.WhereNested(callback, boolean)
 	}
 
-	// A queryable column with an operator compares the subquery result.
-	if IsQueryable(column) && operator != nil {
-		sub, bindings := b.createSub(column)
+	// A queryable column with an operator compares the subquery result; a non-callback queryable
+	// (e.g. *Builder) with a nil operator is invalid.
+	if IsQueryable(column) {
+		if operator == nil {
+			b.setError(errSubqueryTypeInvalid)
+			return b
+		}
+		sub, bindings, err := b.createSub(column)
+		if err != nil {
+			return b
+		}
 		_ = b.AddBinding(bindings, "where")
 		return b.addWhere(Expression{Value: "(" + sub + ")"}, []any{operator, value}, boolean)
 	}
@@ -214,14 +222,13 @@ func (b *Builder) WhereIn(column any, values any, boolean string, not bool) *Bui
 
 	// A queryable value is a subquery used as the value list.
 	if IsQueryable(values) {
-		sub, bindings := b.createSub(values)
+		sub, bindings, err := b.createSub(values)
+		if err != nil {
+			return b
+		}
 		values = []any{Expression{Value: sub}}
 		_ = b.AddBinding(bindings, "where")
 	}
-
-	list := core.ToAnySlice(values)
-
-	b.State().Wheres = append(b.State().Wheres, core.Where{Type: typ, Column: column, Values: list, Boolean: boolean})
 
 	// An untyped nil is PHP's null, not an empty list. Laravel counts $values right after queueing the
 	// clause and count(null) is a TypeError, so whereIn('col', null) never compiles on any dialect.
@@ -234,6 +241,13 @@ func (b *Builder) WhereIn(column any, values any, boolean string, not bool) *Bui
 		return b
 	}
 
+	list, ok := whereInValues(values)
+	if !ok {
+		b.setError(errWhereInValuesInvalid)
+
+		return b
+	}
+
 	// Laravel rejects a nested list whose one-level flatten would change the value count, because such
 	// a list cannot be bound positionally; a nested list of single-value arrays is still allowed.
 	if len(list) != len(flatten(list, 1)) {
@@ -241,6 +255,8 @@ func (b *Builder) WhereIn(column any, values any, boolean string, not bool) *Bui
 
 		return b
 	}
+
+	b.State().Wheres = append(b.State().Wheres, core.Where{Type: typ, Column: column, Values: list, Boolean: boolean})
 
 	_ = b.AddBinding(CleanBindings(list), "where")
 
@@ -915,7 +931,11 @@ func (b *Builder) whereColumnArgs(column any, args []any, boolean string) *Build
 // WhereNested starts a nested where. Mirrors Builder::whereNested().
 func (b *Builder) WhereNested(callback func(*Builder) *Builder, boolean string) *Builder {
 	query := b.ForNestedWhere()
-	callback(query)
+	if callback != nil {
+		if ret := callback(query); ret != nil {
+			query = ret
+		}
+	}
 
 	return b.AddNestedWhereQuery(query, boolean)
 }
@@ -931,6 +951,13 @@ func (b *Builder) ForNestedWhere() *Builder {
 
 // AddNestedWhereQuery adds a builder as a nested where. Mirrors Builder::addNestedWhereQuery().
 func (b *Builder) AddNestedWhereQuery(query *Builder, boolean string) *Builder {
+	if query == nil {
+		return b
+	}
+	if err := query.Error(); err != nil {
+		b.setError(err)
+		return b
+	}
 	if len(query.State().Wheres) > 0 {
 		b.State().Wheres = append(b.State().Wheres, core.Where{Type: core.WhereNestedType, Query: query, Boolean: boolean})
 		_ = b.AddBinding(query.State().Bindings["where"], "where")
@@ -942,11 +969,16 @@ func (b *Builder) AddNestedWhereQuery(query *Builder, boolean string) *Builder {
 // WhereExists adds an exists clause. Mirrors Builder::whereExists().
 func (b *Builder) WhereExists(callback any, boolean string, not bool) *Builder {
 	var query *Builder
-	if cb, ok := callback.(func(*Builder) *Builder); ok {
-		query = b.ForSubQuery()
-		cb(query)
-	} else if existing, ok := callback.(*Builder); ok {
-		query = existing
+	switch cb := callback.(type) {
+	case func(*Builder) *Builder:
+		if cb != nil {
+			query = b.ForSubQuery()
+			if ret := cb(query); ret != nil {
+				query = ret
+			}
+		}
+	case *Builder:
+		query = cb
 	}
 
 	return b.AddWhereExistsQuery(query, boolean, not)
@@ -964,16 +996,29 @@ func (b *Builder) WhereNotExists(callback any, boolean string) *Builder {
 
 // AddWhereExistsQuery adds a builder as an exists clause. Mirrors Builder::addWhereExistsQuery().
 func (b *Builder) AddWhereExistsQuery(query *Builder, boolean string, not bool) *Builder {
+	if query == nil {
+		b.setError(errSubqueryTypeInvalid)
+		return b
+	}
+
 	typ := core.WhereExistsType
 	if not {
 		typ = core.WhereNotExistsType
 	}
 
-	b.State().Wheres = append(b.State().Wheres, core.Where{Type: typ, Query: query, Boolean: boolean})
-
-	if query != nil {
-		_ = b.AddBinding(query.GetBindings(), "where")
+	query = query.Clone()
+	if err := query.Error(); err != nil {
+		b.setError(err)
+		return b
 	}
+	query.ApplyBeforeQueryCallbacks()
+	if err := query.Error(); err != nil {
+		b.setError(err)
+		return b
+	}
+
+	b.State().Wheres = append(b.State().Wheres, core.Where{Type: typ, Query: query, Boolean: boolean})
+	_ = b.AddBinding(query.GetBindings(), "where")
 
 	return b
 }
@@ -981,29 +1026,59 @@ func (b *Builder) AddWhereExistsQuery(query *Builder, boolean string, not bool) 
 // WhereSub compares a column against a sub-select. Mirrors Builder::whereSub().
 func (b *Builder) WhereSub(column any, operator any, callback any, boolean string) *Builder {
 	var query *Builder
-	if cb, ok := callback.(func(*Builder) *Builder); ok {
-		query = b.ForSubQuery()
-		cb(query)
-	} else if existing, ok := callback.(*Builder); ok {
-		query = existing
+	switch cb := callback.(type) {
+	case func(*Builder) *Builder:
+		if cb != nil {
+			query = b.ForSubQuery()
+			if ret := cb(query); ret != nil {
+				if ret != query {
+					query = ret.Clone()
+				} else {
+					query = ret
+				}
+			}
+		}
+	case *Builder:
+		if cb != nil {
+			query = cb.Clone()
+		}
+	}
+
+	if query == nil {
+		b.setError(errSubqueryTypeInvalid)
+		return b
+	}
+
+	if err := query.Error(); err != nil {
+		b.setError(err)
+		return b
+	}
+	query.ApplyBeforeQueryCallbacks()
+	if err := query.Error(); err != nil {
+		b.setError(err)
+		return b
 	}
 
 	op, _ := operator.(string)
 	b.State().Wheres = append(b.State().Wheres, core.Where{Type: core.WhereSubType, Column: column, Operator: op, Query: query, Boolean: boolean})
 
-	if query != nil {
-		_ = b.AddBinding(query.GetBindings(), "where")
-	}
+	_ = b.AddBinding(query.GetBindings(), "where")
 
 	return b
 }
 
 // createSub resolves a callback or builder into SQL and bindings.
 // Mirrors Builder::createSub().
-func (b *Builder) createSub(query any) (string, []any) {
+func (b *Builder) createSub(query any) (string, []any, error) {
 	if cb, ok := query.(func(*Builder) *Builder); ok {
+		if cb == nil {
+			b.setError(errSubqueryTypeInvalid)
+			return "", nil, errSubqueryTypeInvalid
+		}
 		sub := b.ForSubQuery()
-		cb(sub)
+		if ret := cb(sub); ret != nil {
+			sub = ret
+		}
 		query = sub
 	}
 
@@ -1011,15 +1086,29 @@ func (b *Builder) createSub(query any) (string, []any) {
 }
 
 // parseSub flattens a subquery into SQL and bindings. Mirrors Builder::parseSub().
-func (b *Builder) parseSub(query any) (string, []any) {
+func (b *Builder) parseSub(query any) (string, []any, error) {
 	switch q := query.(type) {
 	case *Builder:
-		return q.ToSQL(), q.GetBindings()
+		if q == nil {
+			b.setError(errSubqueryTypeInvalid)
+			return "", nil, errSubqueryTypeInvalid
+		}
+		sub := q.Clone()
+		if err := sub.Error(); err != nil {
+			b.setError(err)
+			return "", nil, err
+		}
+		sql, bindings := sub.ToSelectSQL()
+		if err := sub.Error(); err != nil {
+			b.setError(err)
+			return "", nil, err
+		}
+		return sql, bindings, nil
 	case string:
-		return q, nil
+		return q, nil, nil
 	default:
 		b.setError(errSubqueryTypeInvalid)
-		return "", nil
+		return "", nil, errSubqueryTypeInvalid
 	}
 }
 

@@ -230,6 +230,10 @@ func (g *BaseGrammar) SelectComponents() []string { return SelectComponents }
 
 // CompileSelect compiles a select statement. Mirrors Grammar::compileSelect().
 func (g *BaseGrammar) CompileSelect(b core.Query) string {
+	if b.State().RawSQLSet {
+		return b.State().RawSQL
+	}
+
 	d := g.dialect()
 
 	if (len(b.State().Unions) > 0 || len(b.State().Havings) > 0) && b.State().Aggregate != nil {

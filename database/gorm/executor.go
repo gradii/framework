@@ -257,6 +257,9 @@ func (r *OrmBuilder) execStatement(statement string, bindings []any) (*contracts
 	if r.conditions.err != nil {
 		return nil, r.conditions.err
 	}
+	if err := r.query.Error(); err != nil {
+		return nil, err
+	}
 
 	pool, err := r.queryPool()
 	if err != nil {

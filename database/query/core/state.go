@@ -49,6 +49,8 @@ type State struct {
 	Lock             any
 	InsertColumns    []string
 	IsJoinClause     bool
+	RawSQL           string
+	RawSQLSet        bool
 }
 
 // BindingTypes fixes the order of positional binding groups.

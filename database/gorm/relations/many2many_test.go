@@ -333,6 +333,145 @@ func TestMany2Many_ExpressionColumnsOnTheSixHelpersMirrorsTheMorphCorpus(t *test
 	}
 }
 
+func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
+	expression := querybuilder.Expression{Value: "CONCAT(foo, '_', bar)"}
+
+	cases := []struct {
+		name   string
+		apply  func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation
+		clause string
+		extra  []any
+	}{
+		{
+			name: "wherePivot closure subquery",
+			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.WherePivot("type", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.Table("allowed_types").Select("name").Where("active", 1)
+				})
+			},
+			clause: ` and "mm_taggables"."type" = (select "name" from "allowed_types" where "active" = ?)`,
+			extra:  []any{1},
+		},
+		{
+			name: "orWherePivot builder subquery",
+			apply: func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				sub := b.Table("allowed_types").Select("name").Where("tier", "gold")
+				return r.OrWherePivot("type", "=", sub)
+			},
+			clause: ` or "mm_taggables"."type" = (select "name" from "allowed_types" where "tier" = ?)`,
+			extra:  []any{"gold"},
+		},
+		{
+			name: "wherePivotIn closure subquery",
+			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.WherePivotIn("type", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.Table("allowed_types").Select("name").Where("active", 1)
+				})
+			},
+			clause: ` and "mm_taggables"."type" in (select "name" from "allowed_types" where "active" = ?)`,
+			extra:  []any{1},
+		},
+		{
+			name: "wherePivotNotIn builder subquery",
+			apply: func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				sub := b.Table("blocked_types").Select("name").Where("reason", "spam")
+				return r.WherePivotNotIn("type", sub)
+			},
+			clause: ` and "mm_taggables"."type" not in (select "name" from "blocked_types" where "reason" = ?)`,
+			extra:  []any{"spam"},
+		},
+		{
+			name: "orWherePivotIn closure subquery",
+			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.OrWherePivotIn("type", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.Table("allowed_types").Select("name").Where("tier", "silver")
+				})
+			},
+			clause: ` or "mm_taggables"."type" in (select "name" from "allowed_types" where "tier" = ?)`,
+			extra:  []any{"silver"},
+		},
+		{
+			name: "orWherePivotNotIn closure subquery",
+			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.OrWherePivotNotIn("type", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.Table("blocked_types").Select("name").Where("code", 9)
+				})
+			},
+			clause: ` or "mm_taggables"."type" not in (select "name" from "blocked_types" where "code" = ?)`,
+			extra:  []any{9},
+		},
+		{
+			name: "Expression column with wherePivotIn subquery",
+			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.WherePivotIn(expression, func(sub contractsorm.Query) contractsorm.Query {
+					return sub.Table("allowed_keys").Select("key").Where("enabled", true)
+				})
+			},
+			clause: ` and CONCAT(foo, '_', bar) in (select "key" from "allowed_keys" where "enabled" = ?)`,
+			extra:  []any{true},
+		},
+		{
+			name: "Expression column with wherePivotNotIn builder subquery",
+			apply: func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				sub := b.Table("blocked_keys").Select("key").Where("code", 7)
+				return r.WherePivotNotIn(expression, sub)
+			},
+			clause: ` and CONCAT(foo, '_', bar) not in (select "key" from "blocked_keys" where "code" = ?)`,
+			extra:  []any{7},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			builder, recorder := newRelationTestBuilder(t)
+			freshSubBase, _ := newRelationTestBuilder(t)
+			relation := tc.apply(freshSubBase, mmTagsRelation(t, builder, &mmPost{ID: 1}))
+
+			tags := []mmTag{}
+			statement := mmReadStatement(t, recorder, relation, &tags)
+
+			assert.Equal(t, mmMorphReadBase+tc.clause, statement.query)
+			require.Len(t, statement.args, 2+len(tc.extra))
+			assert.EqualValues(t, 1, deref(statement.args[0]))
+			assert.Equal(t, "mm_post", statement.args[1])
+			for i, extra := range tc.extra {
+				assert.EqualValues(t, extra, deref(statement.args[2+i]))
+			}
+		})
+	}
+}
+
+func TestMany2Many_WherePivotInRejectsNonSliceValues(t *testing.T) {
+	cases := []struct {
+		name  string
+		apply func(contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation
+	}{
+		{"WherePivotIn int", func(r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+			return r.WherePivotIn("type", 123)
+		}},
+		{"WherePivotNotIn string", func(r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+			return r.WherePivotNotIn("type", "select type from allowed")
+		}},
+		{"OrWherePivotIn wrong func", func(r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+			return r.OrWherePivotIn("type", func() {})
+		}},
+		{"OrWherePivotNotIn map", func(r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+			return r.OrWherePivotNotIn("type", map[string]any{"a": 1})
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			builder, _ := newRelationTestBuilder(t)
+			rel := tc.apply(mmTagsRelation(t, builder, &mmPost{ID: 1}))
+			var tags []mmTag
+			err := rel.Get(&tags)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, frameworkerrors.QueryWhereInValuesInvalid)
+		})
+	}
+}
+
 // TestMany2Many_WithPivotValueNilPairsTheParentPivotKey pins the frozen contract's argument swap:
 // with a nil value the argument column pairs with the pivot's parent-side foreign key column (the
 // value becomes the clause's value), and the swapped pair is the one recorded for the pivot

@@ -351,7 +351,8 @@ type Query interface {
 	// Oldest orders by the given column ascending, defaulting to the model's created-at column,
 	// mirroring Laravel's Builder::oldest.
 	Oldest(column ...string) Query
-	// OrWhere add an "or where" clause to the query.
+	// OrWhere adds an "or where" clause to the query. Supports the same shapes as Where, including
+	// subquery values (`Query`, `func(Query) Query`, `RelationCallback`, or `func(Query)`).
 	OrWhere(query any, args ...any) Query
 	// OrWhereBetween adds an "or where column between x and y" clause to the query.
 	OrWhereBetween(column string, x, y any) Query
@@ -359,8 +360,9 @@ type Query interface {
 	// Builder::orWhereColumn. One trailing column means equality with that column; two mean the
 	// operator and then the column.
 	OrWhereColumn(column1 string, column2 ...string) Query
-	// OrWhereIn adds an "or where column in" clause to the query.
-	OrWhereIn(column string, values []any) Query
+	// OrWhereIn adds an "or where column in" clause to the query. column may be a column name or
+	// Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
+	OrWhereIn(column any, values any) Query
 	// OrWhereJsonContains adds an "or where JSON contains" clause to the query.
 	OrWhereJsonContains(column string, value any) Query
 	// OrWhereJsonContainsKey add a clause that determines if a JSON path exists to the query.
@@ -375,15 +377,16 @@ type Query interface {
 	OrWhereJsonLength(column string, args ...any) Query
 	// OrWhereNot adds a negated "or where" clause, mirroring Eloquent's Builder::orWhereNot
 	// (Builder.php:420). A callback with no other arguments runs as one nested group
-	// carrying the "or not" connector; a column with its value is handed to the underlying
-	// query builder, which renders "or not col = ?"; an array first argument expands through
-	// the inner builder's addArrayOfWheres under the "or not" boolean —
-	// `or not (not "b" = ? or not "c" = ?)`.
+	// carrying the "or not" connector; a column with its value (including a subquery `Query` or
+	// `func(Query) Query`) is handed to the underlying query builder, which renders "or not col = ?";
+	// an array first argument expands through the inner builder's addArrayOfWheres under the
+	// "or not" boolean — `or not (not "b" = ? or not "c" = ?)`.
 	OrWhereNot(query any, args ...any) Query
 	// OrWhereNotBetween adds an "or where column not between x and y" clause to the query.
 	OrWhereNotBetween(column string, x, y any) Query
-	// OrWhereNotIn adds an "or where column not in" clause to the query.
-	OrWhereNotIn(column string, values []any) Query
+	// OrWhereNotIn adds an "or where column not in" clause to the query. column may be a column name
+	// or Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
+	OrWhereNotIn(column any, values any) Query
 	// OrWhereNull adds a "or where column is null" clause to the query.
 	OrWhereNull(column string) Query
 	// Paginate the given query into a simple paginator.
@@ -487,18 +490,22 @@ type Query interface {
 	When(condition bool, callback func(query Query) Query, falseCallback ...func(query Query) Query) Query
 	// Where adds a "where" clause to the query, mirroring Eloquent's Builder::where. A callback
 	// with no other arguments runs against a new query without relationships: its eager loads
-	// merge into this query and its wheres join this query as one nested group. Every other
-	// condition is applied to the underlying query builder as it is written; raw SQL goes through
-	// WhereRaw, the way Eloquent separates where() from whereRaw().
+	// merge into this query and its wheres join this query as one nested group. Subquery values
+	// (`Query`, `func(Query) Query`, `RelationCallback`, or `func(Query)`) are supported on the
+	// right-hand side, left-hand side (when an operator/value follows), and inside array/map
+	// conditions. Every other condition is applied to the underlying query builder as it is written;
+	// raw SQL goes through WhereRaw, the way Eloquent separates where() from whereRaw().
 	Where(query any, args ...any) Query
 	// WhereRaw adds a raw where clause, mirroring Eloquent's Builder::whereRaw: the fragment renders
 	// verbatim and the values bind to its placeholders in order.
 	WhereRaw(query string, args ...any) Query
 	// OrWhereRaw adds a raw where clause with the "or" connector, mirroring Builder::orWhereRaw.
 	OrWhereRaw(query string, args ...any) Query
-	// WhereAll adds a "where all columns match" clause to the query.
+	// WhereAll adds a "where all columns match" clause to the query. Supports subquery values
+	// (`Query` or `func(Query) Query`).
 	WhereAll(columns []string, args ...any) Query
-	// WhereAny adds a "where any of columns match" clause to the query.
+	// WhereAny adds a "where any of columns match" clause to the query. Supports subquery values
+	// (`Query` or `func(Query) Query`).
 	WhereAny(columns []string, args ...any) Query
 	// WhereBetween adds a "where column between x and y" clause to the query.
 	WhereBetween(column string, x, y any) Query
@@ -506,8 +513,9 @@ type Query interface {
 	// Builder::whereColumn. One trailing column means equality with that column; two mean the
 	// operator and then the column.
 	WhereColumn(column1 string, column2 ...string) Query
-	// WhereIn adds a "where column in" clause to the query.
-	WhereIn(column string, values []any) Query
+	// WhereIn adds a "where column in" clause to the query. column may be a column name or
+	// Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
+	WhereIn(column any, values any) Query
 	// WhereJsonContains add a "where JSON contains" clause to the query.
 	WhereJsonContains(column string, value any) Query
 	// WhereJsonContainsKey add a clause that determines if a JSON path exists to the query.
@@ -520,21 +528,24 @@ type Query interface {
 	// Laravel's Builder::whereJsonLength, so args is either (length) for an
 	// equality check or (operator, length) for a comparison.
 	WhereJsonLength(column string, args ...any) Query
-	// WhereNone adds a "where none of columns match" clause to the query.
+	// WhereNone adds a "where none of columns match" clause to the query. Supports subquery values
+	// (`Query` or `func(Query) Query`).
 	WhereNone(columns []string, args ...any) Query
 	// WhereNot adds a negated where clause, mirroring Eloquent's Builder::whereNot
 	// (Builder.php:407), which is where($column, $operator, $value, $boolean.' not'). A callback
 	// with no other arguments runs as one nested group carrying the "and not" connector; a
-	// column with its value (or with no value) is handed to the underlying query builder, which
-	// renders "and not col = ?" — the negation rides the connector; an array first argument
-	// expands through the inner builder's addArrayOfWheres under the "and not" boolean,
-	// negating every column inside one group — `and not (not "b" = ? and not "c" = ?)` —
-	// where the raw Query\Builder::whereNot nests twice (`and not (("b" = ? and "c" = ?))`).
+	// column with its value (including a subquery `Query` or `func(Query) Query`, or with no value)
+	// is handed to the underlying query builder, which renders "and not col = ?" — the negation
+	// rides the connector; an array first argument expands through the inner builder's
+	// addArrayOfWheres under the "and not" boolean, negating every column inside one group —
+	// `and not (not "b" = ? and not "c" = ?)` — where the raw Query\Builder::whereNot nests twice
+	// (`and not (("b" = ? and "c" = ?))`).
 	WhereNot(query any, args ...any) Query
 	// WhereNotBetween adds a "where column not between x and y" clause to the query.
 	WhereNotBetween(column string, x, y any) Query
-	// WhereNotIn adds a "where column not in" clause to the query.
-	WhereNotIn(column string, values []any) Query
+	// WhereNotIn adds a "where column not in" clause to the query. column may be a column name or
+	// Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
+	WhereNotIn(column any, values any) Query
 	// WhereNotNull adds a "where column is not null" clause to the query.
 	WhereNotNull(column string) Query
 	// WhereNull adds a "where column is null" clause to the query.

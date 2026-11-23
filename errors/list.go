@@ -482,6 +482,7 @@ var (
 	QueryIncrementEachNonAssociative = New("Non-associative array passed to incrementEach method.")
 	QueryNestedArraysNotAllowed      = New("nested arrays may not be passed to whereIn method")
 	QueryNilValueListNotAllowed      = New("a nil value list may not be passed to whereIn method")
+	QueryWhereInValuesInvalid        = New("whereIn values must be a slice, array, or subquery")
 	QueryOrderDirectionInvalid       = New("order direction must be asc or desc")
 	QueryOrderRequired               = New("You must specify an orderBy clause when using this function.")
 	QueryRowValuesCountMismatch      = New("The number of columns must match the number of values")

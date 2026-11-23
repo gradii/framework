@@ -266,6 +266,9 @@ func (g *BaseGrammar) WhereNested(b core.Query, where core.Where) string {
 	}
 
 	compiled := g.dialect().CompileWheres(where.Query)
+	if err := where.Query.Error(); err != nil {
+		b.SetError(err)
+	}
 
 	offset := 6
 	if where.Query.State().IsJoinClause {
@@ -285,7 +288,12 @@ func (g *BaseGrammar) WhereSub(b core.Query, where core.Where) string {
 		return ""
 	}
 
-	return g.dialect().Wrap(where.Column) + " " + where.Operator + " (" + g.dialect().CompileSelect(where.Query) + ")"
+	compiled := g.dialect().CompileSelect(where.Query)
+	if err := where.Query.Error(); err != nil {
+		b.SetError(err)
+	}
+
+	return g.dialect().Wrap(where.Column) + " " + where.Operator + " (" + compiled + ")"
 }
 
 // WhereExists mirrors Grammar::whereExists().
@@ -294,7 +302,12 @@ func (g *BaseGrammar) WhereExists(b core.Query, where core.Where) string {
 		return ""
 	}
 
-	return "exists (" + g.dialect().CompileSelect(where.Query) + ")"
+	compiled := g.dialect().CompileSelect(where.Query)
+	if err := where.Query.Error(); err != nil {
+		b.SetError(err)
+	}
+
+	return "exists (" + compiled + ")"
 }
 
 // WhereNotExists mirrors Grammar::whereNotExists().
@@ -303,7 +316,12 @@ func (g *BaseGrammar) WhereNotExists(b core.Query, where core.Where) string {
 		return ""
 	}
 
-	return "not exists (" + g.dialect().CompileSelect(where.Query) + ")"
+	compiled := g.dialect().CompileSelect(where.Query)
+	if err := where.Query.Error(); err != nil {
+		b.SetError(err)
+	}
+
+	return "not exists (" + compiled + ")"
 }
 
 // WhereRowValues mirrors Grammar::whereRowValues().

@@ -22,12 +22,15 @@ type MorphRelationCallback func(query Query, morphType string) Query
 // to appear on inserted rows should pass them through Attach attrs.
 type PivotQuery interface {
 	// Where adds a `column op value` clause to the pivot query. operator defaults to "=" when
-	// only two args are passed (column, value).
+	// only two args are passed (column, value). Supports subquery values (`Query` or
+	// `func(Query) Query`).
 	Where(column string, args ...any) PivotQuery
-	// WhereIn adds a `column in (...)` clause to the pivot query.
-	WhereIn(column string, values []any) PivotQuery
-	// WhereNotIn adds a `column not in (...)` clause to the pivot query.
-	WhereNotIn(column string, values []any) PivotQuery
+	// WhereIn adds a `column in (...)` clause to the pivot query. values may be a slice of scalars
+	// or a subquery (`Query` or `func(Query) Query`).
+	WhereIn(column string, values any) PivotQuery
+	// WhereNotIn adds a `column not in (...)` clause to the pivot query. values may be a slice of
+	// scalars or a subquery (`Query` or `func(Query) Query`).
+	WhereNotIn(column string, values any) PivotQuery
 	// WhereNull adds a `column is null` clause to the pivot query.
 	WhereNull(column string) PivotQuery
 	// WhereNotNull adds a `column is not null` clause to the pivot query.

@@ -80,7 +80,7 @@ func (_c *PivotQuery_Where_Call) RunAndReturn(run func(string, ...interface{}) o
 }
 
 // WhereIn provides a mock function with given fields: column, values
-func (_m *PivotQuery) WhereIn(column string, values []interface{}) orm.PivotQuery {
+func (_m *PivotQuery) WhereIn(column string, values interface{}) orm.PivotQuery {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -88,7 +88,7 @@ func (_m *PivotQuery) WhereIn(column string, values []interface{}) orm.PivotQuer
 	}
 
 	var r0 orm.PivotQuery
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.PivotQuery); ok {
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.PivotQuery); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -106,14 +106,14 @@ type PivotQuery_WhereIn_Call struct {
 
 // WhereIn is a helper method to define mock.On call
 //   - column string
-//   - values []interface{}
+//   - values interface{}
 func (_e *PivotQuery_Expecter) WhereIn(column interface{}, values interface{}) *PivotQuery_WhereIn_Call {
 	return &PivotQuery_WhereIn_Call{Call: _e.mock.On("WhereIn", column, values)}
 }
 
-func (_c *PivotQuery_WhereIn_Call) Run(run func(column string, values []interface{})) *PivotQuery_WhereIn_Call {
+func (_c *PivotQuery_WhereIn_Call) Run(run func(column string, values interface{})) *PivotQuery_WhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(string), args[1].(interface{}))
 	})
 	return _c
 }
@@ -123,13 +123,13 @@ func (_c *PivotQuery_WhereIn_Call) Return(_a0 orm.PivotQuery) *PivotQuery_WhereI
 	return _c
 }
 
-func (_c *PivotQuery_WhereIn_Call) RunAndReturn(run func(string, []interface{}) orm.PivotQuery) *PivotQuery_WhereIn_Call {
+func (_c *PivotQuery_WhereIn_Call) RunAndReturn(run func(string, interface{}) orm.PivotQuery) *PivotQuery_WhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereNotIn provides a mock function with given fields: column, values
-func (_m *PivotQuery) WhereNotIn(column string, values []interface{}) orm.PivotQuery {
+func (_m *PivotQuery) WhereNotIn(column string, values interface{}) orm.PivotQuery {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -137,7 +137,7 @@ func (_m *PivotQuery) WhereNotIn(column string, values []interface{}) orm.PivotQ
 	}
 
 	var r0 orm.PivotQuery
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.PivotQuery); ok {
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.PivotQuery); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -155,14 +155,14 @@ type PivotQuery_WhereNotIn_Call struct {
 
 // WhereNotIn is a helper method to define mock.On call
 //   - column string
-//   - values []interface{}
+//   - values interface{}
 func (_e *PivotQuery_Expecter) WhereNotIn(column interface{}, values interface{}) *PivotQuery_WhereNotIn_Call {
 	return &PivotQuery_WhereNotIn_Call{Call: _e.mock.On("WhereNotIn", column, values)}
 }
 
-func (_c *PivotQuery_WhereNotIn_Call) Run(run func(column string, values []interface{})) *PivotQuery_WhereNotIn_Call {
+func (_c *PivotQuery_WhereNotIn_Call) Run(run func(column string, values interface{})) *PivotQuery_WhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(string), args[1].(interface{}))
 	})
 	return _c
 }
@@ -172,7 +172,7 @@ func (_c *PivotQuery_WhereNotIn_Call) Return(_a0 orm.PivotQuery) *PivotQuery_Whe
 	return _c
 }
 
-func (_c *PivotQuery_WhereNotIn_Call) RunAndReturn(run func(string, []interface{}) orm.PivotQuery) *PivotQuery_WhereNotIn_Call {
+func (_c *PivotQuery_WhereNotIn_Call) RunAndReturn(run func(string, interface{}) orm.PivotQuery) *PivotQuery_WhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }

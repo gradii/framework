@@ -5041,7 +5041,7 @@ func (_c *HasOneThroughRelation_OrWhereHasMorph_Call) RunAndReturn(run func(stri
 }
 
 // OrWhereIn provides a mock function with given fields: column, values
-func (_m *HasOneThroughRelation) OrWhereIn(column string, values []interface{}) orm.Query {
+func (_m *HasOneThroughRelation) OrWhereIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -5049,7 +5049,7 @@ func (_m *HasOneThroughRelation) OrWhereIn(column string, values []interface{}) 
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -5066,15 +5066,15 @@ type HasOneThroughRelation_OrWhereIn_Call struct {
 }
 
 // OrWhereIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasOneThroughRelation_Expecter) OrWhereIn(column interface{}, values interface{}) *HasOneThroughRelation_OrWhereIn_Call {
 	return &HasOneThroughRelation_OrWhereIn_Call{Call: _e.mock.On("OrWhereIn", column, values)}
 }
 
-func (_c *HasOneThroughRelation_OrWhereIn_Call) Run(run func(column string, values []interface{})) *HasOneThroughRelation_OrWhereIn_Call {
+func (_c *HasOneThroughRelation_OrWhereIn_Call) Run(run func(column interface{}, values interface{})) *HasOneThroughRelation_OrWhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -5084,7 +5084,7 @@ func (_c *HasOneThroughRelation_OrWhereIn_Call) Return(_a0 orm.Query) *HasOneThr
 	return _c
 }
 
-func (_c *HasOneThroughRelation_OrWhereIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasOneThroughRelation_OrWhereIn_Call {
+func (_c *HasOneThroughRelation_OrWhereIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasOneThroughRelation_OrWhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -5452,7 +5452,7 @@ func (_c *HasOneThroughRelation_OrWhereNotBetween_Call) RunAndReturn(run func(st
 }
 
 // OrWhereNotIn provides a mock function with given fields: column, values
-func (_m *HasOneThroughRelation) OrWhereNotIn(column string, values []interface{}) orm.Query {
+func (_m *HasOneThroughRelation) OrWhereNotIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -5460,7 +5460,7 @@ func (_m *HasOneThroughRelation) OrWhereNotIn(column string, values []interface{
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -5477,15 +5477,15 @@ type HasOneThroughRelation_OrWhereNotIn_Call struct {
 }
 
 // OrWhereNotIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasOneThroughRelation_Expecter) OrWhereNotIn(column interface{}, values interface{}) *HasOneThroughRelation_OrWhereNotIn_Call {
 	return &HasOneThroughRelation_OrWhereNotIn_Call{Call: _e.mock.On("OrWhereNotIn", column, values)}
 }
 
-func (_c *HasOneThroughRelation_OrWhereNotIn_Call) Run(run func(column string, values []interface{})) *HasOneThroughRelation_OrWhereNotIn_Call {
+func (_c *HasOneThroughRelation_OrWhereNotIn_Call) Run(run func(column interface{}, values interface{})) *HasOneThroughRelation_OrWhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -5495,7 +5495,7 @@ func (_c *HasOneThroughRelation_OrWhereNotIn_Call) Return(_a0 orm.Query) *HasOne
 	return _c
 }
 
-func (_c *HasOneThroughRelation_OrWhereNotIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasOneThroughRelation_OrWhereNotIn_Call {
+func (_c *HasOneThroughRelation_OrWhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasOneThroughRelation_OrWhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -8455,7 +8455,7 @@ func (_c *HasOneThroughRelation_WhereHasMorph_Call) RunAndReturn(run func(string
 }
 
 // WhereIn provides a mock function with given fields: column, values
-func (_m *HasOneThroughRelation) WhereIn(column string, values []interface{}) orm.Query {
+func (_m *HasOneThroughRelation) WhereIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -8463,7 +8463,7 @@ func (_m *HasOneThroughRelation) WhereIn(column string, values []interface{}) or
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -8480,15 +8480,15 @@ type HasOneThroughRelation_WhereIn_Call struct {
 }
 
 // WhereIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasOneThroughRelation_Expecter) WhereIn(column interface{}, values interface{}) *HasOneThroughRelation_WhereIn_Call {
 	return &HasOneThroughRelation_WhereIn_Call{Call: _e.mock.On("WhereIn", column, values)}
 }
 
-func (_c *HasOneThroughRelation_WhereIn_Call) Run(run func(column string, values []interface{})) *HasOneThroughRelation_WhereIn_Call {
+func (_c *HasOneThroughRelation_WhereIn_Call) Run(run func(column interface{}, values interface{})) *HasOneThroughRelation_WhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -8498,7 +8498,7 @@ func (_c *HasOneThroughRelation_WhereIn_Call) Return(_a0 orm.Query) *HasOneThrou
 	return _c
 }
 
-func (_c *HasOneThroughRelation_WhereIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasOneThroughRelation_WhereIn_Call {
+func (_c *HasOneThroughRelation_WhereIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasOneThroughRelation_WhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -9021,7 +9021,7 @@ func (_c *HasOneThroughRelation_WhereNotBetween_Call) RunAndReturn(run func(stri
 }
 
 // WhereNotIn provides a mock function with given fields: column, values
-func (_m *HasOneThroughRelation) WhereNotIn(column string, values []interface{}) orm.Query {
+func (_m *HasOneThroughRelation) WhereNotIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -9029,7 +9029,7 @@ func (_m *HasOneThroughRelation) WhereNotIn(column string, values []interface{})
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -9046,15 +9046,15 @@ type HasOneThroughRelation_WhereNotIn_Call struct {
 }
 
 // WhereNotIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasOneThroughRelation_Expecter) WhereNotIn(column interface{}, values interface{}) *HasOneThroughRelation_WhereNotIn_Call {
 	return &HasOneThroughRelation_WhereNotIn_Call{Call: _e.mock.On("WhereNotIn", column, values)}
 }
 
-func (_c *HasOneThroughRelation_WhereNotIn_Call) Run(run func(column string, values []interface{})) *HasOneThroughRelation_WhereNotIn_Call {
+func (_c *HasOneThroughRelation_WhereNotIn_Call) Run(run func(column interface{}, values interface{})) *HasOneThroughRelation_WhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -9064,7 +9064,7 @@ func (_c *HasOneThroughRelation_WhereNotIn_Call) Return(_a0 orm.Query) *HasOneTh
 	return _c
 }
 
-func (_c *HasOneThroughRelation_WhereNotIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasOneThroughRelation_WhereNotIn_Call {
+func (_c *HasOneThroughRelation_WhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasOneThroughRelation_WhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }

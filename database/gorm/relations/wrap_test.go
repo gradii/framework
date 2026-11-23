@@ -188,3 +188,26 @@ func TestRelationQuery_QualifiedParentKeyPerKind(t *testing.T) {
 		t.Fatalf("through qualified parent key = %q, want %q", got, "owners.code")
 	}
 }
+
+func TestRelationQuery_PivotAndRelatedQualificationWithJsonDots(t *testing.T) {
+	rel := &relationQuery{info: RelationInfo{PivotTable: "mm_taggables"}}
+	if got := rel.pivotQualified("meta->flag"); got != "mm_taggables.meta->flag" {
+		t.Fatalf("pivotQualified(meta->flag) = %q", got)
+	}
+	if got := rel.pivotQualified("payload->a.b"); got != "mm_taggables.payload->a.b" {
+		t.Fatalf("pivotQualified(payload->a.b) = %q", got)
+	}
+	if got := rel.pivotQualified("mm_taggables.payload->a.b"); got != "mm_taggables.payload->a.b" {
+		t.Fatalf("pivotQualified(mm_taggables.payload->a.b) = %q", got)
+	}
+	if got := rel.pivotQualified("mm_taggables.role"); got != "mm_taggables.role" {
+		t.Fatalf("pivotQualified(mm_taggables.role) = %q", got)
+	}
+
+	if got := qualifyRelatedColumn("tags", "payload->a.b"); got != "tags.payload->a.b" {
+		t.Fatalf("qualifyRelatedColumn(payload->a.b) = %q", got)
+	}
+	if got := qualifyRelatedColumn("tags", "tags.payload->a.b"); got != "tags.payload->a.b" {
+		t.Fatalf("qualifyRelatedColumn(tags.payload->a.b) = %q", got)
+	}
+}

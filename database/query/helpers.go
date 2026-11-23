@@ -19,7 +19,32 @@ var (
 	errIncrementEachNonAssociative = errors.QueryIncrementEachNonAssociative
 
 	errNestedArraysNotAllowed = errors.QueryNestedArraysNotAllowed
+	errWhereInValuesInvalid   = errors.QueryWhereInValuesInvalid
 )
+
+// whereInValues converts a slice or array into []any for WhereIn. Unlike core.ToAnySlice, bare
+// scalars, strings, maps, funcs, and pointers are rejected so non-list values do not silently
+// compile as single-element IN lists.
+func whereInValues(value any) ([]any, bool) {
+	switch v := value.(type) {
+	case nil:
+		return nil, false
+	case []any:
+		return v, true
+	}
+
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]any, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out[i] = rv.Index(i).Interface()
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
 
 // mapEntries normalises an associative map argument into ordered column/value pairs, or reports false
 // when the value is not a string-keyed map. It backs IncrementEach's columns argument: PHP's

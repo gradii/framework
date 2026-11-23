@@ -1,6 +1,8 @@
 package gorm
 
 import (
+	"strings"
+
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	querybuilder "github.com/gradii/framework/database/query"
 )
@@ -8,11 +10,9 @@ import (
 // queryPivotQuery adapts a contractsorm.Query to the PivotQuery interface so OnPivotQuery
 // callbacks can be threaded through builder-level reads (e.g. OrmBuilder.Related). Each Where* call
 // is rewritten with the pivot table qualifier before being appended to the underlying OrmBuilder.
-// The In / Null family goes through the structured where methods, so the grammar renders its own
-// keywords - lowercase in / not in / is null / is not null - exactly as Laravel's wherePivotIn and
-// wherePivotNull delegate to whereIn and whereNull.
+// All clauses go through the structured where methods, so the grammar renders its own keywords and
+// OrmBuilder adapts subquery values cleanly.
 type queryPivotQuery struct {
-	grammar   querybuilder.Grammar
 	q         contractsorm.Query
 	tableName string
 	// bare replays the caller's column WITHOUT the pivot-table qualifier - the shape Laravel's
@@ -24,19 +24,20 @@ type queryPivotQuery struct {
 }
 
 // pivotColumn names the column the way a caller writes one. The structured where methods wrap each
-// segment at compile time; the qualified form carries the pivot table, the bare form the column
-// alone, because the grammar-wrapped form the Where method passes as an Expression would be quoted
-// a second time.
+// segment at compile time; the qualified form carries the pivot table unless the column is already
+// qualified (checking only the identifier before any JSON "->" path so dots inside JSON paths still
+// get table-qualified), while the bare form passes the column verbatim.
 func (p *queryPivotQuery) pivotColumn(column string) string {
-	if p.bare {
+	base, _, _ := strings.Cut(column, "->")
+	if p.bare || strings.Contains(base, ".") {
 		return column
 	}
 
 	return p.tableName + "." + column
 }
 
-func newQueryPivotQuery(grammar querybuilder.Grammar, q contractsorm.Query, tableName string) *queryPivotQuery {
-	return &queryPivotQuery{grammar: grammar, q: q, tableName: tableName}
+func newQueryPivotQuery(_ querybuilder.Grammar, q contractsorm.Query, tableName string) *queryPivotQuery {
+	return &queryPivotQuery{q: q, tableName: tableName}
 }
 
 // newBareQueryPivotQuery is newQueryPivotQuery for the pivot-row primitives (DoDetach /
@@ -45,46 +46,28 @@ func newQueryPivotQuery(grammar querybuilder.Grammar, q contractsorm.Query, tabl
 // executed, /tmp/c27_pivot_qualification_probe.php U3/D4/S3/T3:
 // `... where "role" = ? ...` (cf. the relation read E3, where the same clause reads
 // `"c27_post_tag"."role" = ?`).
-func newBareQueryPivotQuery(grammar querybuilder.Grammar, q contractsorm.Query, tableName string) *queryPivotQuery {
-	return &queryPivotQuery{grammar: grammar, q: q, tableName: tableName, bare: true}
+func newBareQueryPivotQuery(_ querybuilder.Grammar, q contractsorm.Query, tableName string) *queryPivotQuery {
+	return &queryPivotQuery{q: q, tableName: tableName, bare: true}
 }
 
-func (p *queryPivotQuery) qualified(column string) string {
-	if p.bare {
-		return p.grammar.Wrap(column)
-	}
-
-	return p.grammar.Wrap(p.tableName + "." + column)
-}
-
-// Where adds a `column op value` clause to the pivot query. The column is wrapped by the grammar and
-// the condition goes through the compiled builder, which validates the operator and swaps an unknown
-// one for "=" while binding it as the value - the handling Laravel's wherePivot inherits from
-// Builder::where(). Concatenating the operator into a fragment let a caller string reach the SQL.
+// Where adds a `column op value` clause to the pivot query. Delegating directly to the underlying
+// Query handles operator validation (swapping an unknown operator for "=" and binding it as the
+// value) as well as subquery values.
 func (p *queryPivotQuery) Where(column string, args ...any) contractsorm.PivotQuery {
-	qualified := querybuilder.Expression{Value: p.qualified(column)}
-
-	switch len(args) {
-	case 1:
-		p.q = p.q.Where(qualified, "=", args[0])
-	case 2:
-		if op, ok := args[0].(string); ok {
-			p.q = p.q.Where(qualified, op, args[1])
-		} else {
-			p.q = p.q.Where(qualified, "=", args[0]).Where(qualified, "=", args[1])
-		}
-	}
+	p.q = p.q.Where(p.pivotColumn(column), args...)
 
 	return p
 }
 
-func (p *queryPivotQuery) WhereIn(column string, values []any) contractsorm.PivotQuery {
+func (p *queryPivotQuery) WhereIn(column string, values any) contractsorm.PivotQuery {
 	p.q = p.q.WhereIn(p.pivotColumn(column), values)
+
 	return p
 }
 
-func (p *queryPivotQuery) WhereNotIn(column string, values []any) contractsorm.PivotQuery {
+func (p *queryPivotQuery) WhereNotIn(column string, values any) contractsorm.PivotQuery {
 	p.q = p.q.WhereNotIn(p.pivotColumn(column), values)
+
 	return p
 }
 

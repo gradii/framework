@@ -36,6 +36,12 @@ const (
 // clauses — including the soft-delete predicate — are applied to it.
 func (r *OrmBuilder) compileSelect() (string, []any, error) {
 	if raw := r.conditions.raw; raw != nil {
+		if r.conditions.err != nil {
+			return "", nil, r.conditions.err
+		}
+		if err := r.query.Error(); err != nil {
+			return "", nil, err
+		}
 		return fmt.Sprint(raw.query), raw.args, nil
 	}
 
@@ -64,6 +70,12 @@ func (r *OrmBuilder) compileSelect() (string, []any, error) {
 // "exists"`). The query itself is left as it was. A raw statement is used as given.
 func (r *OrmBuilder) compileExists() (string, []any, error) {
 	if raw := r.conditions.raw; raw != nil {
+		if r.conditions.err != nil {
+			return "", nil, r.conditions.err
+		}
+		if err := r.query.Error(); err != nil {
+			return "", nil, err
+		}
 		return fmt.Sprint(raw.query), raw.args, nil
 	}
 
@@ -155,6 +167,9 @@ func (r *OrmBuilder) compileDelete() (string, []any, error) {
 func (r *OrmBuilder) compileForceDelete() (string, []any, error) {
 	if r.conditions.err != nil {
 		return "", nil, r.conditions.err
+	}
+	if err := r.query.Error(); err != nil {
+		return "", nil, err
 	}
 
 	hadDeferredConstraint := holdsDeferredConstraint(r.query.State().Wheres)
@@ -357,6 +372,9 @@ func (r *OrmBuilder) compileMutatesBuilder(builder *querybuilder.Builder, isSele
 func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybuilder.Builder, func(), error) {
 	if r.conditions.err != nil {
 		return nil, nil, r.conditions.err
+	}
+	if err := r.query.Error(); err != nil {
+		return nil, nil, err
 	}
 
 	if r.hasPendingScopes() {

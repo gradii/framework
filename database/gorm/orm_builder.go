@@ -688,9 +688,10 @@ func (r *OrmBuilder) orderedForChunk() *OrmBuilder {
 	if len(r.query.State().Orders) > 0 || len(r.query.State().UnionOrders) > 0 {
 		return r
 	}
-	// A query that already carries a condition error — a guarded relation read, say — keeps it:
-	// the enforced order must not replace the error the walk is going to report.
-	if r.conditions.err != nil {
+	// A query that already carries a condition or builder error — a guarded relation read or a
+	// failing subquery/WhereIn, say — keeps it: the enforced order must not replace the error the
+	// walk is going to report.
+	if r.conditions.err != nil || r.query.Error() != nil {
 		return r
 	}
 
@@ -1976,6 +1977,9 @@ func (r *OrmBuilder) Make(dest any, attributes ...any) error {
 	if r.conditions.err != nil {
 		return r.conditions.err
 	}
+	if err := r.query.Error(); err != nil {
+		return err
+	}
 
 	if err := r.applyPendingAttributes(dest); err != nil {
 		return err
@@ -2145,13 +2149,7 @@ func (r *OrmBuilder) InTransaction() bool {
 
 // OrWhere mirrors Eloquent's Builder::orWhere(), which is where() with the "or" connector.
 func (r *OrmBuilder) OrWhere(query any, args ...any) contractsorm.Query {
-	if callback, ok := query.(func(contractsorm.Query) contractsorm.Query); ok && len(args) == 0 {
-		return r.addNestedWhereQuery(callback, core.BooleanOr)
-	}
-
-	r.query.OrWhere(query, args...)
-
-	return r
+	return r.applyWhereClause(query, args, core.BooleanOr)
 }
 
 // Paginate retrieves one page of rows, writing the total into total when it is not nil. It mirrors
@@ -2286,6 +2284,9 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 
 	if r.conditions.err != nil {
 		return contractsdb.CursorPaginator{}, r.conditions.err
+	}
+	if err := r.query.Error(); err != nil {
+		return contractsdb.CursorPaginator{}, err
 	}
 
 	// Mirrors BuildsQueries::paginateUsingCursor: normalize raw orders, flip directions for a
@@ -3099,16 +3100,10 @@ func (r *OrmBuilder) When(condition bool, callback func(query contractsorm.Query
 // Where mirrors Eloquent's Builder::where() (Builder.php:352-365). A callback with no operator runs
 // against a new query without relationships: its eager loads merge into this query and its wheres
 // join this query as one nested group. Every other condition is handed to the inner database/query
-// builder as written, which owns the operator and value grammar. Raw SQL has its own entry point in
-// WhereRaw, the way Eloquent separates where() from whereRaw().
+// builder (with ORM subquery values adapted lazily), which owns the operator and value grammar.
+// Raw SQL has its own entry point in WhereRaw, the way Eloquent separates where() from whereRaw().
 func (r *OrmBuilder) Where(query any, args ...any) contractsorm.Query {
-	if callback, ok := query.(func(contractsorm.Query) contractsorm.Query); ok && len(args) == 0 {
-		return r.addNestedWhereQuery(callback, core.BooleanAnd)
-	}
-
-	r.query.Where(query, args...)
-
-	return r
+	return r.applyWhereClause(query, args, core.BooleanAnd)
 }
 
 // WhereRaw mirrors Eloquent's Builder::whereRaw: the fragment renders verbatim and the values bind
@@ -3135,7 +3130,7 @@ func (r *OrmBuilder) WhereAll(columns []string, args ...any) contractsorm.Query 
 	}
 
 	if !applyInSliceGroup(r.query, columns, op, value, core.BooleanAnd, core.BooleanAnd) {
-		r.query.WhereAll(toStrings(columns), op, value, core.BooleanAnd)
+		r.query.WhereAll(toStrings(columns), op, r.adaptSubqueryValue(value), core.BooleanAnd)
 	}
 
 	return r
@@ -3150,17 +3145,18 @@ func (r *OrmBuilder) WhereAny(columns []string, args ...any) contractsorm.Query 
 	}
 
 	if !applyInSliceGroup(r.query, columns, op, value, core.BooleanOr, core.BooleanAnd) {
-		r.query.WhereAny(toStrings(columns), op, value, core.BooleanAnd)
+		r.query.WhereAny(toStrings(columns), op, r.adaptSubqueryValue(value), core.BooleanAnd)
 	}
 
 	return r
 }
 
 // WhereIn adds a "where column in (...)" clause by calling the inner query builder's WhereIn, which
-// expands the slice to one placeholder per value inside the wrapped column (Builder::whereIn). The
-// raw "col in ?" fragments the pivot and Find conditions queue compile through the descriptor path.
-func (r *OrmBuilder) WhereIn(column string, values []any) contractsorm.Query {
-	r.query.WhereIn(column, values, core.BooleanAnd, false)
+// expands a slice to one placeholder per value or compiles a subquery inside the wrapped column
+// (Builder::whereIn). The raw "col in ?" fragments the pivot and Find conditions queue compile
+// through the descriptor path.
+func (r *OrmBuilder) WhereIn(column any, values any) contractsorm.Query {
+	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanAnd, false)
 
 	return r
 }
@@ -3204,8 +3200,8 @@ func (r *OrmBuilder) WhereJsonLength(column string, args ...any) contractsorm.Qu
 	return r
 }
 
-func (r *OrmBuilder) OrWhereIn(column string, values []any) contractsorm.Query {
-	r.query.WhereIn(column, values, core.BooleanOr, false)
+func (r *OrmBuilder) OrWhereIn(column any, values any) contractsorm.Query {
+	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanOr, false)
 
 	return r
 }
@@ -3241,14 +3237,14 @@ func (r *OrmBuilder) OrWhereJsonLength(column string, args ...any) contractsorm.
 }
 
 // WhereNotIn mirrors Builder::whereNotIn: the same call with the negation set.
-func (r *OrmBuilder) WhereNotIn(column string, values []any) contractsorm.Query {
-	r.query.WhereIn(column, values, core.BooleanAnd, true)
+func (r *OrmBuilder) WhereNotIn(column any, values any) contractsorm.Query {
+	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanAnd, true)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereNotIn(column string, values []any) contractsorm.Query {
-	r.query.WhereIn(column, values, core.BooleanOr, true)
+func (r *OrmBuilder) OrWhereNotIn(column any, values any) contractsorm.Query {
+	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanOr, true)
 
 	return r
 }
@@ -3333,7 +3329,7 @@ func (r *OrmBuilder) WhereNone(columns []string, args ...any) contractsorm.Query
 	}
 
 	if !applyInSliceGroup(r.query, columns, op, value, core.BooleanOr, core.BooleanAndNot) {
-		r.query.WhereNone(toStrings(columns), op, value, core.BooleanAnd)
+		r.query.WhereNone(toStrings(columns), op, r.adaptSubqueryValue(value), core.BooleanAnd)
 	}
 
 	return r
@@ -3410,38 +3406,396 @@ func isArrayCondition(column any) bool {
 // inside one nested group — `and not (not "b" = ? and not "c" = ?)` — where the raw builder's own
 // whereNot nests twice (`and not (("b" = ? and "c" = ?))`).
 func (r *OrmBuilder) WhereNot(query any, args ...any) contractsorm.Query {
-	if callback, ok := query.(func(contractsorm.Query) contractsorm.Query); ok && len(args) == 0 {
-		return r.addNestedWhereQuery(callback, core.BooleanAndNot)
-	}
-
-	if isArrayCondition(query) {
-		r.query.AddArrayOfWheres(query, core.BooleanAndNot)
-
-		return r
-	}
-
-	r.query.WhereNot(query, args...)
-
-	return r
+	return r.applyWhereClause(query, args, core.BooleanAndNot)
 }
 
 // OrWhereNot mirrors Eloquent's Builder::orWhereNot (Builder.php:420): the same forms as WhereNot
 // with the "or not" connector; the array form expands through addArrayOfWheres under the "or not"
 // boolean, negating every column inside one group — `or not (not "b" = ? or not "c" = ?)`.
 func (r *OrmBuilder) OrWhereNot(query any, args ...any) contractsorm.Query {
-	if callback, ok := query.(func(contractsorm.Query) contractsorm.Query); ok && len(args) == 0 {
-		return r.addNestedWhereQuery(callback, core.BooleanOrNot)
-	}
+	return r.applyWhereClause(query, args, core.BooleanOrNot)
+}
 
+// applyWhereClause is the shared implementation for Where, OrWhere, WhereNot, and OrWhereNot.
+// It routes array conditions through AddArrayOfWheres, routes ORM closures with a nil operator
+// (1-arg or 3-arg with explicit nil operator) through addNestedWhereQuery carrying the outer model,
+// rejects bare query builders with a nil operator (QuerySubqueryTypeInvalid), and adapts LHS and
+// RHS subqueries separately so typed-nil LHS subqueries are rejected instead of rendering `<nil>`.
+func (r *OrmBuilder) applyWhereClause(query any, args []any, boolean string) contractsorm.Query {
 	if isArrayCondition(query) {
-		r.query.AddArrayOfWheres(query, core.BooleanOrNot)
-
+		r.query.AddArrayOfWheres(r.adaptArrayCondition(query), boolean)
 		return r
 	}
 
-	r.query.OrWhereNot(query, args...)
+	operatorIsNil := len(args) == 0 || (len(args) >= 2 && args[0] == nil)
+	if operatorIsNil {
+		if callback, ok := nestedWhereCallback(query); ok {
+			if callback == nil {
+				return r
+			}
+			return r.addNestedWhereQuery(callback, boolean)
+		}
+		switch query.(type) {
+		case contractsorm.Query, *querybuilder.Builder:
+			r.query.SetError(errors.QuerySubqueryTypeInvalid)
+			return r
+		}
+		r.forwardWhere(query, args, boolean)
+		return r
+	}
 
+	r.forwardWhere(r.adaptWhereColumn(query), r.adaptWhereArgs(args), boolean)
 	return r
+}
+
+func (r *OrmBuilder) forwardWhere(column any, args []any, boolean string) {
+	switch boolean {
+	case core.BooleanOr:
+		r.query.OrWhere(column, args...)
+	case core.BooleanAndNot:
+		r.query.WhereNot(column, args...)
+	case core.BooleanOrNot:
+		r.query.OrWhereNot(column, args...)
+	default:
+		r.query.Where(column, args...)
+	}
+}
+
+// compileSubqueryBuilder prepares an isolated querybuilder.Builder representing this ORM query as
+// a subquery, mirroring Laravel's Eloquent\Builder::toBase(): SoftDeletingScope, mounted
+// ApplyScopes (with OR-regrouping), deferred wheres (WhereHas/OnlyTrashed), model table
+// resolution, selectSubs, and throughSoftDelete are applied on an isolated clone while omitting
+// read-only pivot_* / laravel_through_key aliases. A Raw() query preserves its raw SQL and bindings
+// verbatim. The receiver is never mutated.
+func (r *OrmBuilder) compileSubqueryBuilder() (*querybuilder.Builder, error) {
+	if r.conditions.err != nil {
+		return nil, r.conditions.err
+	}
+	if err := r.query.Error(); err != nil {
+		return nil, err
+	}
+	if raw := r.conditions.raw; raw != nil {
+		compiled := r.fresh().query
+		compiled.State().RawSQL = fmt.Sprint(raw.query)
+		compiled.State().RawSQLSet = true
+		if len(raw.args) > 0 {
+			_ = compiled.AddBinding(raw.args, "select")
+		}
+		return compiled, nil
+	}
+
+	target := r
+	if target.owned {
+		shallow := *target
+		shallow.owned = false
+		target = &shallow
+	}
+
+	compiled, _, err := target.compileBuilder(compileModeRawSelect, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := compiled.Error(); err != nil {
+		return nil, err
+	}
+
+	return compiled, nil
+}
+
+// isTypedNil reports whether value is a non-nil interface holding a nil pointer, func, or interface.
+// Slices and maps are intentionally excluded because a nil slice in WhereIn represents an empty list.
+func isTypedNil(value any) bool {
+	if value == nil {
+		return false
+	}
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Interface:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+// nestedWhereCallback unwraps a nested-where ORM closure carrying the outer model, including void
+// `func(contractsorm.Query)` closures. A typed-nil closure returns `(nil, true)` so callers treat
+// it as a safe no-op.
+func nestedWhereCallback(query any) (func(contractsorm.Query) contractsorm.Query, bool) {
+	switch cb := query.(type) {
+	case func(contractsorm.Query) contractsorm.Query:
+		return cb, true
+	case contractsorm.RelationCallback:
+		return cb, true
+	case func(contractsorm.Query):
+		if cb == nil {
+			return nil, true
+		}
+		return func(q contractsorm.Query) contractsorm.Query {
+			cb(q)
+			return q
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+// nestedWhereQueryCallback adapts an ORM nested-where closure for database/query's WhereNested
+// path (used inside addArrayOfWheres tuples). The closure receives a child carrying the outer
+// model without relationships, merges eager loads, propagates errors, and rejects typed-nil or
+// foreign Query return values.
+func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contractsorm.Query) func(*querybuilder.Builder) *querybuilder.Builder {
+	return func(sub *querybuilder.Builder) *querybuilder.Builder {
+		child := r.newQueryWithoutRelationships()
+		result := cb(child)
+		nested := child
+		if result != nil {
+			if isTypedNil(result) {
+				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				return sub
+			}
+			unwrapped, ok := ormBuilderOf(result)
+			if !ok || unwrapped == nil {
+				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				return sub
+			}
+			nested = unwrapped
+		}
+
+		if r.conditions.model == nil && nested.conditions.model != nil {
+			stampClosureModel(nested.query.State().Wheres, nested.conditions.model)
+		}
+		for _, entry := range nested.conditions.eagerLoad {
+			r.conditions.eagerLoad = relations.MergeEagerLoadEntry(r.conditions.eagerLoad, entry)
+		}
+
+		nested.flushWheres()
+		if nested.conditions.err != nil {
+			sub.SetError(nested.conditions.err)
+			return sub
+		}
+		if err := nested.query.Error(); err != nil {
+			sub.SetError(err)
+			return sub
+		}
+
+		return nested.query
+	}
+}
+
+// subqueryCallback wraps an ORM subquery closure lazily for database/query. Wrapping lazily ensures
+// database/query validates operators (InvalidOperator) before invoking the closure.
+func (r *OrmBuilder) subqueryCallback(fn func(contractsorm.Query) contractsorm.Query) func(*querybuilder.Builder) *querybuilder.Builder {
+	return func(sub *querybuilder.Builder) *querybuilder.Builder {
+		child := r.fresh()
+		res := fn(child)
+		target := child
+		if res != nil {
+			if isTypedNil(res) {
+				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				return sub
+			}
+			unwrapped, ok := ormBuilderOf(res)
+			if !ok || unwrapped == nil {
+				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				return sub
+			}
+			target = unwrapped
+		}
+		compiled, err := target.compileSubqueryBuilder()
+		if err != nil {
+			sub.SetError(err)
+			return sub
+		}
+		return compiled
+	}
+}
+
+// adaptWhereColumn converts LHS subquery forms for database/query when a comparison operator is
+// present. Unlike adaptSubqueryValue (which normalizes typed-nil RHS values to untyped nil for
+// `IS NULL` / `QueryNilValueListNotAllowed`), typed-nil LHS subqueries remain typed-nil queryables
+// so database/query rejects them with QuerySubqueryTypeInvalid rather than rendering `<nil>`.
+func (r *OrmBuilder) adaptWhereColumn(column any) any {
+	if column == nil {
+		return nil
+	}
+
+	switch v := column.(type) {
+	case func(contractsorm.Query) contractsorm.Query:
+		if v == nil {
+			return (func(*querybuilder.Builder) *querybuilder.Builder)(nil)
+		}
+		return r.subqueryCallback(v)
+	case contractsorm.RelationCallback:
+		if v == nil {
+			return (func(*querybuilder.Builder) *querybuilder.Builder)(nil)
+		}
+		return r.subqueryCallback(v)
+	case func(contractsorm.Query):
+		if v == nil {
+			return (func(*querybuilder.Builder) *querybuilder.Builder)(nil)
+		}
+		return r.subqueryCallback(func(q contractsorm.Query) contractsorm.Query {
+			v(q)
+			return q
+		})
+	case contractsorm.Query:
+		if isTypedNil(v) {
+			return (*querybuilder.Builder)(nil)
+		}
+		target, ok := ormBuilderOf(v)
+		if !ok || target == nil {
+			return func(sub *querybuilder.Builder) *querybuilder.Builder {
+				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				return sub
+			}
+		}
+		return func(sub *querybuilder.Builder) *querybuilder.Builder {
+			compiled, err := target.compileSubqueryBuilder()
+			if err != nil {
+				sub.SetError(err)
+				return sub
+			}
+			return compiled
+		}
+	case *querybuilder.Builder:
+		return v
+	case func(*querybuilder.Builder) *querybuilder.Builder:
+		return v
+	}
+
+	return column
+}
+
+// adaptSubqueryValue converts ORM subquery forms (closures and Query/RelationQuery builders) into
+// lazy database/query subquery callbacks while preserving scalar values, slices, expressions, and
+// native database/query builders. Typed-nil subquery values normalize to untyped nil.
+func (r *OrmBuilder) adaptSubqueryValue(value any) any {
+	if value == nil {
+		return nil
+	}
+
+	switch v := value.(type) {
+	case func(contractsorm.Query) contractsorm.Query:
+		if v == nil {
+			return nil
+		}
+		return r.subqueryCallback(v)
+	case contractsorm.RelationCallback:
+		if v == nil {
+			return nil
+		}
+		return r.subqueryCallback(v)
+	case func(contractsorm.Query):
+		if v == nil {
+			return nil
+		}
+		return r.subqueryCallback(func(q contractsorm.Query) contractsorm.Query {
+			v(q)
+			return q
+		})
+	case contractsorm.Query:
+		if isTypedNil(v) {
+			return nil
+		}
+		target, ok := ormBuilderOf(v)
+		if !ok || target == nil {
+			return func(sub *querybuilder.Builder) *querybuilder.Builder {
+				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				return sub
+			}
+		}
+		return func(sub *querybuilder.Builder) *querybuilder.Builder {
+			compiled, err := target.compileSubqueryBuilder()
+			if err != nil {
+				sub.SetError(err)
+				return sub
+			}
+			return compiled
+		}
+	case *querybuilder.Builder:
+		if v == nil {
+			return nil
+		}
+		return v
+	case func(*querybuilder.Builder) *querybuilder.Builder:
+		if v == nil {
+			return nil
+		}
+		return v
+	}
+
+	return value
+}
+
+func (r *OrmBuilder) adaptWhereArgs(args []any) []any {
+	if len(args) == 0 {
+		return args
+	}
+	adapted := make([]any, len(args))
+	for i, arg := range args {
+		adapted[i] = r.adaptSubqueryValue(arg)
+	}
+	return adapted
+}
+
+// adaptArrayCondition copies an array-of-wheres condition (map[string]any or []any of tuples) and
+// adapts nested array conditions, nested-where closures, LHS subqueries, and RHS subqueries inside
+// it without mutating the caller's map or slices.
+func (r *OrmBuilder) adaptArrayCondition(condition any) any {
+	switch values := condition.(type) {
+	case map[string]any:
+		adapted := make(map[string]any, len(values))
+		for k, v := range values {
+			adapted[k] = r.adaptSubqueryValue(v)
+		}
+		return adapted
+	case []any:
+		adapted := make([]any, len(values))
+		for i, item := range values {
+			pair, ok := item.([]any)
+			if !ok || len(pair) == 0 {
+				adapted[i] = item
+				continue
+			}
+			copied := make([]any, len(pair))
+			if isArrayCondition(pair[0]) {
+				copied[0] = r.adaptArrayCondition(pair[0])
+				copy(copied[1:], pair[1:])
+				adapted[i] = copied
+				continue
+			}
+
+			pairOperatorIsNil := len(pair) == 1 || (len(pair) >= 3 && pair[1] == nil)
+			if pairOperatorIsNil {
+				if cb, ok := nestedWhereCallback(pair[0]); ok {
+					if cb == nil {
+						copied[0] = (func(*querybuilder.Builder) *querybuilder.Builder)(nil)
+					} else {
+						copied[0] = r.nestedWhereQueryCallback(cb)
+					}
+				} else {
+					switch pair[0].(type) {
+					case contractsorm.Query, *querybuilder.Builder:
+						copied[0] = (*querybuilder.Builder)(nil)
+					default:
+						copied[0] = pair[0]
+					}
+				}
+				copy(copied[1:], pair[1:])
+				adapted[i] = copied
+				continue
+			}
+
+			copied[0] = r.adaptWhereColumn(pair[0])
+			for j := 1; j < len(pair); j++ {
+				copied[j] = r.adaptSubqueryValue(pair[j])
+			}
+			adapted[i] = copied
+		}
+		return adapted
+	default:
+		return condition
+	}
 }
 func (r *OrmBuilder) WhereNotNull(column string) contractsorm.Query {
 	r.query.WhereNull(column, core.BooleanAnd, true)
@@ -3675,8 +4029,21 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 	child := r.newQueryWithoutRelationships()
 	result := callback(child)
 	nested := child
-	if returned, ok := result.(*OrmBuilder); ok {
-		nested = returned
+	if result != nil {
+		if isTypedNil(result) {
+			if r.conditions.err == nil && r.query.Error() == nil {
+				return r.withError(errors.QuerySubqueryTypeInvalid)
+			}
+			return r
+		}
+		unwrapped, ok := ormBuilderOf(result)
+		if !ok || unwrapped == nil {
+			if r.conditions.err == nil && r.query.Error() == nil {
+				return r.withError(errors.QuerySubqueryTypeInvalid)
+			}
+			return r
+		}
+		nested = unwrapped
 	}
 
 	// Laravel's closure builder carries this query's model, so the closure's clauses render against
@@ -3697,14 +4064,14 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 	// nothing when no where remains.
 	nested.flushWheres()
 	if nested.conditions.err != nil {
-		if r.conditions.err == nil {
+		if r.conditions.err == nil && r.query.Error() == nil {
 			return r.withError(nested.conditions.err)
 		}
 
 		return r
 	}
 	if err := nested.query.Error(); err != nil {
-		if r.conditions.err == nil {
+		if r.conditions.err == nil && r.query.Error() == nil {
 			return r.withError(err)
 		}
 
@@ -3960,7 +4327,7 @@ func (r *OrmBuilder) hasPendingScopes() bool {
 // otherwise it clones once (or reuses r when already owned) and applies all pending scopes on that
 // copy.
 func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
-	if !r.hasPendingScopes() {
+	if r.conditions.err != nil || r.query.Error() != nil || !r.hasPendingScopes() {
 		return r
 	}
 

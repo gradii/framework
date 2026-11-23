@@ -5729,7 +5729,7 @@ func (_c *HasManyRelation_OrWhereHasMorph_Call) RunAndReturn(run func(string, []
 }
 
 // OrWhereIn provides a mock function with given fields: column, values
-func (_m *HasManyRelation) OrWhereIn(column string, values []interface{}) orm.Query {
+func (_m *HasManyRelation) OrWhereIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -5737,7 +5737,7 @@ func (_m *HasManyRelation) OrWhereIn(column string, values []interface{}) orm.Qu
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -5754,15 +5754,15 @@ type HasManyRelation_OrWhereIn_Call struct {
 }
 
 // OrWhereIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasManyRelation_Expecter) OrWhereIn(column interface{}, values interface{}) *HasManyRelation_OrWhereIn_Call {
 	return &HasManyRelation_OrWhereIn_Call{Call: _e.mock.On("OrWhereIn", column, values)}
 }
 
-func (_c *HasManyRelation_OrWhereIn_Call) Run(run func(column string, values []interface{})) *HasManyRelation_OrWhereIn_Call {
+func (_c *HasManyRelation_OrWhereIn_Call) Run(run func(column interface{}, values interface{})) *HasManyRelation_OrWhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -5772,7 +5772,7 @@ func (_c *HasManyRelation_OrWhereIn_Call) Return(_a0 orm.Query) *HasManyRelation
 	return _c
 }
 
-func (_c *HasManyRelation_OrWhereIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasManyRelation_OrWhereIn_Call {
+func (_c *HasManyRelation_OrWhereIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasManyRelation_OrWhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -6140,7 +6140,7 @@ func (_c *HasManyRelation_OrWhereNotBetween_Call) RunAndReturn(run func(string, 
 }
 
 // OrWhereNotIn provides a mock function with given fields: column, values
-func (_m *HasManyRelation) OrWhereNotIn(column string, values []interface{}) orm.Query {
+func (_m *HasManyRelation) OrWhereNotIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -6148,7 +6148,7 @@ func (_m *HasManyRelation) OrWhereNotIn(column string, values []interface{}) orm
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -6165,15 +6165,15 @@ type HasManyRelation_OrWhereNotIn_Call struct {
 }
 
 // OrWhereNotIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasManyRelation_Expecter) OrWhereNotIn(column interface{}, values interface{}) *HasManyRelation_OrWhereNotIn_Call {
 	return &HasManyRelation_OrWhereNotIn_Call{Call: _e.mock.On("OrWhereNotIn", column, values)}
 }
 
-func (_c *HasManyRelation_OrWhereNotIn_Call) Run(run func(column string, values []interface{})) *HasManyRelation_OrWhereNotIn_Call {
+func (_c *HasManyRelation_OrWhereNotIn_Call) Run(run func(column interface{}, values interface{})) *HasManyRelation_OrWhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -6183,7 +6183,7 @@ func (_c *HasManyRelation_OrWhereNotIn_Call) Return(_a0 orm.Query) *HasManyRelat
 	return _c
 }
 
-func (_c *HasManyRelation_OrWhereNotIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasManyRelation_OrWhereNotIn_Call {
+func (_c *HasManyRelation_OrWhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasManyRelation_OrWhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -9235,7 +9235,7 @@ func (_c *HasManyRelation_WhereHasMorph_Call) RunAndReturn(run func(string, []in
 }
 
 // WhereIn provides a mock function with given fields: column, values
-func (_m *HasManyRelation) WhereIn(column string, values []interface{}) orm.Query {
+func (_m *HasManyRelation) WhereIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -9243,7 +9243,7 @@ func (_m *HasManyRelation) WhereIn(column string, values []interface{}) orm.Quer
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -9260,15 +9260,15 @@ type HasManyRelation_WhereIn_Call struct {
 }
 
 // WhereIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasManyRelation_Expecter) WhereIn(column interface{}, values interface{}) *HasManyRelation_WhereIn_Call {
 	return &HasManyRelation_WhereIn_Call{Call: _e.mock.On("WhereIn", column, values)}
 }
 
-func (_c *HasManyRelation_WhereIn_Call) Run(run func(column string, values []interface{})) *HasManyRelation_WhereIn_Call {
+func (_c *HasManyRelation_WhereIn_Call) Run(run func(column interface{}, values interface{})) *HasManyRelation_WhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -9278,7 +9278,7 @@ func (_c *HasManyRelation_WhereIn_Call) Return(_a0 orm.Query) *HasManyRelation_W
 	return _c
 }
 
-func (_c *HasManyRelation_WhereIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasManyRelation_WhereIn_Call {
+func (_c *HasManyRelation_WhereIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasManyRelation_WhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -9801,7 +9801,7 @@ func (_c *HasManyRelation_WhereNotBetween_Call) RunAndReturn(run func(string, in
 }
 
 // WhereNotIn provides a mock function with given fields: column, values
-func (_m *HasManyRelation) WhereNotIn(column string, values []interface{}) orm.Query {
+func (_m *HasManyRelation) WhereNotIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -9809,7 +9809,7 @@ func (_m *HasManyRelation) WhereNotIn(column string, values []interface{}) orm.Q
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -9826,15 +9826,15 @@ type HasManyRelation_WhereNotIn_Call struct {
 }
 
 // WhereNotIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *HasManyRelation_Expecter) WhereNotIn(column interface{}, values interface{}) *HasManyRelation_WhereNotIn_Call {
 	return &HasManyRelation_WhereNotIn_Call{Call: _e.mock.On("WhereNotIn", column, values)}
 }
 
-func (_c *HasManyRelation_WhereNotIn_Call) Run(run func(column string, values []interface{})) *HasManyRelation_WhereNotIn_Call {
+func (_c *HasManyRelation_WhereNotIn_Call) Run(run func(column interface{}, values interface{})) *HasManyRelation_WhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -9844,7 +9844,7 @@ func (_c *HasManyRelation_WhereNotIn_Call) Return(_a0 orm.Query) *HasManyRelatio
 	return _c
 }
 
-func (_c *HasManyRelation_WhereNotIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *HasManyRelation_WhereNotIn_Call {
+func (_c *HasManyRelation_WhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *HasManyRelation_WhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }

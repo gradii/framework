@@ -5449,7 +5449,7 @@ func (_c *BelongsToRelation_OrWhereHasMorph_Call) RunAndReturn(run func(string, 
 }
 
 // OrWhereIn provides a mock function with given fields: column, values
-func (_m *BelongsToRelation) OrWhereIn(column string, values []interface{}) orm.Query {
+func (_m *BelongsToRelation) OrWhereIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -5457,7 +5457,7 @@ func (_m *BelongsToRelation) OrWhereIn(column string, values []interface{}) orm.
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -5474,15 +5474,15 @@ type BelongsToRelation_OrWhereIn_Call struct {
 }
 
 // OrWhereIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *BelongsToRelation_Expecter) OrWhereIn(column interface{}, values interface{}) *BelongsToRelation_OrWhereIn_Call {
 	return &BelongsToRelation_OrWhereIn_Call{Call: _e.mock.On("OrWhereIn", column, values)}
 }
 
-func (_c *BelongsToRelation_OrWhereIn_Call) Run(run func(column string, values []interface{})) *BelongsToRelation_OrWhereIn_Call {
+func (_c *BelongsToRelation_OrWhereIn_Call) Run(run func(column interface{}, values interface{})) *BelongsToRelation_OrWhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -5492,7 +5492,7 @@ func (_c *BelongsToRelation_OrWhereIn_Call) Return(_a0 orm.Query) *BelongsToRela
 	return _c
 }
 
-func (_c *BelongsToRelation_OrWhereIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *BelongsToRelation_OrWhereIn_Call {
+func (_c *BelongsToRelation_OrWhereIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *BelongsToRelation_OrWhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -5860,7 +5860,7 @@ func (_c *BelongsToRelation_OrWhereNotBetween_Call) RunAndReturn(run func(string
 }
 
 // OrWhereNotIn provides a mock function with given fields: column, values
-func (_m *BelongsToRelation) OrWhereNotIn(column string, values []interface{}) orm.Query {
+func (_m *BelongsToRelation) OrWhereNotIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -5868,7 +5868,7 @@ func (_m *BelongsToRelation) OrWhereNotIn(column string, values []interface{}) o
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -5885,15 +5885,15 @@ type BelongsToRelation_OrWhereNotIn_Call struct {
 }
 
 // OrWhereNotIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *BelongsToRelation_Expecter) OrWhereNotIn(column interface{}, values interface{}) *BelongsToRelation_OrWhereNotIn_Call {
 	return &BelongsToRelation_OrWhereNotIn_Call{Call: _e.mock.On("OrWhereNotIn", column, values)}
 }
 
-func (_c *BelongsToRelation_OrWhereNotIn_Call) Run(run func(column string, values []interface{})) *BelongsToRelation_OrWhereNotIn_Call {
+func (_c *BelongsToRelation_OrWhereNotIn_Call) Run(run func(column interface{}, values interface{})) *BelongsToRelation_OrWhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -5903,7 +5903,7 @@ func (_c *BelongsToRelation_OrWhereNotIn_Call) Return(_a0 orm.Query) *BelongsToR
 	return _c
 }
 
-func (_c *BelongsToRelation_OrWhereNotIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *BelongsToRelation_OrWhereNotIn_Call {
+func (_c *BelongsToRelation_OrWhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *BelongsToRelation_OrWhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -8863,7 +8863,7 @@ func (_c *BelongsToRelation_WhereHasMorph_Call) RunAndReturn(run func(string, []
 }
 
 // WhereIn provides a mock function with given fields: column, values
-func (_m *BelongsToRelation) WhereIn(column string, values []interface{}) orm.Query {
+func (_m *BelongsToRelation) WhereIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -8871,7 +8871,7 @@ func (_m *BelongsToRelation) WhereIn(column string, values []interface{}) orm.Qu
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -8888,15 +8888,15 @@ type BelongsToRelation_WhereIn_Call struct {
 }
 
 // WhereIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *BelongsToRelation_Expecter) WhereIn(column interface{}, values interface{}) *BelongsToRelation_WhereIn_Call {
 	return &BelongsToRelation_WhereIn_Call{Call: _e.mock.On("WhereIn", column, values)}
 }
 
-func (_c *BelongsToRelation_WhereIn_Call) Run(run func(column string, values []interface{})) *BelongsToRelation_WhereIn_Call {
+func (_c *BelongsToRelation_WhereIn_Call) Run(run func(column interface{}, values interface{})) *BelongsToRelation_WhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -8906,7 +8906,7 @@ func (_c *BelongsToRelation_WhereIn_Call) Return(_a0 orm.Query) *BelongsToRelati
 	return _c
 }
 
-func (_c *BelongsToRelation_WhereIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *BelongsToRelation_WhereIn_Call {
+func (_c *BelongsToRelation_WhereIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *BelongsToRelation_WhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -9429,7 +9429,7 @@ func (_c *BelongsToRelation_WhereNotBetween_Call) RunAndReturn(run func(string, 
 }
 
 // WhereNotIn provides a mock function with given fields: column, values
-func (_m *BelongsToRelation) WhereNotIn(column string, values []interface{}) orm.Query {
+func (_m *BelongsToRelation) WhereNotIn(column interface{}, values interface{}) orm.Query {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -9437,7 +9437,7 @@ func (_m *BelongsToRelation) WhereNotIn(column string, values []interface{}) orm
 	}
 
 	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}) orm.Query); ok {
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) orm.Query); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -9454,15 +9454,15 @@ type BelongsToRelation_WhereNotIn_Call struct {
 }
 
 // WhereNotIn is a helper method to define mock.On call
-//   - column string
-//   - values []interface{}
+//   - column interface{}
+//   - values interface{}
 func (_e *BelongsToRelation_Expecter) WhereNotIn(column interface{}, values interface{}) *BelongsToRelation_WhereNotIn_Call {
 	return &BelongsToRelation_WhereNotIn_Call{Call: _e.mock.On("WhereNotIn", column, values)}
 }
 
-func (_c *BelongsToRelation_WhereNotIn_Call) Run(run func(column string, values []interface{})) *BelongsToRelation_WhereNotIn_Call {
+func (_c *BelongsToRelation_WhereNotIn_Call) Run(run func(column interface{}, values interface{})) *BelongsToRelation_WhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(interface{}), args[1].(interface{}))
 	})
 	return _c
 }
@@ -9472,7 +9472,7 @@ func (_c *BelongsToRelation_WhereNotIn_Call) Return(_a0 orm.Query) *BelongsToRel
 	return _c
 }
 
-func (_c *BelongsToRelation_WhereNotIn_Call) RunAndReturn(run func(string, []interface{}) orm.Query) *BelongsToRelation_WhereNotIn_Call {
+func (_c *BelongsToRelation_WhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *BelongsToRelation_WhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }

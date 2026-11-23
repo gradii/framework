@@ -31,7 +31,10 @@ func (b *Builder) Select(columns ...any) *Builder {
 
 // SelectSub adds a subselect aliased as `as`. Mirrors Builder::selectSub().
 func (b *Builder) SelectSub(query any, as string) *Builder {
-	sql, bindings := b.createSub(query)
+	sql, bindings, err := b.createSub(query)
+	if err != nil {
+		return b
+	}
 
 	return b.SelectRaw("("+sql+") as "+b.grammar.Wrap(as), bindings)
 }
@@ -123,7 +126,10 @@ func (b *Builder) From(table any, as string) *Builder {
 
 // FromSub sets a subquery as the table. Mirrors Builder::fromSub().
 func (b *Builder) FromSub(query any, as string) *Builder {
-	sql, bindings := b.createSub(query)
+	sql, bindings, err := b.createSub(query)
+	if err != nil {
+		return b
+	}
 
 	return b.FromRaw("("+sql+") as "+b.grammar.WrapTable(as), bindings)
 }
@@ -163,7 +169,10 @@ func (b *Builder) JoinWhere(table any, first any, operator any, second any, typ 
 
 // JoinSub adds a subquery join. Mirrors Builder::joinSub().
 func (b *Builder) JoinSub(query any, as string, first any, operator any, second any, typ string, where bool) *Builder {
-	sql, bindings := b.createSub(query)
+	sql, bindings, err := b.createSub(query)
+	if err != nil {
+		return b
+	}
 	expression := Expression{Value: "(" + sql + ") as " + b.grammar.WrapTable(as)}
 
 	_ = b.AddBinding(bindings, "join")
@@ -175,7 +184,10 @@ func (b *Builder) JoinSub(query any, as string, first any, operator any, second 
 // the same createSub path as JoinSub, its bindings go to the join component, and the clause is stored
 // as a lateral JoinClause that compileJoins routes through CompileJoinLateral.
 func (b *Builder) JoinLateral(query any, as string, typ string) *Builder {
-	sql, bindings := b.createSub(query)
+	sql, bindings, err := b.createSub(query)
+	if err != nil {
+		return b
+	}
 	expression := Expression{Value: "(" + sql + ") as " + b.grammar.WrapTable(as)}
 
 	_ = b.AddBinding(bindings, "join")
@@ -226,7 +238,10 @@ func (b *Builder) CrossJoin(table any, first any, operator any, second any) *Bui
 // through createSub, its bindings go to the join component, and the clause is stored as a cross join
 // whose table is the wrapped subquery expression.
 func (b *Builder) CrossJoinSub(query any, as string) *Builder {
-	sql, bindings := b.createSub(query)
+	sql, bindings, err := b.createSub(query)
+	if err != nil {
+		return b
+	}
 	expression := Expression{Value: "(" + sql + ") as " + b.grammar.WrapTable(as)}
 
 	_ = b.AddBinding(bindings, "join")
@@ -379,7 +394,10 @@ func (b *Builder) HavingNotNull(columns any, boolean string) *Builder {
 // OrderBy adds an order clause. Mirrors Builder::orderBy().
 func (b *Builder) OrderBy(column any, direction string) *Builder {
 	if IsQueryable(column) {
-		sql, bindings := b.createSub(column)
+		sql, bindings, err := b.createSub(column)
+		if err != nil {
+			return b
+		}
 		column = Expression{Value: "(" + sql + ")"}
 
 		if len(b.State().Unions) > 0 {
@@ -707,9 +725,8 @@ func (b *Builder) TableSource() any { return b.State().From }
 func (b *Builder) InsertUsing(columns []any, query any) *Builder {
 	b.ApplyBeforeQueryCallbacks()
 
-	errBefore := b.err
-	sql, bindings := b.createSub(query)
-	if b.err != errBefore {
+	sql, bindings, err := b.createSub(query)
+	if err != nil {
 		// createSub rejected the subquery; Laravel throws before the grammar is reached.
 		return b
 	}
@@ -728,9 +745,8 @@ func (b *Builder) InsertUsing(columns []any, query any) *Builder {
 // statement against its connection; the builder here holds none, so the statement is left on the
 // builder for the caller to execute.
 func (b *Builder) InsertOrIgnoreUsing(columns []any, query any) *Builder {
-	errBefore := b.err
-	sql, bindings := b.createSub(query)
-	if b.err != errBefore {
+	sql, bindings, err := b.createSub(query)
+	if err != nil {
 		// createSub rejected the subquery; Laravel throws before the grammar is reached.
 		return b
 	}

@@ -489,14 +489,16 @@ type BelongsToManyRelation interface {
 	WherePivot(column any, args ...any) BelongsToManyRelation
 	// OrWherePivot is WherePivot with the "or" connector.
 	OrWherePivot(column any, args ...any) BelongsToManyRelation
-	// WherePivotIn adds a "where column in" clause on the pivot table.
-	WherePivotIn(column any, values []any) BelongsToManyRelation
-	// WherePivotNotIn adds a "where column not in" clause on the pivot table.
-	WherePivotNotIn(column any, values []any) BelongsToManyRelation
+	// WherePivotIn adds a "where column in" clause on the pivot table. values may be a slice of
+	// scalars or a subquery (`Query` or `func(Query) Query`).
+	WherePivotIn(column any, values any) BelongsToManyRelation
+	// WherePivotNotIn adds a "where column not in" clause on the pivot table. values may be a slice
+	// of scalars or a subquery (`Query` or `func(Query) Query`).
+	WherePivotNotIn(column any, values any) BelongsToManyRelation
 	// OrWherePivotIn is WherePivotIn with the "or" connector.
-	OrWherePivotIn(column any, values []any) BelongsToManyRelation
+	OrWherePivotIn(column any, values any) BelongsToManyRelation
 	// OrWherePivotNotIn is WherePivotNotIn with the "or" connector.
-	OrWherePivotNotIn(column any, values []any) BelongsToManyRelation
+	OrWherePivotNotIn(column any, values any) BelongsToManyRelation
 	// WherePivotNull adds a "pivot column is null" clause.
 	WherePivotNull(column any) BelongsToManyRelation
 	// WherePivotNotNull adds a "pivot column is not null" clause.
