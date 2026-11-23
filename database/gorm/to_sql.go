@@ -31,7 +31,7 @@ func NewToSql(query *OrmBuilder, log log.Log, raw bool) *ToSql {
 func (r *ToSql) Count() string {
 	query := r.query.buildConditions()
 
-	statement, bindings, err := query.compileAggregate("count", countColumns(query))
+	statement, bindings, err := query.compileAggregate("count", nil)
 
 	return r.render(statement, bindings, err)
 }

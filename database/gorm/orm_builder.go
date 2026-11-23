@@ -245,7 +245,7 @@ func (r *OrmBuilder) Context() context.Context {
 func (r *OrmBuilder) Count() (int64, error) {
 	query := r.buildConditions()
 
-	sql, bindings, err := query.compileAggregate("count", countColumns(query))
+	sql, bindings, err := query.compileAggregate("count", nil)
 	if err != nil {
 		return 0, err
 	}
@@ -2807,7 +2807,6 @@ func (r *OrmBuilder) Scopes(funcs ...func(contractsorm.Query) contractsorm.Query
 
 // Select replaces the selected columns and their bindings, mirroring Laravel's select().
 func (r *OrmBuilder) Select(columns ...string) contractsorm.Query {
-	r.conditions.selectSubs = nil
 	if len(columns) == 0 {
 		columns = []string{"*"}
 	}
@@ -3576,7 +3575,7 @@ func (r *OrmBuilder) forwardWhere(column any, args []any, boolean string) {
 // compileSubqueryBuilder prepares an isolated querybuilder.Builder representing this ORM query as
 // a subquery, mirroring Laravel's Eloquent\Builder::toBase(): SoftDeletingScope, mounted
 // ApplyScopes (with OR-regrouping), deferred wheres (WhereHas/OnlyTrashed), model table
-// resolution, selectSubs, and throughSoftDelete are applied on an isolated clone while omitting
+// resolution, and throughSoftDelete are applied on an isolated clone while omitting
 // read-only pivot_* / laravel_through_key aliases. A Raw() query preserves its raw SQL and bindings
 // verbatim. The receiver is never mutated.
 func (r *OrmBuilder) compileSubqueryBuilder() (*querybuilder.Builder, error) {
@@ -5030,14 +5029,18 @@ func (r *OrmBuilder) assignUpdatedValues(assignments map[string]any) error {
 // row instead. With several select columns there is nothing to trim: the count ignores them and
 // reduces the whole row with *.
 func countColumns(query *OrmBuilder) []any {
-	columns := selectStringColumns(query.query.Selects())
-	if len(columns) == 1 {
-		col := columns[0]
-		if fields := strings.Fields(col); len(fields) > 1 {
-			col = fields[0]
-		}
+	return countColumnsFromSelects(query.query.Selects())
+}
 
-		return []any{col}
+func countColumnsFromSelects(selects []any) []any {
+	if len(selects) == 1 {
+		if col, ok := selects[0].(string); ok && !strings.HasSuffix(col, ".*") {
+			if fields := strings.Fields(col); len(fields) > 1 {
+				col = fields[0]
+			}
+
+			return []any{col}
+		}
 	}
 
 	return []any{"*"}
@@ -5185,10 +5188,10 @@ func hasID(dest any) bool {
 	return databaseorm.GetID(dest) != nil
 }
 
-// hasSelectColumns reports whether conditions has any selections (either column names or raw expressions).
+// hasSelectColumns reports whether the query has any selections (either column names or raw expressions).
 func hasSelectColumns(r *OrmBuilder) bool {
 	if r.query == nil {
-		return len(r.conditions.selectSubs) > 0
+		return false
 	}
-	return len(r.query.Selects()) > 0 || len(r.conditions.selectSubs) > 0
+	return len(r.query.Selects()) > 0
 }

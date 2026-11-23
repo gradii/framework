@@ -138,15 +138,16 @@ func TestCapture_RelationSQL(t *testing.T) {
 	}
 
 	aggregates := []struct {
-		name string
-		sub  selectSub
+		name   string
+		column any
+		fn     string
 	}{
-		{"Count", selectSub{relation: "Books", column: "*", function: "count"}},
-		{"Sum", selectSub{relation: "Books", column: "id", function: "sum"}},
-		{"Max", selectSub{relation: "Books", column: "id", function: "max"}},
-		{"Min", selectSub{relation: "Books", column: "id", function: "min"}},
-		{"Avg", selectSub{relation: "Books", column: "id", function: "avg"}},
-		{"Exists", selectSub{relation: "Books", column: "*", function: "exists"}},
+		{"Count", "*", "count"},
+		{"Sum", "id", "sum"},
+		{"Max", "id", "max"},
+		{"Min", "id", "min"},
+		{"Avg", "id", "avg"},
+		{"Exists", "*", "exists"},
 	}
 
 	if _, err := fmt.Fprintln(f, "=== AggregateSubquery SQL ==="); err != nil {
@@ -161,7 +162,7 @@ func TestCapture_RelationSQL(t *testing.T) {
 			}
 			continue
 		}
-		inner, aerr := q.compileAggregateSubquery(desc, c.sub)
+		inner, aerr := q.compileAggregateSubquery(desc, c.column, c.fn, nil)
 		if aerr != nil {
 			if _, err := fmt.Fprintf(f, "[%s] ERROR: %v\n\n", c.name, aerr); err != nil {
 				t.Fatal(err)

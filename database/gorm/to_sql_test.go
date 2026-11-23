@@ -246,10 +246,10 @@ func TestToSql_PluckRestoresTheSelectListItInstalledMatchesTheOracle(t *testing.
 }
 
 // TestToSql_PluckTreatsSelectSubsAsAPreSetSelectListMatchesTheOracle pins the preview half of the
-// withAggregate guard: a queued selectSub is an installed select list, so pluck neither prepends
-// its column nor drops `from.*` (oracle, illuminate/database v12.55.1, executed against sqlite:
-// withCount('posts')->pluck('email') compiles `select "users".*, (select count(*) from "posts"
-// where "users"."id" = "posts"."user_id") as "posts_count" from "users"`).
+// withAggregate guard: WithCount installs `from.*` and the subselect into the select list eagerly,
+// so pluck neither prepends its column nor drops `from.*` (oracle, illuminate/database v12.55.1,
+// executed against sqlite: withCount('posts')->pluck('email') compiles `select "users".*, (select
+// count(*) from "posts" where "users"."id" = "posts"."user_id") as "posts_count" from "users"`).
 func TestToSql_PluckTreatsSelectSubsAsAPreSetSelectListMatchesTheOracle(t *testing.T) {
 	log := mockslog.NewLog(t)
 	query := compiledQuery(t, &pluckUser{}, Conditions{}).WithCount("Posts").(*OrmBuilder)

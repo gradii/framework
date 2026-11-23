@@ -13,14 +13,16 @@ import (
 // (Table) and the conditions the ORM records internally (Find's inline conditions, the FirstOr*
 // fold, the pivot chain) are written straight onto that builder when they are called.
 //
-// What remains falls into three groups:
+// What remains falls into two groups:
 //   - ORM state: the model and destination, the eager loads, the mounted scopes and removals, the
 //     write-path filters (omit, pendingAttributes) and switches (useWritePdo, withoutEvents,
 //     withoutTimestamps, withoutTouch, withTrashed, withoutTrashed, onlyTrashed), and the
 //     error a rejected condition carries;
-//   - deferred, model-dependent select expressions: selectSubs (WithCount and the like), rendered
-//     at compile time when the parent model is known;
 //   - relation shaping: oneOfMany, throughRead and pivotRead, which rewrite a relation read.
+//
+// Aggregate sub-selects (WithAggregate / WithCount / WithMax / WithMin / WithSum / WithAvg /
+// WithExists) are not queued here either: they compile eagerly at call time and write `from.*` and
+// the subselect directly onto OrmBuilder.query, matching Laravel's QueriesRelationships::withAggregate.
 //
 // The model-dependent where clauses - a WithoutTrashed / OnlyTrashed predicate and a Has / WhereHas / DoesntHave
 // existence clause - are not here either: each is a deferred entry in the builder's one where list
@@ -61,7 +63,6 @@ type Conditions struct {
 	// apply it again.
 	softDeleteScopeApplied bool
 	raw                    *Select
-	selectSubs             []selectSub
 	eagerLoad              []eagerLoadEntry
 	oneOfMany              *oneOfManyConfig
 	useWritePdo            bool
@@ -202,29 +203,6 @@ type pivotReadConfig struct {
 	withPivotColumns []string
 }
 
-// selectSub describes a deferred sub-select aggregate (WithCount / WithMax / etc.).
-// The relation is resolved when the query is compiled to SQL, where the parent model is known.
-type selectSub struct {
-	relation string
-	column   any
-	function string // count | max | min | sum | avg | exists
-	alias    string
-	callback contractsorm.RelationCallback
-}
-
-// deferredParentSelect marks the column slot where WithAggregate / WithCount prepended `<table>.*`
-// because the query had no explicit columns at call time (mirroring Laravel's
-// `if (is_null($this->query->columns)) { $this->query->select([$this->query->from.'.*']); }`).
-// Resolved in place at compile time once the parent model/table is known.
-type deferredParentSelect struct{}
-
-// deferredSelectSub marks the exact column and "select" binding slot of one queued selectSub
-// (index into Conditions.selectSubs) inside OrmBuilder.query.State(), preserving call order and
-// binding order with interleaved SelectSub / SelectRaw calls.
-type deferredSelectSub struct {
-	index int
-}
-
 // deferredWhere is the payload of one deferred where entry (core.WhereDeferredType): a clause the
 // query writes at call time, the way Laravel writes it onto $this->wheres, but can only render once
 // the model it addresses is known - which a Go query may learn from the destination of the read
@@ -308,7 +286,6 @@ func (c Conditions) clone() Conditions {
 	out.omit = append([]string(nil), c.omit...)
 	out.withZero = append([]string(nil), c.withZero...)
 	out.scopes = append([]mountedScope(nil), c.scopes...)
-	out.selectSubs = append([]selectSub(nil), c.selectSubs...)
 	out.eagerLoad = append([]eagerLoadEntry(nil), c.eagerLoad...)
 	out.removedScopes = append([]string(nil), c.removedScopes...)
 	if c.pendingAttributes != nil {

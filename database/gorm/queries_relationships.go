@@ -23,7 +23,6 @@ import (
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/errors"
-	"github.com/gradii/framework/support/deep"
 	"github.com/gradii/framework/support/str"
 )
 
@@ -237,8 +236,9 @@ func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) co
 // ---------------------------------------------------------------------------
 // Public API: aggregate sub-selects (withCount / withMax / withSum / ...)
 //
-// Each method appends a selectSub to conditions.selectSubs; the actual sub-select column is
-// emitted when the query is compiled to SQL (so the parent model can be resolved and the alias derived).
+// Mirrors Laravel's QueriesRelationships::withAggregate: resolves the relation against the query's
+// model immediately, installs `from.*` when the select list is empty, compiles the correlated
+// aggregate subquery, and appends it directly onto r.query.
 // ---------------------------------------------------------------------------
 
 // WithAggregate adds a sub-select to include an aggregate value for a relationship.
@@ -248,7 +248,18 @@ func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) co
 // ("foo as foo_bar"): the rename becomes the select alias verbatim, otherwise the alias is the
 // Str::snake derivation Laravel computes from name, function and column.
 func (r *OrmBuilder) WithAggregate(relation string, column any, fn string, args ...any) contractsorm.Query {
+	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
+		return r
+	}
 	if relation == "" {
+		return r
+	}
+
+	return r.withAggregate(relation, "", column, fn, args)
+}
+
+func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, fn string, args []any) contractsorm.Query {
+	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
 		return r
 	}
 	if !validAggregateFn(fn) {
@@ -262,61 +273,144 @@ func (r *OrmBuilder) WithAggregate(relation string, column any, fn string, args 
 	if err != nil {
 		return r.withError(err)
 	}
+	parent := r.parentModel()
+	if parent == nil {
+		return r.withError(errors.OrmQueryEmptyRelation)
+	}
+	if r.query == nil || r.queryGrammar == nil || r.query.Grammar() == nil {
+		return r.withError(errors.DatabaseDialectComponentsMissing)
+	}
 	name, alias := parseAggregateRelationName(relation)
+	if explicitAlias != "" {
+		alias = explicitAlias
+	}
 	if alias == "" {
 		alias = aggregateAlias(name, fn, columnValue)
 	}
-	conditions := r.conditions
-	idx := len(conditions.selectSubs)
-	conditions.selectSubs = deep.Append(conditions.selectSubs, selectSub{
-		relation: name,
-		column:   column,
-		function: fn,
-		alias:    alias,
-		callback: cb,
-	})
-	r.setConditions(conditions)
-	state := r.query.State()
-	if len(state.Columns) == 0 {
-		state.Columns = append(state.Columns, deferredParentSelect{})
+	desc, err := relations.ResolveRelation(parent, name)
+	if err != nil {
+		return r.withError(err)
 	}
-	marker := &deferredSelectSub{index: idx}
-	state.Columns = append(state.Columns, marker)
-	_ = r.query.AddBinding(marker, "select")
+	inner, err := r.compileAggregateSubquery(desc, column, fn, cb)
+	if err != nil {
+		return r.withError(err)
+	}
+	if inner == nil {
+		return r
+	}
+	if err := inner.Error(); err != nil {
+		return r.withError(err)
+	}
+
+	var (
+		existsSQL      string
+		existsBindings []any
+	)
+	if fn == "exists" {
+		existsSQL, existsBindings = inner.ToSelectSQL()
+		if err := inner.Error(); err != nil {
+			return r.withError(err)
+		}
+	}
+
+	if len(r.query.State().Columns) == 0 {
+		if table := r.aggregateFromTable(parent); table != "" {
+			r.query.Select(table + ".*")
+		}
+	}
+
+	if fn == "exists" {
+		r.query.SelectRaw(existsSelectExpression(r.dbConfig.Driver, existsSQL, r.ident(alias)), existsBindings)
+	} else {
+		r.query.SelectSub(inner, alias)
+	}
+	if err := r.query.Error(); err != nil {
+		return r.withError(err)
+	}
+
 	return r
+}
+
+type aggregateRelationKey struct {
+	name  string
+	alias string
+}
+
+type withCountEntry struct {
+	relation string
+	alias    string
+	callback contractsorm.RelationCallback
+	invalid  bool
+	rawArg   any
 }
 
 // WithCount adds sub-select queries to count the relations. Each entry may be either:
 //   - a string ("Books", or "Books as book_total" for a rename) - emits `(SELECT COUNT(*) FROM ...) as books_count`
 //   - a contractsorm.RelationCount struct for scoped counts and/or custom alias
+//
+// Repeated relation keys within a single variadic call are deduplicated in first-seen order
+// (mirroring Laravel's parseWithRelations): a later entry with a callback overwrites the earlier
+// callback, while a later bare name preserves an existing callback. Empty relation names are
+// forwarded to ResolveRelation and rejected, matching Laravel's withCount([”, ...]).
 func (r *OrmBuilder) WithCount(relations ...any) contractsorm.Query {
-	current := r
+	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
+		return r
+	}
+
+	entries := make([]withCountEntry, 0, len(relations))
+	seen := make(map[aggregateRelationKey]int, len(relations))
 	for _, raw := range relations {
 		switch v := raw.(type) {
 		case string:
-			next, ok := current.WithAggregate(v, "*", "count").(*OrmBuilder)
-			if !ok {
-				return current
+			name, parsedAlias := parseAggregateRelationName(v)
+			key := aggregateRelationKey{name: name, alias: parsedAlias}
+			if _, dup := seen[key]; !dup {
+				seen[key] = len(entries)
+				entries = append(entries, withCountEntry{relation: v})
 			}
-			current = next
 		case contractsorm.RelationCount:
-			args := []any{}
-			if v.Callback != nil {
-				args = append(args, v.Callback)
-			}
-			next, ok := current.WithAggregate(v.Name, "*", "count", args...).(*OrmBuilder)
-			if !ok {
-				return current
-			}
+			name, parsedAlias := parseAggregateRelationName(v.Name)
+			alias := parsedAlias
 			if v.Alias != "" {
-				if n := len(next.conditions.selectSubs); n > 0 {
-					next.conditions.selectSubs[n-1].alias = v.Alias
-				}
+				alias = v.Alias
 			}
-			current = next
+			key := aggregateRelationKey{name: name, alias: alias}
+			if idx, dup := seen[key]; dup {
+				entries[idx].relation = v.Name
+				entries[idx].alias = v.Alias
+				if v.Callback != nil {
+					entries[idx].callback = v.Callback
+				}
+			} else {
+				seen[key] = len(entries)
+				entries = append(entries, withCountEntry{
+					relation: v.Name,
+					alias:    v.Alias,
+					callback: v.Callback,
+				})
+			}
 		default:
-			return r.withError(errors.OrmRelationInvalidArgument.Args(raw))
+			entries = append(entries, withCountEntry{invalid: true, rawArg: raw})
 		}
+	}
+
+	current := r
+	for _, entry := range entries {
+		if current.conditions.err != nil || (current.query != nil && current.query.Error() != nil) {
+			return current
+		}
+		if entry.invalid {
+			return current.withError(errors.OrmRelationInvalidArgument.Args(entry.rawArg))
+		}
+		var args []any
+		if entry.callback != nil {
+			args = []any{entry.callback}
+		}
+		next, ok := current.withAggregate(entry.relation, entry.alias, "*", "count", args).(*OrmBuilder)
+		if !ok {
+			return current
+		}
+		current = next
 	}
 	return current
 }
@@ -348,9 +442,23 @@ func (r *OrmBuilder) WithAvg(relation string, column any, args ...any) contracts
 // bool, so a `bool` dest field is the one that reads it on every driver; an integer field cannot
 // take PostgreSQL's boolean.
 func (r *OrmBuilder) WithExists(relations ...string) contractsorm.Query {
+	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
+		return r
+	}
+
+	seen := make(map[aggregateRelationKey]struct{}, len(relations))
 	current := r
 	for _, rel := range relations {
-		next, ok := current.WithAggregate(rel, "*", "exists").(*OrmBuilder)
+		if current.conditions.err != nil || (current.query != nil && current.query.Error() != nil) {
+			return current
+		}
+		name, parsedAlias := parseAggregateRelationName(rel)
+		key := aggregateRelationKey{name: name, alias: parsedAlias}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		next, ok := current.withAggregate(rel, "", "*", "exists", nil).(*OrmBuilder)
 		if !ok {
 			return current
 		}
@@ -517,11 +625,11 @@ func (r *OrmBuilder) compileExistenceSubquery(desc *relationDescriptor, callback
 // hasNested hands the caller's operator/count to the last has() call; every segment before the last
 // stays a plain exists.
 func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callback contractsorm.RelationCallback, parentFrom, parentQualifier, leafOperator string, leafCount int) (*querybuilder.Builder, string, error) {
+	return r.compileExistenceSubqueryWithSelect(desc, callback, parentFrom, parentQualifier, leafOperator, leafCount, nil)
+}
+
+func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor, callback contractsorm.RelationCallback, parentFrom, parentQualifier, leafOperator string, leafCount int, selectExprFn func(selfAlias string) string) (*querybuilder.Builder, string, error) {
 	builder := r.subqueryBuilder(desc.RelatedTable)
-	countSelect := desc.Nested == nil && !shouldUseExists(leafOperator, leafCount)
-	if countSelect {
-		setSubquerySelect(builder, "count(*)")
-	}
 
 	// A relation reading the parent's own table aliases the inner copy of the table, so the
 	// correlation does not bind the subquery's table to itself. HasOneOrMany and BelongsToMany
@@ -534,6 +642,16 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 		selfAlias = nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(desc.RelatedTable, selfAlias)
+	}
+
+	seedSelect := ""
+	if selectExprFn != nil {
+		seedSelect = selectExprFn(selfAlias)
+	} else if desc.Nested == nil && !shouldUseExists(leafOperator, leafCount) {
+		seedSelect = "count(*)"
+	}
+	if seedSelect != "" {
+		setSubquerySelect(builder, seedSelect)
 	}
 	fromString := desc.RelatedTable
 	if selfAlias != "" {
@@ -606,7 +724,7 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 	// segment as a plain whereHas, so only the leaf clause carries the count comparison.
 	var callbackScoped *OrmBuilder
 	if desc.Nested == nil {
-		callbackScoped, err = r.applyRelationScope(builder, callback, relatedQualifier, desc.RelatedModel, selfAlias, countSelect)
+		callbackScoped, err = r.applyRelationScope(builder, callback, relatedQualifier, desc.RelatedModel, selfAlias, seedSelect)
 		if err != nil {
 			return nil, "", err
 		}
@@ -706,7 +824,11 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 	if joinSQL != "" {
 		builder.JoinRaw(joinSQL, joinArgs, "inner")
 	}
-	callbackScoped, err := r.applyRelationScope(builder, callback, desc.RelatedTable, desc.RelatedModel, "", countSelect)
+	seedSelect := ""
+	if countSelect {
+		seedSelect = "count(*)"
+	}
+	callbackScoped, err := r.applyRelationScope(builder, callback, desc.RelatedTable, desc.RelatedModel, "", seedSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -733,12 +855,19 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 //	$expression = $function === 'exists' ? $aggregateColumn : sprintf('%s(%s)', $function, $aggregateColumn);
 //
 // so withExists('foo') reads `exists(select * from ...)`.
-func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, sub selectSub) (*querybuilder.Builder, error) {
+func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, column any, fn string, cb contractsorm.RelationCallback) (*querybuilder.Builder, error) {
 	parentFrom, parentQualifier := desc.ParentTable, desc.ParentTable
 	if alias := r.conditions.existenceAlias; alias != "" {
 		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
+	} else if from := r.aggregateFromTable(r.parentModel()); from != "" {
+		parentFrom = from
 	}
-	inner, selfAlias, err := r.compileExistenceSubqueryIn(desc, sub.callback, parentFrom, parentQualifier, ">=", 1)
+
+	var selectExpr string
+	inner, _, err := r.compileExistenceSubqueryWithSelect(desc, cb, parentFrom, parentQualifier, ">=", 1, func(selfAlias string) string {
+		selectExpr = r.aggregateSelectExpression(desc, column, fn, selfAlias)
+		return selectExpr
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -746,10 +875,29 @@ func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, sub sele
 		return nil, nil
 	}
 
-	columnValue, _ := aggregateColumnValue(sub.column)
+	// Mirrors Laravel's QueriesRelationships::withAggregate (lines 906-912): drop any orderings
+	// (including those added by mounted scopes) and clamp multi-column selects back to column 0
+	// while clearing select bindings so a SelectSub/SelectRaw binding never leaks to the outer query.
+	// Because the subquery was seeded upfront with Expression(selectExpr), an explicit Select("*")
+	// from a callback or mounted scope stays untouched as length-1 ["*"].
+	state := inner.State()
+	state.Orders = nil
+	state.Bindings["order"] = []any{}
+	if len(state.Columns) == 0 {
+		setSubquerySelect(inner, selectExpr)
+	} else if len(state.Columns) > 1 {
+		state.Columns = state.Columns[:1]
+		state.Bindings["select"] = []any{}
+	}
+
+	return inner, nil
+}
+
+func (r *OrmBuilder) aggregateSelectExpression(desc *relationDescriptor, column any, fn, selfAlias string) string {
+	columnValue, _ := aggregateColumnValue(column)
 
 	var aggregateColumn string
-	if core.IsExpression(sub.column) {
+	if core.IsExpression(column) {
 		// An Expression column is spliced verbatim: getValue($column).
 		aggregateColumn = columnValue
 	} else {
@@ -770,27 +918,10 @@ func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, sub sele
 		}
 	}
 
-	selectExpr := aggregateColumn
-	if sub.function != "exists" {
-		selectExpr = fmt.Sprintf("%s(%s)", sub.function, aggregateColumn)
+	if fn == "exists" {
+		return aggregateColumn
 	}
-
-	// Mirrors Laravel's QueriesRelationships::withAggregate (lines 900-906): drop any orderings
-	// (including those added by mounted scopes) and clamp multi-column selects back to column 0
-	// while clearing select bindings so a SelectSub/SelectRaw binding never leaks to the outer query.
-	// When the callback did not replace the default "*" select (or only appended onto it via
-	// SelectSub/SelectRaw), column 0 is the aggregate expression itself.
-	state := inner.State()
-	state.Orders = nil
-	state.Bindings["order"] = []any{}
-	if cols := state.Columns; len(cols) == 0 || cols[0] == "*" {
-		setSubquerySelect(inner, selectExpr)
-	} else if len(cols) > 1 {
-		state.Columns = cols[:1]
-		state.Bindings["select"] = []any{}
-	}
-
-	return inner, nil
+	return fmt.Sprintf("%s(%s)", fn, aggregateColumn)
 }
 
 // ---------------------------------------------------------------------------
@@ -1406,7 +1537,11 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	if joinSQL != "" {
 		builder.JoinRaw(joinSQL, joinArgs, "inner")
 	}
-	callbackScoped, err := r.applyRelationScope(builder, callback, relatedTable, relatedModel, "", countSelect)
+	seedSelect := ""
+	if countSelect {
+		seedSelect = "count(*)"
+	}
+	callbackScoped, err := r.applyRelationScope(builder, callback, relatedTable, relatedModel, "", seedSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -1690,12 +1825,6 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 		}); err != nil {
 			return nil, subqueryScopeRemovals{}, err
 		}
-		if len(subQuery.conditions.selectSubs) > 0 || hasDeferredSelect(subQuery.query.State().Columns) {
-			if err := subQuery.applySelectSubAggregates(subQuery.query); err != nil {
-				return nil, subqueryScopeRemovals{}, err
-			}
-			subQuery.conditions.selectSubs = nil
-		}
 
 		if len(subQuery.query.State().Wheres) > originalWhereCount {
 			subQuery.addNewWheresWithinGroup(originalWhereCount)
@@ -1745,7 +1874,7 @@ func setSubquerySelect(builder *querybuilder.Builder, expression string) {
 // related model (finishSubqueryScope) before the clauses are carried over. selfAlias is the alias
 // the level gave the related table ("" when it did not alias): the callback's builder is that
 // aliased query, so the existence clauses it wrote correlate to the alias (finishSubqueryScope).
-func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback contractsorm.RelationCallback, table string, model any, selfAlias string, countSelect bool) (*OrmBuilder, error) {
+func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback contractsorm.RelationCallback, table string, model any, selfAlias string, seedSelect string) (*OrmBuilder, error) {
 	if callback == nil {
 		return nil, nil
 	}
@@ -1753,8 +1882,8 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 	originalWhereCount := len(builder.State().Wheres)
 
 	scoped := r.fresh()
-	if countSelect {
-		setSubquerySelect(scoped.query, "count(*)")
+	if seedSelect != "" {
+		setSubquerySelect(scoped.query, seedSelect)
 	} else {
 		scoped.query.Select("*")
 	}
@@ -1776,12 +1905,6 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 	}
 	if err := finishSubqueryScope(scoped, table, model); err != nil {
 		return nil, err
-	}
-	if len(scoped.conditions.selectSubs) > 0 || hasDeferredSelect(scoped.query.State().Columns) {
-		if err := scoped.applySelectSubAggregates(scoped.query); err != nil {
-			return nil, err
-		}
-		scoped.conditions.selectSubs = nil
 	}
 
 	appendRelationScopeClauses(builder, scoped.query)
@@ -1980,6 +2103,18 @@ func (r *OrmBuilder) parentTable(parent any) string {
 		return t
 	}
 	return ""
+}
+
+// aggregateFromTable returns the FROM table name used when withAggregate installs `from.*` on a
+// query with no explicit columns, mirroring Laravel's `$this->query->from.'.*'`.
+func (r *OrmBuilder) aggregateFromTable(parent any) string {
+	if r.query != nil {
+		if from, ok := r.query.State().From.(string); ok && from != "" {
+			return from
+		}
+	}
+
+	return r.parentTable(parent)
 }
 
 // parseRelationArgs unpacks variadic args of unknown order/length into (callback, op, count).

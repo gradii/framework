@@ -187,17 +187,27 @@ func TestHasMorphInvalidArgError(t *testing.T) {
 	assert.Error(t, got.conditions.err)
 }
 
-// --- Aggregate / WithCount / WithExists queueing --------------------------
+// --- Aggregate / WithCount / WithExists eager sub-selects ------------------
 
 func TestWithAggregate(t *testing.T) {
+	q := newRelQueryWith(t, &relUser{})
+	got := toQuery(q.WithAggregate("Books", "id", "max"))
+	assert.NoError(t, got.conditions.err)
+	cols := got.query.State().Columns
+	assert.Len(t, cols, 2)
+	assert.Equal(t, "rel_users.*", cols[0])
+
+	sql, bindings, err := got.compileSelect()
+	assert.NoError(t, err)
+	assert.Equal(t, `select "rel_users".*, (select max("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id") as "books_max_id" from "rel_users"`, sql)
+	assert.Empty(t, bindings)
+}
+
+func TestWithAggregateMissingModel(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.WithAggregate("Books", "id", "max"))
-	assert.Len(t, got.conditions.selectSubs, 1)
-	sub := got.conditions.selectSubs[0]
-	assert.Equal(t, "Books", sub.relation)
-	assert.Equal(t, "id", sub.column)
-	assert.Equal(t, "max", sub.function)
-	assert.Equal(t, "books_max_id", sub.alias)
+	assert.True(t, errors.Is(got.conditions.err, errors.OrmQueryEmptyRelation))
+	assert.Empty(t, got.query.State().Columns)
 }
 
 func TestWithAggregateInvalidFn(t *testing.T) {
@@ -213,13 +223,20 @@ func TestWithAggregateInvalidArg(t *testing.T) {
 }
 
 func TestWithCountStringAndStruct(t *testing.T) {
-	q := newRelQuery(t)
-	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q })
+	q := newRelQueryWith(t, &relUser{})
+	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "admin") })
 	got := toQuery(q.WithCount("Books", contractsorm.RelationCount{Name: "Roles", Alias: "rcount", Callback: cb}))
-	assert.Len(t, got.conditions.selectSubs, 2)
-	assert.Equal(t, "books_count", got.conditions.selectSubs[0].alias)
-	assert.Equal(t, "rcount", got.conditions.selectSubs[1].alias)
-	assert.NotNil(t, got.conditions.selectSubs[1].callback)
+	assert.NoError(t, got.conditions.err)
+	assert.Len(t, got.query.State().Columns, 3)
+	assert.Equal(t, "rel_users.*", got.query.State().Columns[0])
+
+	sql, bindings, err := got.compileSelect()
+	assert.NoError(t, err)
+	assert.Equal(t,
+		`select "rel_users".*, (select count(*) from "rel_books" where "rel_users"."id" = "rel_books"."user_id") as "books_count", (select count(*) from "rel_roles" inner join "rel_user_roles" on "rel_roles"."id" = "rel_user_roles"."rel_role_id" where "rel_users"."id" = "rel_user_roles"."rel_user_id" and "name" = ?) as "rcount" from "rel_users"`,
+		sql,
+	)
+	assert.Equal(t, []any{"admin"}, bindings)
 }
 
 func TestWithCountInvalidArg(t *testing.T) {
@@ -229,25 +246,38 @@ func TestWithCountInvalidArg(t *testing.T) {
 }
 
 func TestWithMaxMinSumAvg(t *testing.T) {
-	q := newRelQuery(t)
+	q := newRelQueryWith(t, &relUser{})
 	got := toQuery(q.WithMax("Books", "id"))
 	got = toQuery(got.WithMin("Books", "id"))
 	got = toQuery(got.WithSum("Books", "id"))
 	got = toQuery(got.WithAvg("Books", "id"))
-	assert.Len(t, got.conditions.selectSubs, 4)
-	assert.Equal(t, "max", got.conditions.selectSubs[0].function)
-	assert.Equal(t, "min", got.conditions.selectSubs[1].function)
-	assert.Equal(t, "sum", got.conditions.selectSubs[2].function)
-	assert.Equal(t, "avg", got.conditions.selectSubs[3].function)
+	assert.NoError(t, got.conditions.err)
+	assert.Len(t, got.query.State().Columns, 5)
+	assert.Equal(t, "rel_users.*", got.query.State().Columns[0])
+
+	sql, bindings, err := got.compileSelect()
+	assert.NoError(t, err)
+	assert.Equal(t,
+		`select "rel_users".*, (select max("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id") as "books_max_id", (select min("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id") as "books_min_id", (select sum("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id") as "books_sum_id", (select avg("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id") as "books_avg_id" from "rel_users"`,
+		sql,
+	)
+	assert.Empty(t, bindings)
 }
 
 func TestWithExists(t *testing.T) {
-	q := newRelQuery(t)
+	q := newRelQueryWith(t, &relUser{})
 	got := toQuery(q.WithExists("Books", "Roles"))
-	assert.Len(t, got.conditions.selectSubs, 2)
-	assert.Equal(t, "exists", got.conditions.selectSubs[0].function)
-	assert.Equal(t, "exists", got.conditions.selectSubs[1].function)
-	assert.Equal(t, "books_exists", got.conditions.selectSubs[0].alias)
+	assert.NoError(t, got.conditions.err)
+	assert.Len(t, got.query.State().Columns, 3)
+	assert.Equal(t, "rel_users.*", got.query.State().Columns[0])
+
+	sql, bindings, err := got.compileSelect()
+	assert.NoError(t, err)
+	assert.Equal(t,
+		`select "rel_users".*, exists(select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id") as "books_exists", exists(select * from "rel_roles" inner join "rel_user_roles" on "rel_roles"."id" = "rel_user_roles"."rel_role_id" where "rel_users"."id" = "rel_user_roles"."rel_user_id") as "roles_exists" from "rel_users"`,
+		sql,
+	)
+	assert.Empty(t, bindings)
 }
 
 // --- Eager-load queueing ---------------------------------------------------

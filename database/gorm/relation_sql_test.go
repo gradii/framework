@@ -188,44 +188,44 @@ func TestCompileExistenceSubquery_HasOneThrough_SQL(t *testing.T) {
 // compileAggregateSubquery SQL — used by WithCount / WithMax / WithMin / WithSum / WithAvg / WithExists
 // ---------------------------------------------------------------------------
 
-func runAggregateSQL(t *testing.T, sub selectSub) string {
+func runAggregateSQL(t *testing.T, column any, fn string) string {
 	t.Helper()
-	return runAggregateRelationSQL(t, &relUser{}, "Books", sub)
+	return runAggregateRelationSQL(t, &relUser{}, "Books", column, fn)
 }
 
-func runAggregateRelationSQL(t *testing.T, model any, relation string, sub selectSub) string {
+func runAggregateRelationSQL(t *testing.T, model any, relation string, column any, fn string) string {
 	t.Helper()
 	q := newRelQueryWith(t, model)
 	desc, err := relations.ResolveRelation(model, relation)
 	assert.NoError(t, err)
-	inner, err := q.compileAggregateSubquery(desc, sub)
+	inner, err := q.compileAggregateSubquery(desc, column, fn, nil)
 	assert.NoError(t, err)
 	sql, _ := inner.ToSelectSQL()
 	return sql
 }
 
 func TestCompileAggregateSubquery_Count_SQL(t *testing.T) {
-	sql := runAggregateSQL(t, selectSub{relation: "Books", column: "*", function: "count"})
+	sql := runAggregateSQL(t, "*", "count")
 	assert.Equal(t, `select count(*) from "rel_books" where "rel_users"."id" = "rel_books"."user_id"`, sql)
 }
 
 func TestCompileAggregateSubquery_Sum_SQL(t *testing.T) {
-	sql := runAggregateSQL(t, selectSub{relation: "Books", column: "id", function: "sum"})
+	sql := runAggregateSQL(t, "id", "sum")
 	assert.Equal(t, `select sum("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id"`, sql)
 }
 
 func TestCompileAggregateSubquery_Max_SQL(t *testing.T) {
-	sql := runAggregateSQL(t, selectSub{relation: "Books", column: "id", function: "max"})
+	sql := runAggregateSQL(t, "id", "max")
 	assert.Equal(t, `select max("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id"`, sql)
 }
 
 func TestCompileAggregateSubquery_Min_SQL(t *testing.T) {
-	sql := runAggregateSQL(t, selectSub{relation: "Books", column: "id", function: "min"})
+	sql := runAggregateSQL(t, "id", "min")
 	assert.Equal(t, `select min("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id"`, sql)
 }
 
 func TestCompileAggregateSubquery_Avg_SQL(t *testing.T) {
-	sql := runAggregateSQL(t, selectSub{relation: "Books", column: "id", function: "avg"})
+	sql := runAggregateSQL(t, "id", "avg")
 	assert.Equal(t, `select avg("rel_books"."id") from "rel_books" where "rel_users"."id" = "rel_books"."user_id"`, sql)
 }
 
@@ -235,10 +235,10 @@ func TestCompileAggregateSubquery_Avg_SQL(t *testing.T) {
 // F1 withExists('books') -> `exists(select * from "rel_books" where ...)`; F1c
 // withAggregate('books', 'id', 'exists') -> `exists(select "rel_books"."id" from "rel_books" where ...)`.
 func TestCompileAggregateSubquery_Exists_SQL(t *testing.T) {
-	sql := runAggregateSQL(t, selectSub{relation: "Books", column: "*", function: "exists"})
+	sql := runAggregateSQL(t, "*", "exists")
 	assert.Equal(t, `select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id"`, sql)
 
-	sql = runAggregateSQL(t, selectSub{relation: "Books", column: "id", function: "exists"})
+	sql = runAggregateSQL(t, "id", "exists")
 	assert.Equal(t, `select "rel_books"."id" from "rel_books" where "rel_users"."id" = "rel_books"."user_id"`, sql)
 }
 
@@ -247,7 +247,7 @@ func TestCompileAggregateSubquery_Exists_SQL(t *testing.T) {
 // "rel_countries"."id" = "rel_users"."rel_country_id"`, measured against illuminate/database
 // v12.55.1) - the same order the through existence subquery pins.
 func TestCompileAggregateSubquery_HasManyThrough_SQL(t *testing.T) {
-	sql := runAggregateRelationSQL(t, &relCountry{}, "Posts", selectSub{relation: "Posts", column: "*", function: "count"})
+	sql := runAggregateRelationSQL(t, &relCountry{}, "Posts", "*", "count")
 	assert.Equal(t, `select count(*) from "rel_posts" inner join "rel_users" on "rel_users"."id" = "rel_posts"."rel_user_id" where "rel_countries"."id" = "rel_users"."rel_country_id"`, sql)
 }
 
@@ -257,19 +257,19 @@ func TestCompileAggregateSubquery_HasManyThrough_SQL(t *testing.T) {
 // applySubquerySoftDelete left the whole aggregate suite green while only the existence pins
 // failed, so a regression would have silently counted soft-deleted rows.
 func TestCompileAggregateSubquery_FrameworkSoftDeletePredicate(t *testing.T) {
-	sql := runAggregateRelationSQL(t, &relSoftOwner{}, "Books", selectSub{relation: "Books", column: "*", function: "count"})
+	sql := runAggregateRelationSQL(t, &relSoftOwner{}, "Books", "*", "count")
 	assert.Equal(t, `select count(*) from "rel_soft_books" where "rel_soft_owners"."id" = "rel_soft_books"."user_id" and "rel_soft_books"."deleted_at" is null`, sql)
 }
 
 // The same aggregate path for a morph relation must carry both the morph type predicate and the
 // soft-delete predicate.
 func TestCompileAggregateSubquery_MorphFrameworkSoftDeletePredicate(t *testing.T) {
-	sql := runAggregateRelationSQL(t, &relSoftOwner{}, "Houses", selectSub{relation: "Houses", column: "*", function: "count"})
+	sql := runAggregateRelationSQL(t, &relSoftOwner{}, "Houses", "*", "count")
 	assert.Equal(t, `select count(*) from "rel_soft_houses" where "rel_soft_owners"."id" = "rel_soft_houses"."houseable_id" and "rel_soft_houses"."houseable_type" = ? and "rel_soft_houses"."deleted_at" is null`, sql)
 }
 
 // The pin above is exercised end to end through the public WithCount / WithExists entry points, so
-// it covers applySelectSubAggregates too - not only the inner builder.
+// it covers eager WithAggregate select compilation too - not only the inner builder.
 func TestWithCount_FrameworkSoftDeleteRelation(t *testing.T) {
 	q := newRelQueryWith(t, &relSoftOwner{})
 	builder, err := toQuery(q.WithCount("Books")).newBuilder()

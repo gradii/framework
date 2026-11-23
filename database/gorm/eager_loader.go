@@ -379,30 +379,43 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		// column: unquoted, with the related table qualifying it, because the compiler quotes each
 		// segment itself.
 		//
-		// The bucket consumes the class's declared config too: the constrain callback layers over
-		// the caller's entry callback (the order MorphTo::getResultsByType applies them — the
-		// relation's merged constraints first, constrain after). The soft-delete predicate and the
-		// count sub-selects compile against the resolved model, which runRelatedQueryCompiled attaches
-		// from bucketDesc.RelatedModel, so the per-type read carries the type's SoftDeletingScope.
-		bucketEntry := entry
-		if constrain := desc.MorphConstrain[morphType]; constrain != nil {
-			bucketEntry.Callback = chainRelationCallbacks(entry.Callback, constrain)
-		}
+		// Per-type MorphTo stages follow Laravel's MorphTo::getResultsByType order:
+		// (1) replayMacros (OnlyTrashed / WithTrashed) on the type's query,
+		// (2) mergeConstraintsFrom($this->getQuery()) — OnQuery, caller entry.Callback, and
+		//     entry.Columns column selection,
+		// (3) MorphWithCount[morphType] via WithCount, and
+		// (4) MorphConstrain[morphType] after WithCount.
 		counts := desc.MorphWithCount[morphType]
-		rows, qerr := r.runChunkedRelatedQueryCompiled(b.keys, bucketDesc, bucketEntry, []string{ownerKey}, parentModel, func(chunk []any) *OrmBuilder {
+		constrain := desc.MorphConstrain[morphType]
+		var postSelect func(*OrmBuilder) *OrmBuilder
+		if len(counts) > 0 || constrain != nil {
+			postSelect = func(child *OrmBuilder) *OrmBuilder {
+				if len(counts) > 0 {
+					if scoped, ok := child.WithCount(counts...).(*OrmBuilder); ok {
+						child = scoped
+					}
+				}
+				if constrain != nil && child.conditions.err == nil && (child.query == nil || child.query.Error() == nil) {
+					if scoped, ok := ormBuilderOf(constrain(child)); ok {
+						child = scoped
+					}
+				}
+
+				return child
+			}
+		}
+		rows, qerr := r.runChunkedRelatedQueryCompiledWithPost(b.keys, bucketDesc, entry, []string{ownerKey}, parentModel, func(chunk []any) *OrmBuilder {
 			child := r.relatedChild(relatedTable, relatedTable+"."+ownerKey, chunk)
+			child.conditions.model = bucketDesc.RelatedModel
 			switch {
 			case desc.MorphOnlyTrashed:
 				child = child.OnlyTrashed().(*OrmBuilder)
 			case desc.MorphWithTrashed && !desc.MorphWithoutTrashed:
 				child = child.WithTrashed().(*OrmBuilder)
 			}
-			if len(counts) > 0 {
-				child = child.WithCount(counts...).(*OrmBuilder)
-			}
 
 			return child
-		})
+		}, postSelect)
 		if qerr != nil {
 			return qerr
 		}
@@ -472,31 +485,6 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 	}
 
 	return r.recurseNested(allRows, nested)
-}
-
-// chainRelationCallbacks composes the caller's eager-load callback with a per-type constrain
-// callback in application order — the caller's first, the constrain second, the order
-// MorphTo::getResultsByType gives the merged relation constraints (mergeConstraintsFrom) and the
-// constrain callback. A callback that returns a foreign query keeps the builder, the contract
-// runRelatedQueryCompiled pins for a single callback.
-func chainRelationCallbacks(first, second contractsorm.RelationCallback) contractsorm.RelationCallback {
-	if first == nil {
-		return second
-	}
-	if second == nil {
-		return first
-	}
-
-	return func(query contractsorm.Query) contractsorm.Query {
-		if scoped, ok := first(query).(*OrmBuilder); ok {
-			query = scoped
-		}
-		if scoped, ok := second(query).(*OrmBuilder); ok {
-			query = scoped
-		}
-
-		return query
-	}
 }
 
 // morphWithEntriesFor merges a type's MorphWith list into the relation's own nested eager loads —
@@ -672,6 +660,14 @@ func (r *OrmBuilder) runChunkedMany2ManyQueryCompiled(keys []any, desc *relation
 func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any) ([]reflect.Value, []string, error) {
 	child = child.flushWheres()
 
+	// Bind the related model before running OnQuery and the caller's callback — mirroring Laravel's
+	// Relation::noConstraints starting from $related->newQuery() — so model-dependent methods like
+	// WithCount / WhereKey work inside eager callbacks while SoftDeletingScope still evaluates at
+	// compile time and honours any RemoveScope / WithTrashed the callbacks record.
+	if desc.RelatedModel != nil {
+		child = child.Model(desc.RelatedModel).(*OrmBuilder)
+	}
+
 	if scoped, ok := applyOnPivotQueryToQuery(r.queryGrammar, child, desc).(*OrmBuilder); ok {
 		child = scoped
 	}
@@ -686,17 +682,6 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 		if scoped, ok := ormBuilderOf(entry.Callback(r.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
 			child = scoped
 		}
-	}
-
-	// The joined read is a query on the related model - the child the relation read newMany2ManyQuery
-	// builds is bound to desc.RelatedModel - so the related model's soft-delete scope reaches the
-	// eager read the way Laravel's does (oracle, /tmp/eager-softdelete/probe.php E10: the eager read
-	// appends `and "roles"."deleted_at" is null`). The pivot table's own soft-delete field is never
-	// consulted here; that is the relation's OnPivotQuery scope's job. The binding runs after the
-	// callback (so its scopes and removals are visible): RemoveScope(contractsorm.SoftDeletingScope)
-	// or WithTrashed() drops the predicate through applySoftDelete's named-removal gate.
-	if desc.RelatedModel != nil {
-		child = child.Model(desc.RelatedModel).(*OrmBuilder)
 	}
 
 	// The related key survives column pruning, so the model still hydrates its own identity.
@@ -718,7 +703,7 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 		for _, col := range cols {
 			selects = append(selects, col)
 		}
-		child.query.SetSelects(selects)
+		child.query.Select(selects...)
 	}
 
 	statement, bindings, err := child.compileSelect()
@@ -924,10 +909,19 @@ func (r *OrmBuilder) eagerCallbackTarget(child *OrmBuilder, desc *relationDescri
 // protoParent is a fresh instance of the parent model — Laravel's newInstance() — that the relation
 // object handed to entry.Callback is built on, so the callback's relation-level limit / take sees a
 // non-existing parent and caps rows per parent (eagerCallbackTarget).
-func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any) ([]reflect.Value, error) {
+func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
 	// The chunk's IN constraint was written when the child was built; flush anything still queued so
 	// the scopes that follow keep their place, the order Eloquent builds eager-load constraints in.
 	child = child.flushWheres()
+
+	// Bind the related model before running OnQuery and the caller's callback — mirroring Laravel's
+	// Relation::noConstraints starting from $related->newQuery() — so model-dependent methods like
+	// WithCount / WhereKey work inside eager callbacks. Soft-delete scopes (SoftDeletingScope and
+	// SoftDeletableHasManyThrough) and mounted ApplyScope callbacks still evaluate at compile time
+	// so RemoveScope / WithTrashed recorded by the callbacks are honoured.
+	if desc.RelatedModel != nil {
+		child = child.Model(desc.RelatedModel).(*OrmBuilder)
+	}
 
 	// The relation's own scope applies first, and the caller's callback layers on top of it.
 	if desc.OnQuery != nil {
@@ -978,36 +972,6 @@ func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDe
 		child.query.SelectRaw(r.ident(desc.RelatedTable, "*"), nil)
 	}
 
-	// The child reads the related model - the same binding the non-eager relation read installs
-	// through relatedQuery(desc.RelatedModel) - so the model's soft-delete scope reaches the eager
-	// read exactly as Laravel's SoftDeletingScope reaches Relation::noConstraints' new query:
-	// applySoftDelete appends `deleted_at is null` (or `is not null` under onlyTrashed; WithTrashed
-	// drops it). Only the RELATED model is attached here, never the pivot table.
-	//
-	// A soft-deletable THROUGH model is filtered too: Laravel's HasOneOrManyThrough::performJoin
-	// registers a named "SoftDeletableHasManyThrough" global scope - a whereNull on the through
-	// table's deleted-at column - whenever the through model uses SoftDeletes, so the eager read
-	// carries `and "through"."deleted_at" is null` after the related predicate (oracle,
-	// illuminate/database v12.55.1, /tmp/r10/through_softdelete_probe.php N3:
-	// `... where "tusers"."country_id" in (1) and "tposts"."deleted_at" is null and "tusers"."deleted_at"
-	// is null`). loadThrough records the through model's deleted-at column on the child as a soft-delete field
-	// (throughSoftDeleteColumn), kept apart from the through select-list config so the reads that
-	// suppress the alias (pluck / value / exists) keep it, and applyThroughSoftDelete lands the predicate
-	// at compile time; the
-	// mapping read (pivotChild) stays unfiltered, which is inert because the joined related read's
-	// through predicate already excludes a soft-deleted through row's related rows. The through
-	// model's OTHER (user-defined) global scopes do NOT reach the read - performJoin adds only the
-	// soft-delete named scope (oracle, /tmp/r10/through_userscope_probe.php U1).
-	//
-	// It runs after the callback so the callback's scopes and removals are visible:
-	// RemoveScope(contractsorm.SoftDeletingScope) or WithTrashed() drops the built-in soft-delete
-	// predicate through applySoftDelete's named-removal gate, matching the non-eager relation read,
-	// while any builder-local scopes mounted via ApplyScope on the relation's OnQuery or the eager
-	// callback run in withScopesApplied.
-	if desc.RelatedModel != nil {
-		child = child.Model(desc.RelatedModel).(*OrmBuilder)
-	}
-
 	if len(entry.Columns) > 0 {
 		cols := append([]string(nil), entry.Columns...)
 		for _, req := range requiredCols {
@@ -1026,7 +990,13 @@ func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDe
 		for _, col := range cols {
 			selects = append(selects, col)
 		}
-		child.query.SetSelects(selects)
+		child.query.Select(selects...)
+	}
+
+	if postSelect != nil {
+		if scoped := postSelect(child); scoped != nil {
+			child = scoped
+		}
 	}
 
 	statement, bindings, err := child.compileSelect()
@@ -1062,10 +1032,14 @@ func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDe
 // runChunkedRelatedQueryCompiled runs runRelatedQueryCompiled once per chunk of keys and concatenates
 // rows, so a callback's constraints and the column pruning are applied per chunk.
 func (r *OrmBuilder) runChunkedRelatedQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any, buildChild func(chunk []any) *OrmBuilder) ([]reflect.Value, error) {
+	return r.runChunkedRelatedQueryCompiledWithPost(keys, desc, entry, requiredCols, protoParent, buildChild, nil)
+}
+
+func (r *OrmBuilder) runChunkedRelatedQueryCompiledWithPost(keys []any, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any, buildChild func(chunk []any) *OrmBuilder, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
 	chunks := chunkKeys(keys, r.chunkSize())
 	var all []reflect.Value
 	for _, chunk := range chunks {
-		rows, err := r.runRelatedQueryCompiled(buildChild(chunk), desc, entry, requiredCols, protoParent)
+		rows, err := r.runRelatedQueryCompiled(buildChild(chunk), desc, entry, requiredCols, protoParent, postSelect)
 		if err != nil {
 			return nil, err
 		}
@@ -1174,11 +1148,18 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 	for i, col := range columns {
 		sub := r.subqueryBuilder(desc.RelatedTable)
 
-		// ofMany runs its closure against each subquery it builds, so every level carries the
-		// closure's conditions (oracle, illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php
-		// s3: both levels of ofMany(['published_at' => 'max', 'id' => 'max'], fn) read `where "title"
-		// = ?`).
-		constrained, err := r.oneOfManyConstraintQuery(desc, cfg)
+		selectCols := []string{col.aggregate + "(" + r.ident(desc.RelatedTable, col.column) + ") as " + r.ident(col.column+"_aggregate")}
+		for _, prev := range levelCols {
+			selectCols = append(selectCols, "min("+r.ident(desc.RelatedTable, prev)+") as "+r.ident(prev+"_aggregate"))
+		}
+		selectCols = append(selectCols, groupCols...)
+		seedSelect := strings.Join(selectCols, ", ")
+
+		// ofMany runs its closure against each subquery it builds, after addOneOfManySubQueryConstraints
+		// has already seeded the aggregate and group columns, so every level carries the closure's
+		// conditions and any SelectRaw / SelectSub / WithCount / WithExists appends onto seedSelect
+		// without injecting a second <table>.* (oracle, illuminate/database v12.55.1, real sqlite).
+		constrained, err := r.oneOfManyConstraintQuery(desc, cfg, seedSelect)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1228,17 +1209,29 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 			sub.JoinRaw("("+levelSQL+") as "+r.ident(alias)+" on "+strings.Join(on, " and "), levelArgs, "inner")
 		}
 
-		selectCols := []string{col.aggregate + "(" + r.ident(desc.RelatedTable, col.column) + ") as " + r.ident(col.column+"_aggregate")}
-		for _, prev := range levelCols {
-			selectCols = append(selectCols, "min("+r.ident(desc.RelatedTable, prev)+") as "+r.ident(prev+"_aggregate"))
+		// Install the subquery's select columns and select bindings before applySubqueryMountedScopes
+		// runs so any mounted scope calling SelectRaw / WithCount / WithExists appends after the
+		// closure's select expressions and bindings in exact Laravel order.
+		if constrained != nil {
+			from, to := constrained.query.State(), sub.State()
+			to.Columns = append(to.Columns, from.Columns...)
+			if len(from.Bindings["select"]) > 0 {
+				_ = sub.AddBinding(from.Bindings["select"], "select")
+			}
+		} else {
+			sub.SelectRaw(seedSelect, nil)
 		}
-		selectCols = append(selectCols, groupCols...)
-		sub.SelectRaw(strings.Join(selectCols, ", "), nil)
 
 		if len(closureWheres) > 0 {
 			sub.State().Wheres = append(sub.State().Wheres, closureWheres...)
 			_ = sub.AddBinding(closureWhereBinds, "where")
 		}
+
+		// Install the relation's group columns and the closure's group-by, having, order, limit,
+		// offset, and distinct clauses before mounted scopes run, matching Laravel's order:
+		// relation group columns -> closure clauses -> mounted scopes.
+		sub.GroupByRaw(strings.Join(groupCols, ", "), nil)
+		copyOneOfManyClosureClauses(sub, constrained)
 
 		if i == 0 {
 			if eagerKeys != nil {
@@ -1341,21 +1334,6 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 			})
 		}
 
-		sub.GroupByRaw(strings.Join(groupCols, ", "), nil)
-		copyOneOfManyClosureClauses(sub, constrained)
-
-		// withCount / withExists in the closure are the ORM's deferred select expressions: Laravel
-		// adds each correlated subselect to the aggregate subquery when the closure runs, after the
-		// columns already selected there and with its bindings among the select bindings, so the
-		// closure's having can name its alias. They render against the related model the closure's
-		// builder carries, once per level, and a relation that cannot be resolved fails the read
-		// (oracle, illuminate/database v12.55.1, real sqlite,
-		// /Users/dog/.claude/jobs/013c27a0/tmp/ofm/deferred_select_probe.php -> deferred_select_probe.out).
-		if constrained != nil {
-			if err := constrained.applySelectSubAggregates(sub); err != nil {
-				return "", nil, err
-			}
-		}
 		levelSQL, levelArgs = sub.ToSelectSQL()
 		if err := sub.Error(); err != nil {
 			return "", nil, err
@@ -1450,57 +1428,62 @@ func unqualifiedTableName(table string) string {
 	return table
 }
 
-// copyOneOfManyClosureClauses moves what an ofMany closure wrote besides wheres and joins onto an
-// aggregate subquery: Laravel runs the closure on the subquery itself, so its extra group-bys follow
-// the relation's own group column and its havings, orders, limit, offset and distinct all render
-// there (oracle, illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/review_clauses_probe.php
-// o1-o4). A nil constrained (OfMany given no closure) copies nothing.
-//
-// The closure's select expressions follow the subquery's aggregate and group columns, where
-// selectRaw / addSelect append them, and their bindings join the subquery's select bindings, which
-// compile ahead of its join, where and having bindings - so a having or order by can name the alias
-// the closure selected (oracle, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/regression_select_probe.php:
-// `select max("p"."id") as "id_aggregate", "p"."u_id", count(*) + ? as candidate_count ... having
-// candidate_count > ?` binds [10, ..., 11]). The closure builder starts with no columns, so what it
-// holds is only what the closure selected; a Select there appends too, where Laravel's select()
-// would replace the aggregate columns and leave the join without its "<column>_aggregate".
+// copyOneOfManyClosureClauses moves what an ofMany closure wrote besides selects, wheres, and joins
+// onto an aggregate subquery before applySubqueryMountedScopes runs: Laravel runs the closure on
+// the subquery itself, so its extra group-bys follow the relation's own group column and its
+// havings, orders, limit, offset, and distinct all land ahead of any mounted-scope clauses (oracle,
+// illuminate/database v12.55.1, real sqlite). Limit, offset, and distinct are copied only when set
+// by the closure (with cloned pointers/slices) so an unset value never clobbers other clauses or
+// aliases memory. A nil constrained (OfMany given no closure) copies nothing.
 func copyOneOfManyClosureClauses(sub *querybuilder.Builder, constrained *OrmBuilder) {
 	if constrained == nil {
 		return
 	}
 
 	from, to := constrained.query.State(), sub.State()
-	for _, col := range from.Columns {
-		if _, isParentWildcard := col.(deferredParentSelect); isParentWildcard && len(to.Columns) > 0 {
-			continue
-		}
-		to.Columns = append(to.Columns, col)
-	}
 	to.Groups = append(to.Groups, from.Groups...)
 	to.Havings = append(to.Havings, from.Havings...)
 	to.Orders = append(to.Orders, from.Orders...)
-	to.Limit, to.Offset = from.Limit, from.Offset
-	to.Distinct, to.DistinctColumns = from.Distinct, from.DistinctColumns
-	for _, binding := range []string{"select", "groupBy", "having", "order"} {
+	if from.Limit != nil {
+		limit := *from.Limit
+		to.Limit = &limit
+	}
+	if from.Offset != nil {
+		offset := *from.Offset
+		to.Offset = &offset
+	}
+	if from.Distinct {
+		to.Distinct = true
+		if from.DistinctColumns != nil {
+			to.DistinctColumns = append([]any(nil), from.DistinctColumns...)
+		}
+	}
+	for _, binding := range []string{"groupBy", "having", "order"} {
 		_ = sub.AddBinding(from.Bindings[binding], binding)
 	}
 }
 
 // oneOfManyConstraintQuery runs the constraint closures OfMany was given against a fresh builder,
 // the Go stand-in for the aggregate subquery ofMany hands its closure, and returns that builder
-// with what they wrote rendered: a whereHas correlates to the related table and an onlyTrashed
-// writes the related model's "is not null" at its call position, as they would on Laravel's
-// subquery (oracle, illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s5, s6). It
-// returns nil when OfMany was given no closure, and the error a closure's condition carried.
-func (r *OrmBuilder) oneOfManyConstraintQuery(desc *relationDescriptor, cfg *oneOfManyConfig) (*OrmBuilder, error) {
+// with what they wrote rendered: seedSelect populates the aggregate and group columns beforehand
+// (mirroring addOneOfManySubQueryConstraints), a whereHas correlates to the related table, an
+// onlyTrashed writes the related model's "is not null" at its call position, and a withCount /
+// withExists compiles eagerly onto the seeded select list (oracle, illuminate/database v12.55.1,
+// real sqlite). It returns nil when OfMany was given no closure, and the error a closure's
+// condition carried.
+func (r *OrmBuilder) oneOfManyConstraintQuery(desc *relationDescriptor, cfg *oneOfManyConfig, seedSelect string) (*OrmBuilder, error) {
 	if len(cfg.constraints) == 0 {
 		return nil, nil
 	}
 
-	// ofMany hands its closure an Eloquent builder on the related model, so a call that needs the
-	// model when it runs - whereKey, whereKeyNot - resolves against that model.
+	// ofMany hands its closure an Eloquent builder on the related model with the aggregate
+	// subquery's columns already seeded, so calls that inspect the model or existing select list -
+	// whereKey, whereKeyNot, withCount, withExists - resolve directly against that state.
 	constrained := r.fresh()
 	constrained.conditions.model = desc.RelatedModel
+	if seedSelect != "" {
+		constrained.query.SelectRaw(seedSelect, nil)
+	}
 	for _, constraint := range cfg.constraints {
 		if constraint == nil {
 			continue

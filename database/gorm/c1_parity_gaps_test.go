@@ -1838,7 +1838,7 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 		)
 	})
 
-	t.Run("mounted scope inside WhereHas flushes WithCount selectSubs (EXISTS and count >= 2)", func(t *testing.T) {
+	t.Run("mounted scope inside WhereHas compiles WithCount eagerly (EXISTS and count >= 2)", func(t *testing.T) {
 		qExists := newRelQueryWith(t, &c1User{}).
 			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
 				return rel.ApplyScope("wc", func(s contractsorm.Query) contractsorm.Query {
@@ -1956,4 +1956,354 @@ func TestRemediation_TypedNilUnwrapperDoesNotPanic(t *testing.T) {
 		sql,
 	)
 	assert.Equal(t, []any{2}, bindings)
+}
+
+// ---------------------------------------------------------------------------
+// Eager 1:1 Laravel WithAggregate Parity Tests
+// ---------------------------------------------------------------------------
+
+type c1SelfNode struct {
+	ID       uint          `gorm:"column:id;primaryKey;autoIncrement"`
+	ParentID uint          `gorm:"column:parent_id"`
+	Children []*c1SelfNode `gorm:"-"`
+}
+
+func (c1SelfNode) TableName() string { return "c1_self_nodes" }
+
+func (c1SelfNode) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Children": contractsorm.HasMany{
+			Related:    &c1SelfNode{},
+			ForeignKey: "parent_id",
+			LocalKey:   "id",
+		},
+	}
+}
+
+type c1OfmUser struct {
+	ID         uint    `gorm:"column:id;primaryKey;autoIncrement"`
+	LatestPost *c1Post `gorm:"-"`
+}
+
+func (c1OfmUser) TableName() string { return "c1_ofm_users" }
+
+func (c1OfmUser) Relations() map[string]contractsorm.Relation {
+	scopeWithCount := func(q contractsorm.Query) contractsorm.Query {
+		return q.WithCount(contractsorm.RelationCount{
+			Name:  "Comments",
+			Alias: "sc_count",
+			Callback: func(c contractsorm.Query) contractsorm.Query {
+				return c.Where("id", ">", 20)
+			},
+		})
+	}
+	closureSelectAndCount := func(q contractsorm.Query) contractsorm.Query {
+		return q.SelectRaw("? as marker", 9).
+			WithCount(contractsorm.RelationCount{
+				Name:  "Comments",
+				Alias: "fc",
+				Callback: func(c contractsorm.Query) contractsorm.Query {
+					return c.Where("id", ">", 10)
+				},
+			}).
+			Having("fc", ">", 0)
+	}
+	return map[string]contractsorm.Relation{
+		"LatestPost": contractsorm.HasOne{
+			Related:    &c1Post{},
+			ForeignKey: "user_id",
+			LocalKey:   "id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("sc", scopeWithCount).OfMany("id", "max", closureSelectAndCount)
+			},
+		},
+		"LatestMultiPost": contractsorm.HasOne{
+			Related:    &c1Post{},
+			ForeignKey: "user_id",
+			LocalKey:   "id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("sc", scopeWithCount).OfManyColumns([]contractsorm.OfManyColumn{
+					{Column: "views", Aggregate: "max"},
+					{Column: "id", Aggregate: "max"},
+				}, closureSelectAndCount)
+			},
+		},
+		"LatestSelectOverride": contractsorm.HasOne{
+			Related:    &c1Post{},
+			ForeignKey: "user_id",
+			LocalKey:   "id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+					return sub.Select("title").WithCount("Comments")
+				})
+			},
+		},
+	}
+}
+
+func TestWithAggregate_EagerLaravelParity(t *testing.T) {
+	t.Run("WithCount eagerly populates Columns and Select clears columns and select bindings", func(t *testing.T) {
+		q := newRelQueryWith(t, &c1User{}).WithTrashed().
+			WithCount(contractsorm.RelationCount{
+				Name: "Posts",
+				Callback: func(rel contractsorm.Query) contractsorm.Query {
+					return rel.WithTrashed().Where("views", ">", 5)
+				},
+			}).(*OrmBuilder)
+
+		cols := q.query.State().Columns
+		require.Len(t, cols, 2)
+		assert.Equal(t, "c1_users.*", cols[0])
+		expr, ok := cols[1].(querybuilder.Expression)
+		require.True(t, ok, "aggregate subselect should be a compiled querybuilder.Expression")
+		assert.Equal(t, `(select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "views" > ?) as "posts_count"`, expr.Value)
+		assert.Equal(t, []any{5}, q.query.State().Bindings["select"])
+
+		// Select replaces both the columns and the select bindings immediately (Laravel select()).
+		q.Select("id")
+		assert.Equal(t, []any{"id"}, q.query.State().Columns)
+		assert.Empty(t, q.query.State().Bindings["select"])
+
+		sql, bindings, err := q.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select "id" from "c1_users"`, sql)
+		assert.Empty(t, bindings)
+	})
+
+	t.Run("WithCount AddSelect SelectSub SelectRaw in any interleaving order", func(t *testing.T) {
+		// Order 1: WithCount -> AddSelect -> SelectSub -> SelectRaw
+		q1 := newRelQueryWith(t, &c1User{}).WithTrashed().(*OrmBuilder)
+		q1.WithCount(contractsorm.RelationCount{
+			Name:  "Posts",
+			Alias: "p_cnt",
+			Callback: func(rel contractsorm.Query) contractsorm.Query {
+				return rel.WithTrashed().Where("category", "a")
+			},
+		})
+		q1.query.AddSelect("name")
+		q1.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+			return sub.Table("c1_posts").Select("title").Where("category", "b")
+		}, "sub_title")
+		q1.SelectRaw("? as tag", "c")
+
+		sql1, bindings1, err := q1.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select "c1_users".*, (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "category" = ?) as "p_cnt", "name", (select "title" from "c1_posts" where "category" = ?) as "sub_title", ? as tag from "c1_users"`,
+			sql1,
+		)
+		assert.Equal(t, []any{"a", "b", "c"}, bindings1)
+
+		// Order 2: SelectRaw -> WithCount -> SelectSub -> AddSelect
+		q2 := newRelQueryWith(t, &c1User{}).WithTrashed().(*OrmBuilder)
+		q2.SelectRaw("? as tag", "x")
+		q2.WithCount(contractsorm.RelationCount{
+			Name:  "Posts",
+			Alias: "p_cnt",
+			Callback: func(rel contractsorm.Query) contractsorm.Query {
+				return rel.WithTrashed().Where("category", "y")
+			},
+		})
+		q2.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+			return sub.Table("c1_posts").Select("title").Where("category", "z")
+		}, "sub_title")
+		q2.query.AddSelect("id")
+
+		sql2, bindings2, err := q2.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select ? as tag, (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "category" = ?) as "p_cnt", (select "title" from "c1_posts" where "category" = ?) as "sub_title", "id" from "c1_users"`,
+			sql2,
+		)
+		assert.Equal(t, []any{"x", "y", "z"}, bindings2)
+
+		// Order 3: SelectSub -> AddSelect -> SelectRaw -> WithExists -> WithCount
+		q3 := newRelQueryWith(t, &c1User{}).WithTrashed().(*OrmBuilder)
+		q3.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+			return sub.Table("c1_posts").Select("title").Where("category", "m")
+		}, "sub_title")
+		q3.query.AddSelect("id")
+		q3.SelectRaw("? as tag", "n")
+		q3.WithExists("Posts")
+		q3.WithCount(contractsorm.RelationCount{
+			Name:  "Posts",
+			Alias: "p_cnt",
+			Callback: func(rel contractsorm.Query) contractsorm.Query {
+				return rel.WithTrashed().Where("category", "o")
+			},
+		})
+
+		sql3, bindings3, err := q3.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select (select "title" from "c1_posts" where "category" = ?) as "sub_title", "id", ? as tag, exists(select * from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_exists", (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "category" = ?) as "p_cnt" from "c1_users"`,
+			sql3,
+		)
+		assert.Equal(t, []any{"m", "n", "o"}, bindings3)
+	})
+
+	t.Run("WithCount plus Clone independence", func(t *testing.T) {
+		base := newRelQueryWith(t, &c1User{}).WithTrashed().
+			WithCount(contractsorm.RelationCount{
+				Name:  "Posts",
+				Alias: "base_count",
+				Callback: func(rel contractsorm.Query) contractsorm.Query {
+					return rel.WithTrashed().Where("views", ">", 1)
+				},
+			}).(*OrmBuilder)
+
+		branchA := base.Clone().(*OrmBuilder)
+		branchA.WithCount(contractsorm.RelationCount{
+			Name:  "Posts",
+			Alias: "branch_a_count",
+			Callback: func(rel contractsorm.Query) contractsorm.Query {
+				return rel.WithTrashed().Where("views", ">", 10)
+			},
+		})
+
+		branchB := base.Clone().(*OrmBuilder)
+		branchB.Select("id")
+
+		sqlBase, bindingsBase, err := base.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select "c1_users".*, (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "views" > ?) as "base_count" from "c1_users"`, sqlBase)
+		assert.Equal(t, []any{1}, bindingsBase)
+
+		sqlA, bindingsA, err := branchA.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select "c1_users".*, (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "views" > ?) as "base_count", (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "views" > ?) as "branch_a_count" from "c1_users"`, sqlA)
+		assert.Equal(t, []any{1, 10}, bindingsA)
+
+		sqlB, bindingsB, err := branchB.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, `select "id" from "c1_users"`, sqlB)
+		assert.Empty(t, bindingsB)
+	})
+
+	t.Run("WithCount on self-relation compiled twice keeps identical SQL and alias", func(t *testing.T) {
+		q := newRelQueryWith(t, &c1SelfNode{}).WithCount("Children").(*OrmBuilder)
+
+		sql1, bindings1, err := q.compileSelect()
+		require.NoError(t, err)
+		sql2, bindings2, err := q.compileSelect()
+		require.NoError(t, err)
+
+		assert.Equal(t, sql1, sql2, "repeated compilation must keep the exact same laravel_reserved_N alias")
+		assert.Equal(t, bindings1, bindings2)
+		assert.Contains(t, sql1, `from "c1_self_nodes" as "laravel_reserved_`)
+		assert.Contains(t, sql1, `as "children_count" from "c1_self_nodes"`)
+	})
+
+	t.Run("WithCount with custom Table plus Model mirrors Laravel from.*", func(t *testing.T) {
+		qCustom := newRelQuery(t).Table("custom_users").Model(&c1User{}).WithTrashed().WithCount("Posts").(*OrmBuilder)
+		sqlCustom, bindingsCustom, err := qCustom.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select "custom_users".*, (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_count" from "custom_users"`,
+			sqlCustom,
+		)
+		assert.Empty(t, bindingsCustom)
+
+		qAlias := newRelQuery(t).Table("c1_users as u").Model(&c1User{}).WithTrashed().WithCount("Posts").(*OrmBuilder)
+		sqlAlias, bindingsAlias, err := qAlias.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select "c1_users" as "u.*", (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_count" from "c1_users" as "u"`,
+			sqlAlias,
+		)
+		assert.Empty(t, bindingsAlias)
+
+		// Table prefix applies once to table.* and inner tables, never to the aggregate alias.
+		qPrefixed := newRelQuery(t)
+		qPrefixed.queryGrammar = querybuilder.NewBaseGrammar("pre_")
+		qPrefixed.query = querybuilder.NewBuilder(qPrefixed.queryGrammar)
+		qPrefixed.Table("custom_users").Model(&c1User{}).WithTrashed().WithCount("Posts").WithExists("Posts")
+		sqlPrefixed, bindingsPrefixed, err := qPrefixed.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select "pre_custom_users".*, (select count(*) from "pre_c1_posts" where "pre_c1_users"."id" = "pre_c1_posts"."user_id" and "pre_c1_posts"."deleted_at" is null) as "posts_count", exists(select * from "pre_c1_posts" where "pre_c1_users"."id" = "pre_c1_posts"."user_id" and "pre_c1_posts"."deleted_at" is null) as "posts_exists" from "pre_custom_users"`,
+			sqlPrefixed,
+		)
+		assert.Empty(t, bindingsPrefixed)
+	})
+
+	t.Run("WithCount and WithExists preserve the first error in multi-call chains", func(t *testing.T) {
+		qCount := newRelQueryWith(t, &c1User{}).WithCount("Missing", "Posts").(*OrmBuilder)
+		require.Error(t, qCount.conditions.err)
+		assert.ErrorIs(t, qCount.conditions.err, errors.OrmRelationNotFound)
+		assert.ErrorContains(t, qCount.conditions.err, "Missing")
+		assert.Empty(t, qCount.query.State().Columns)
+		_, _, err := qCount.compileSelect()
+		assert.ErrorIs(t, err, errors.OrmRelationNotFound)
+
+		qCountBadSecond := newRelQueryWith(t, &c1User{}).WithCount("Missing", 123).(*OrmBuilder)
+		assert.ErrorIs(t, qCountBadSecond.conditions.err, errors.OrmRelationNotFound)
+
+		qExists := newRelQueryWith(t, &c1User{}).WithExists("Missing", "Posts").(*OrmBuilder)
+		require.Error(t, qExists.conditions.err)
+		assert.ErrorIs(t, qExists.conditions.err, errors.OrmRelationNotFound)
+		assert.ErrorContains(t, qExists.conditions.err, "Missing")
+		assert.Empty(t, qExists.query.State().Columns)
+	})
+
+	t.Run("WithCount without Model returns OrmQueryEmptyRelation", func(t *testing.T) {
+		q := newRelQuery(t).WithCount("Posts").(*OrmBuilder)
+		require.Error(t, q.conditions.err)
+		assert.ErrorIs(t, q.conditions.err, errors.OrmQueryEmptyRelation)
+		assert.Empty(t, q.query.State().Columns)
+
+		_, _, err := q.compileSelect()
+		assert.ErrorIs(t, err, errors.OrmQueryEmptyRelation)
+	})
+
+	t.Run("WithCount followed by Count compiles count(*) and keeps having derived-table selects", func(t *testing.T) {
+		qPlain := newRelQueryWith(t, &c1User{}).WithTrashed().WithCount("Posts").(*OrmBuilder)
+		sqlPlain, bindingsPlain, err := qPlain.compileAggregate("count", countColumns(qPlain))
+		require.NoError(t, err)
+		assert.Equal(t, `select count(*) as aggregate from "c1_users"`, sqlPlain)
+		assert.Empty(t, bindingsPlain)
+
+		qHaving := newRelQueryWith(t, &c1User{}).WithTrashed().WithCount("Posts").GroupBy("id").Having("posts_count", ">", 0).(*OrmBuilder)
+		sqlHaving, bindingsHaving, err := qHaving.compileAggregate("count", countColumns(qHaving))
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select count(*) as aggregate from (select "c1_users".*, (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_count" from "c1_users" group by "id" having "posts_count" > ?) as "temp_table"`,
+			sqlHaving,
+		)
+		assert.Equal(t, []any{0}, bindingsHaving)
+	})
+
+	t.Run("OfMany closure combining SelectRaw plus WithCount plus mounted scope WithCount preserves column and binding order", func(t *testing.T) {
+		rel, ok := ormBuilderOf(newRelQueryWith(t, &c1OfmUser{}).Related(&c1OfmUser{ID: 7}, "LatestPost"))
+		require.True(t, ok)
+		sql, bindings, err := rel.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select "c1_posts".*, (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "sc_count" from "c1_posts" inner join (select max("c1_posts"."id") as "id_aggregate", "c1_posts"."user_id", ? as marker, (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "fc", (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "sc_count" from "c1_posts" where "c1_posts"."user_id" = ? and "c1_posts"."user_id" is not null and "c1_posts"."deleted_at" is null group by "c1_posts"."user_id" having "fc" > ?) as "latest_post" on "latest_post"."id_aggregate" = "c1_posts"."id" and "latest_post"."user_id" = "c1_posts"."user_id" where "c1_posts"."user_id" = ? and "c1_posts"."user_id" is not null and "c1_posts"."deleted_at" is null`,
+			sql,
+		)
+		assert.Equal(t, []any{20, 9, 10, 20, uint(7), 0, uint(7)}, bindings)
+
+		// Multi-level OfManyColumns keeps both levels' closure and mounted-scope select columns and bindings in order.
+		relMulti, ok := ormBuilderOf(newRelQueryWith(t, &c1OfmUser{}).Related(&c1OfmUser{ID: 7}, "LatestMultiPost"))
+		require.True(t, ok)
+		sqlMulti, bindingsMulti, err := relMulti.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select "c1_posts".*, (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "sc_count" from "c1_posts" inner join (select max("c1_posts"."id") as "id_aggregate", min("c1_posts"."views") as "views_aggregate", "c1_posts"."user_id", ? as marker, (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "fc", (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "sc_count" from "c1_posts" inner join (select max("c1_posts"."views") as "views_aggregate", "c1_posts"."user_id", ? as marker, (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "fc", (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id" and "id" > ?) as "sc_count" from "c1_posts" where "c1_posts"."user_id" = ? and "c1_posts"."user_id" is not null and "c1_posts"."deleted_at" is null group by "c1_posts"."user_id" having "fc" > ?) as "latest_multi_post" on "latest_multi_post"."views_aggregate" = "c1_posts"."views" and "latest_multi_post"."user_id" = "c1_posts"."user_id" where "c1_posts"."deleted_at" is null group by "c1_posts"."user_id" having "fc" > ?) as "latest_multi_post" on "latest_multi_post"."id_aggregate" = "c1_posts"."id" and "latest_multi_post"."views_aggregate" = "c1_posts"."views" and "latest_multi_post"."user_id" = "c1_posts"."user_id" where "c1_posts"."user_id" = ? and "c1_posts"."user_id" is not null and "c1_posts"."deleted_at" is null`,
+			sqlMulti,
+		)
+		assert.Equal(t, []any{20, 9, 10, 20, 9, 10, 20, uint(7), 0, 0, uint(7)}, bindingsMulti)
+
+		// OfMany closure calling Select replaces seeded columns, and subsequent WithCount appends without re-injecting table.*.
+		relOverride, ok := ormBuilderOf(newRelQueryWith(t, &c1OfmUser{}).Related(&c1OfmUser{ID: 7}, "LatestSelectOverride"))
+		require.True(t, ok)
+		sqlOverride, bindingsOverride, err := relOverride.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t,
+			`select "c1_posts".* from "c1_posts" inner join (select "title", (select count(*) from "c1_comments" where "c1_posts"."id" = "c1_comments"."post_id") as "comments_count" from "c1_posts" where "c1_posts"."user_id" = ? and "c1_posts"."user_id" is not null and "c1_posts"."deleted_at" is null group by "c1_posts"."user_id") as "latest_select_override" on "latest_select_override"."id_aggregate" = "c1_posts"."id" and "latest_select_override"."user_id" = "c1_posts"."user_id" where "c1_posts"."user_id" = ? and "c1_posts"."user_id" is not null and "c1_posts"."deleted_at" is null`,
+			sqlOverride,
+		)
+		assert.Equal(t, []any{uint(7), uint(7)}, bindingsOverride)
+	})
 }

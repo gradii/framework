@@ -271,15 +271,15 @@ func (r *OrmBuilder) Value(column string, dest any) error {
 	return nil
 }
 
-// compileOnceWithColumns compiles a select with columns installed only when r carries neither an
-// explicit select list nor queued selectSubs — mirroring Laravel's Query\Builder::onceWithColumns.
+// compileOnceWithColumns compiles a select with columns installed only when r carries no explicit
+// select list — mirroring Laravel's Query\Builder::onceWithColumns (is_null($this->columns)).
 // When r is not owned, the original select list and select bindings are restored immediately after
 // compilation so the receiver is never mutated and zero clones occur on unscoped queries.
 func (r *OrmBuilder) compileOnceWithColumns(columns []any) (string, []any, error) {
 	query := r
 	var restore func()
 
-	if query.query.Selects() == nil && len(query.conditions.selectSubs) == 0 {
+	if query.query.Selects() == nil {
 		if query.owned {
 			query.query.SetSelects(columns)
 			_ = query.query.SetBindings(nil, "select")
@@ -399,9 +399,9 @@ func (r *OrmBuilder) queryColumnValue(dest any, column string, statement string,
 // lives only for this statement, so the query can still be executed afterwards (oracle,
 // illuminate/database v12.55.1, executed against sqlite: select('name')->pluck('email') compiles
 // `select "name" from "users"`; `$q->pluck('email'); $q->pluck('name')` compiles `select "email"
-// from "users"` then `select "name" from "users"`). A queued selectSub — a WithCount / WithMax
-// and the like — counts as an installed select list, because withAggregate wrote `from.*` and the
-// subselect into the columns before pluck ran (oracle: withCount('posts')->pluck('email') compiles
+// from "users"` then `select "name" from "users"`). A WithCount / WithMax and the like counts as
+// an installed select list too, because WithAggregate already wrote `from.*` and the subselect into
+// the columns before pluck ran (oracle: withCount('posts')->pluck('email') compiles
 // `select "users".*, (select count(*) ...) as "posts_count" from "users"`). The fold matches
 // pluckFromArrayColumn, reading a row's columns by name, and a key equal to the column reuses the
 // value (Laravel's onceWithColumns collapses that pair to a one-column select). dest receives the

@@ -98,8 +98,7 @@ func TestCompileAggregateSubquery_Count(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	desc, err := relations.ResolveRelation(&relUser{}, "Books")
 	assert.NoError(t, err)
-	sub := selectSub{relation: "Books", column: "*", function: "count"}
-	inner, err := q.compileAggregateSubquery(desc, sub)
+	inner, err := q.compileAggregateSubquery(desc, "*", "count", nil)
 	assert.NoError(t, err)
 	sql, _ := inner.ToSelectSQL()
 	assert.Contains(t, sql, "count(*)")
@@ -109,8 +108,7 @@ func TestCompileAggregateSubquery_Sum(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	desc, err := relations.ResolveRelation(&relUser{}, "Books")
 	assert.NoError(t, err)
-	sub := selectSub{relation: "Books", column: "id", function: "sum"}
-	inner, err := q.compileAggregateSubquery(desc, sub)
+	inner, err := q.compileAggregateSubquery(desc, "id", "sum", nil)
 	assert.NoError(t, err)
 	sql, _ := inner.ToSelectSQL()
 	assert.Contains(t, sql, "sum(")
@@ -120,8 +118,7 @@ func TestCompileAggregateSubquery_Exists(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	desc, err := relations.ResolveRelation(&relUser{}, "Books")
 	assert.NoError(t, err)
-	sub := selectSub{relation: "Books", column: "*", function: "exists"}
-	inner, err := q.compileAggregateSubquery(desc, sub)
+	inner, err := q.compileAggregateSubquery(desc, "*", "exists", nil)
 	assert.NoError(t, err)
 	assert.NotNil(t, inner)
 }

@@ -654,7 +654,7 @@ func TestValueScopeProvidedSelectListMatchesTheOracle(t *testing.T) {
 // "Taylor" back; a scope doing limit(0) compiles `select "users"."email" from "users" limit 0` and
 // answers null).
 // TestValueSelectSubsAreAnInstalledSelectListMatchesTheOracle pins the onceWithColumns guard's
-// selectSubs half on the Value/ValueOrFail read: withCount put `from.*` and the subselect into
+// aggregate-select half on the Value/ValueOrFail read: withCount put `from.*` and the subselect into
 // Laravel's select list before the read ran, so the single column is never installed and the
 // statement keeps the aggregate list (oracle, illuminate/database v12.55.1, executed against
 // sqlite, /tmp/pluck-verify/oracle_scope_repin2.php: withCount('posts')->value('users.email') and

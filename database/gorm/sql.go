@@ -8,7 +8,6 @@ import (
 
 	contractsdriver "github.com/gradii/framework/contracts/database/driver"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
-	"github.com/gradii/framework/database/gorm/relations"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/errors"
@@ -101,6 +100,9 @@ func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, [
 	if err != nil {
 		return "", nil, err
 	}
+	if function == "count" && len(columns) == 0 {
+		columns = countColumnsFromSelects(builder.Selects())
+	}
 
 	// Mirror Builder::aggregate() in place on the single owned clone: with neither unions nor
 	// havings, drop the select list and its bindings so a subselect binding cannot outnumber the
@@ -112,10 +114,12 @@ func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, [
 			builder.State().Bindings["select"] = []any{}
 		}
 	} else if function == "count" {
-		selected := selectStringColumns(builder.Selects())
-		if len(selected) == 1 {
-			if fields := strings.Fields(selected[0]); len(fields) > 1 {
-				builder.SetSelects([]any{fields[0]})
+		selects := builder.Selects()
+		if len(selects) == 1 {
+			if col, ok := selects[0].(string); ok && !strings.HasSuffix(col, ".*") {
+				if fields := strings.Fields(col); len(fields) > 1 {
+					builder.SetSelects([]any{fields[0]})
+				}
 			}
 		}
 	}
@@ -248,139 +252,6 @@ func (r *OrmBuilder) compileUpdateScoped(values map[string]any, byDest bool) (st
 	return sql, bindings, nil
 }
 
-// hasDeferredSelect reports whether a select list holds a deferred parent-wildcard or aggregate
-// subselect marker waiting to be resolved at compile time.
-func hasDeferredSelect(columns []any) bool {
-	for _, col := range columns {
-		switch col.(type) {
-		case deferredParentSelect, *deferredSelectSub:
-			return true
-		}
-	}
-	return false
-}
-
-// applySelectSubAggregates resolves queued WithCount / WithMax / WithExists and similar aggregate
-// sub-selects onto builder.
-//
-// When WithAggregate queued markers directly into builder.State().Columns and
-// builder.State().Bindings["select"], each marker (including deferredParentSelect for `<table>.*`)
-// is replaced in place so column order and select-binding order match interleaved SelectSub /
-// SelectRaw calls — mirroring Laravel's withAggregate(). Each alias is the one fixed when the
-// sub-select was queued - a "rel as alias" rename, the explicit alias of a
-// contractsorm.RelationCount, or aggregateAlias' Str::snake derivation - so the column comes back
-// under the name the caller expects and the connector renders lowercase `as`, the way
-// Builder::selectSub emits it.
-func (r *OrmBuilder) applySelectSubAggregates(builder *querybuilder.Builder) error {
-	state := builder.State()
-	hasMarkers := hasDeferredSelect(state.Columns)
-	if len(r.conditions.selectSubs) == 0 && !hasMarkers {
-		return nil
-	}
-
-	parent := r.parentModel()
-	if parent == nil {
-		return errors.OrmQueryEmptyRelation
-	}
-
-	renderedCols := make(map[int]querybuilder.Expression, len(r.conditions.selectSubs))
-	renderedBindings := make(map[int][]any, len(r.conditions.selectSubs))
-	renderedPresent := make(map[int]bool, len(r.conditions.selectSubs))
-
-	for i, sub := range r.conditions.selectSubs {
-		desc, err := relations.ResolveRelation(parent, sub.relation)
-		if err != nil {
-			return err
-		}
-
-		inner, err := r.compileAggregateSubquery(desc, sub)
-		if err != nil {
-			return err
-		}
-		if inner == nil {
-			continue
-		}
-
-		subquery, bindings := inner.ToSelectSQL()
-		if err := inner.Error(); err != nil {
-			return err
-		}
-
-		alias := sub.alias
-		if alias == "" {
-			columnValue, _ := aggregateColumnValue(sub.column)
-			alias = aggregateAlias(sub.relation, sub.function, columnValue)
-		}
-
-		expr := "(" + subquery + ") as " + r.ident(alias)
-		if sub.function == "exists" {
-			expr = existsSelectExpression(r.dbConfig.Driver, subquery, r.ident(alias))
-		}
-		renderedCols[i] = querybuilder.Expression{Value: expr}
-		renderedBindings[i] = bindings
-		renderedPresent[i] = true
-	}
-
-	if hasMarkers {
-		resolvedIdx := make(map[int]bool, len(r.conditions.selectSubs))
-		outCols := make([]any, 0, len(state.Columns))
-		for _, col := range state.Columns {
-			switch marker := col.(type) {
-			case deferredParentSelect:
-				if table := r.parentTable(parent); table != "" {
-					outCols = append(outCols, querybuilder.Expression{Value: r.ident(table, "*")})
-				}
-			case *deferredSelectSub:
-				resolvedIdx[marker.index] = true
-				if renderedPresent[marker.index] {
-					outCols = append(outCols, renderedCols[marker.index])
-				}
-			default:
-				outCols = append(outCols, col)
-			}
-		}
-		state.Columns = outCols
-
-		inBindings := state.Bindings["select"]
-		outBindings := make([]any, 0, len(inBindings))
-		for _, b := range inBindings {
-			if marker, ok := b.(*deferredSelectSub); ok {
-				if renderedPresent[marker.index] {
-					outBindings = append(outBindings, renderedBindings[marker.index]...)
-				}
-				continue
-			}
-			outBindings = append(outBindings, b)
-		}
-		state.Bindings["select"] = outBindings
-
-		for i := range r.conditions.selectSubs {
-			if resolvedIdx[i] || !renderedPresent[i] {
-				continue
-			}
-			builder.SelectRaw(renderedCols[i].Value, renderedBindings[i])
-		}
-	} else {
-		if len(builder.Selects()) == 0 {
-			if table := r.parentTable(parent); table != "" {
-				builder.SelectRaw(r.ident(table, "*"), nil)
-			}
-		}
-		for i := range r.conditions.selectSubs {
-			if !renderedPresent[i] {
-				continue
-			}
-			builder.SelectRaw(renderedCols[i].Value, renderedBindings[i])
-		}
-	}
-
-	if builder == r.query {
-		r.conditions.selectSubs = nil
-	}
-
-	return nil
-}
-
 // existsSelectExpression renders a withExists column. Laravel's withAggregate emits the same text on
 // every grammar (QueriesRelationships.php:925-929, vendor v12.55.1):
 //
@@ -463,7 +334,6 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 		return scoped.compileBuilder(mode, forceClone)
 	}
 
-	needsSelectSubs := len(r.conditions.selectSubs) > 0 || hasDeferredSelect(r.query.State().Columns)
 	needsDeferred := containsDeferredWhere(r.query.State().Wheres)
 	needsThroughSD := r.needsThroughSoftDelete()
 	needsRelSelect := mode == compileModeSelect && r.needsSelectRewrite()
@@ -471,7 +341,7 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 
 	builder := r.query
 	if !r.owned {
-		if forceClone || needsSelectSubs || needsDeferred || needsThroughSD || needsRelSelect || needsGrammarClone {
+		if forceClone || needsDeferred || needsThroughSD || needsRelSelect || needsGrammarClone {
 			builder = r.query.Clone()
 		} else {
 			var restore func()
@@ -490,12 +360,6 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 
 	if err := r.applyTable(builder); err != nil {
 		return nil, nil, err
-	}
-
-	if needsSelectSubs {
-		if err := r.applySelectSubAggregates(builder); err != nil {
-			return nil, nil, err
-		}
 	}
 
 	// The deferred entries still in the where list - the ones a user scope wrote, regrouped with

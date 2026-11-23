@@ -313,9 +313,9 @@ func TestOfManyClosureRegression_SelectClauses(t *testing.T) {
 }
 
 func TestOfManyClosureRegression_DeferredSelectAggregates(t *testing.T) {
-	// WithCount/WithExists are deferred ORM select expressions. They must join the
-	// aggregate's existing columns without injecting a second p.* selection. These
-	// statements and bindings match Illuminate Database v12.55.1 on SQLite.
+	// WithCount/WithExists are eager ORM aggregate sub-select expressions appended onto
+	// the aggregate subquery's seeded select list without injecting a second p.* selection.
+	// These statements and bindings match Illuminate Database v12.55.1 on SQLite.
 	for _, test := range []struct {
 		relation string
 		sql      string

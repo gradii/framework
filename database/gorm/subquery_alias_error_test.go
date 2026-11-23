@@ -362,8 +362,20 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 		})
 	}
 
-	t.Run("subquery scope error does not poison outer query conditions.err", func(t *testing.T) {
-		q := node().WithCount(contractsorm.RelationCount{
+	t.Run("deferred subquery scope error does not poison outer query conditions.err", func(t *testing.T) {
+		q := node().WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
+			return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+				return s.OrderBy("id", "invalid")
+			})
+		}).(*OrmBuilder)
+
+		_, _, err := q.compileSelect()
+		require.ErrorIs(t, err, errors.QueryOrderDirectionInvalid)
+		assert.NoError(t, q.conditions.err, "subquery compilation errors must not mutate the outer query")
+
+		// Eager WithCount on a clone records the error on the clone without poisoning the base query.
+		base := node()
+		cloned := base.Clone().WithCount(contractsorm.RelationCount{
 			Name: "Children",
 			Callback: func(q contractsorm.Query) contractsorm.Query {
 				return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
@@ -371,9 +383,8 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 				})
 			},
 		}).(*OrmBuilder)
-
-		_, _, err := q.compileSelect()
+		_, _, err = cloned.compileSelect()
 		require.ErrorIs(t, err, errors.QueryOrderDirectionInvalid)
-		assert.NoError(t, q.conditions.err, "subquery compilation errors must not mutate the outer query")
+		assert.NoError(t, base.conditions.err, "eager WithCount error on clone must not poison base query")
 	})
 }
