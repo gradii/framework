@@ -2836,7 +2836,7 @@ func TestIntegration_ModelIgnoredByGlobalScopeCanBeRefreshed(t *testing.T) {
 	user := integrationOmittingUser{ID: 1, Email: "taylorotwell@gmail.com"}
 	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
 
-	// The model's global scope hides the row from a scoped read...
+	// The mounted scope hides the row from a scoped read...
 	hidden := integrationOmittingUser{}
 	require.NoError(t, cloneRelationQuery(t, query).Model(&integrationOmittingUser{}).
 		ApplyScope("omit_taylor", integrationOmittingUserScope).Where("id", 1).First(&hidden))

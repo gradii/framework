@@ -23,7 +23,8 @@ import (
 // pivot-aware relation read instead — the statement $relation->pluck($relatedPivotKey) compiles —
 // with every call-time wherePivot clause riding along (see database/gorm/relations/many2many.go's
 // AllRelatedIds for the documented divergence: the join drops orphan pivot rows and applies the
-// related model's global scopes, Laravel's pivot statement has neither).
+// relation builder's scopes (and the related model's SoftDeletingScope); Laravel's pivot statement
+// has neither).
 //
 // The corpus's fixture carries the divergence's discriminating row: its three pivot rows are
 // tag_id 1 (flag empty), tag_id 2 (flag 'exclude') and tag_id 3 (flag empty) while the tags table holds

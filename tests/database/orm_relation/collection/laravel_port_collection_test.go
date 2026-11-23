@@ -369,7 +369,7 @@ func TestCollection_QueueableRelationshipsIgnoreCollectionKeys(t *testing.T) {
 
 func TestCollection_EmptyCollectionStayEmptyOnFresh(t *testing.T) {
 	// Asserts fresh() on an empty collection returns an equal empty collection.
-	t.Skip("our ORM diverges: the Go collection has no fresh() -- OrmBuilder.Fresh resets a query builder, and there is no model-collection reload (oracle: an empty Eloquent collection's fresh() returns an equal empty Eloquent Collection)")
+	t.Skip("our ORM diverges: the Go collection has no fresh() -- OrmBuilder.Fresh reloads a single model, and there is no model-collection reload (oracle: an empty Eloquent collection's fresh() returns an equal empty Eloquent Collection)")
 }
 
 func TestCollection_CanConvertCollectionOfModelsToEloquentQueryBuilder(t *testing.T) {

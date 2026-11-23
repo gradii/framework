@@ -266,8 +266,8 @@ func (m *belongsToManyRelationQuery) UpdateExistingPivotOrFail(id any, attrs map
 // "taggables"."tag_id" where "taggables"."taggable_id" = ? and "taggables"."taggable_type" = ?`,
 // modulo the join rendering shared by every relation read in the port), carrying every call-time
 // wherePivot clause already recorded on this object. Documented divergence: the join drops pivot
-// rows whose related row is missing and applies the related model's global scopes, where Laravel's
-// pivot statement has neither.
+// rows whose related row is missing and applies the relation builder's scopes (and the related
+// model's SoftDeletingScope), where Laravel's pivot statement has neither.
 func (m *belongsToManyRelationQuery) AllRelatedIds(dest any) error {
 	return m.Builder.Pluck(m.info.PivotRelatedRef.ForeignColumn, dest)
 }

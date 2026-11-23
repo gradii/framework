@@ -67,7 +67,7 @@ const (
 
 	builderSkipPHPOnlyDynamicRelation = "PHP-only assertion (no Go equivalent): resolveRelationUsing() registers a relation on the model at runtime; Go relations are declared statically in the model's Relations() map"
 
-	builderSkipPHPOnlyGlobalScope = "PHP-only assertion (no Go equivalent): addGlobalScope()/removal mutates a class-static registry between the builder's creation and its compilation; a Go model's GlobalScopes() is consulted at compile time, so the mid-test registration swap cannot be reproduced"
+	builderSkipPHPOnlyGlobalScope = "PHP-only assertion (no Go equivalent): addGlobalScope()/removal mutates a class-static registry between the builder's creation and its compilation; Go models have no class-static global-scope registry (scopes mount per builder via ApplyScope/RemoveScope, with only SoftDeletingScope automatic), so the mid-test registration swap cannot be reproduced"
 
 	builderSkipPHPOnlyWithCasts = "PHP-only assertion (no Go equivalent): mergeCasts is PHP cast declaration on the model; Go models carry concrete field types and there is no cast registry to merge into"
 

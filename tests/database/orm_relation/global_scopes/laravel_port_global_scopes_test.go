@@ -315,7 +315,7 @@ func TestGlobalScopes_GlobalScopeCanBeRemoved(t *testing.T) {
 
 	// Laravel: $model->newQuery()->withoutGlobalScope(ActiveScope::class) pins
 	//   select * from "table"  (bindings [], oracle). In Go the scope's identity is its
-	//GlobalScopes() name, so the class is removed by the name "ActiveScope".
+	// ApplyScope name, so the scope is removed by the name "ActiveScope".
 	unscoped := globalScopesTestModel{}
 	scoped := func(q contractsorm.Query) contractsorm.Query {
 		return q.ApplyScope("ActiveScope", globalScopesActiveScope).RemoveScope("ActiveScope")
