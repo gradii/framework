@@ -171,6 +171,19 @@ type QueryWithRelations interface {
 	// whereAttachedTo called with a collection: every model's key joins the list the existence
 	// subquery matches against the related table's key.
 	WhereAttachedToCollection(related any, relation ...string) Query
+	// WhereMorphedTo constrains the query to rows whose MorphTo relation points to the given model,
+	// slice of models (homogeneous or heterogeneous), model reflect.Type, morph type string, or nil
+	// (morph_type IS NULL). Mirrors Laravel's QueriesRelationships::whereMorphedTo.
+	WhereMorphedTo(relation string, model any) Query
+	// OrWhereMorphedTo is WhereMorphedTo with an "or" conjunction. Mirrors orWhereMorphedTo.
+	OrWhereMorphedTo(relation string, model any) Query
+	// WhereNotMorphedTo constrains the query to rows whose MorphTo relation does not point to the
+	// given model, slice of models, model reflect.Type, or morph type string, using null-safe
+	// equality (<=> / IS on SQLite) so rows with NULL morph_type are preserved. Mirrors
+	// QueriesRelationships::whereNotMorphedTo.
+	WhereNotMorphedTo(relation string, model any) Query
+	// OrWhereNotMorphedTo is WhereNotMorphedTo with an "or" conjunction. Mirrors orWhereNotMorphedTo.
+	OrWhereNotMorphedTo(relation string, model any) Query
 }
 
 // RelationCount is an entry accepted by WithCount that pairs a relation name with an optional

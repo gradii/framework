@@ -1,11 +1,16 @@
 package gorm
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
+	"github.com/gradii/framework/database/orm/morphmap"
+	querybuilder "github.com/gradii/framework/database/query"
+	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/errors"
 )
 
@@ -126,6 +131,304 @@ func (r *OrmBuilder) whereBelongsTo(related any, relation []string, or bool) con
 	}
 
 	return r.WhereIn(column, keys)
+}
+
+// WhereMorphedTo constrains the query to rows whose MorphTo relation points to the given model,
+// slice of models (homogeneous or heterogeneous), model reflect.Type, morph type string, or nil
+// (morph_type IS NULL). Mirrors Laravel's QueriesRelationships::whereMorphedTo.
+func (r *OrmBuilder) WhereMorphedTo(relation string, model any) contractsorm.Query {
+	return r.whereMorphedTo(relation, model, false, false)
+}
+
+// OrWhereMorphedTo is WhereMorphedTo with an "or" conjunction. Mirrors orWhereMorphedTo.
+func (r *OrmBuilder) OrWhereMorphedTo(relation string, model any) contractsorm.Query {
+	return r.whereMorphedTo(relation, model, true, false)
+}
+
+// WhereNotMorphedTo constrains the query to rows whose MorphTo relation does not point to the
+// given model, slice of models, model reflect.Type, or morph type string, using null-safe equality
+// (<=> / IS on SQLite) so rows with NULL morph_type are preserved. Mirrors whereNotMorphedTo.
+func (r *OrmBuilder) WhereNotMorphedTo(relation string, model any) contractsorm.Query {
+	return r.whereMorphedTo(relation, model, false, true)
+}
+
+// OrWhereNotMorphedTo is WhereNotMorphedTo with an "or" conjunction. Mirrors orWhereNotMorphedTo.
+func (r *OrmBuilder) OrWhereNotMorphedTo(relation string, model any) contractsorm.Query {
+	return r.whereMorphedTo(relation, model, true, true)
+}
+
+func (r *OrmBuilder) whereMorphedTo(relation string, model any, or bool, not bool) contractsorm.Query {
+	parent := r.parentModel()
+	if parent == nil {
+		return r.withError(errors.OrmQueryInvalidModel.Args("nil"))
+	}
+
+	desc, err := relations.ResolveRelation(parent, relation)
+	if err != nil {
+		return r.withError(err)
+	}
+	if desc.Kind != relKindMorphTo {
+		return r.withError(errors.OrmWhereMorphedToNotMorphTo.Args(relation, modelName(parent)))
+	}
+
+	qualifier := r.tableQualifier(desc.ParentTable)
+	typeCol := qualifier + "." + desc.MorphTypeColumn
+	idCol := qualifier + "." + desc.MorphIDColumn
+
+	if isNilMorphedTarget(model) {
+		if not {
+			return r.withError(errors.OrmWhereMorphedToEmpty)
+		}
+		if or {
+			return r.OrWhereNull(typeCol)
+		}
+		return r.WhereNull(typeCol)
+	}
+
+	if morphType, ok, err := resolveMorphedClassArg(model); ok {
+		if err != nil {
+			return r.withError(err)
+		}
+		switch {
+		case not && or:
+			return r.OrWhereNot(typeCol, "<=>", morphType)
+		case not:
+			return r.WhereNot(typeCol, "<=>", morphType)
+		case or:
+			return r.OrWhere(typeCol, "=", morphType)
+		default:
+			return r.Where(typeCol, "=", morphType)
+		}
+	}
+
+	models, err := morphedModels(model)
+	if err != nil {
+		return r.withError(err)
+	}
+	if len(models) == 0 {
+		return r.withError(errors.OrmWhereMorphedToEmpty)
+	}
+
+	groupOrder := make([]string, 0, len(models))
+	groupKeys := make(map[string][]any, len(models))
+	for _, m := range models {
+		morphClass, err := resolveMorphedModelClass(m)
+		if err != nil {
+			return r.withError(err)
+		}
+		key, err := readMorphedModelKey(r, m)
+		if err != nil {
+			return r.withError(err)
+		}
+		if _, exists := groupKeys[morphClass]; !exists {
+			groupOrder = append(groupOrder, morphClass)
+		}
+		groupKeys[morphClass] = append(groupKeys[morphClass], key)
+	}
+
+	outerBoolean := core.BooleanAnd
+	typeOp := "="
+	switch {
+	case not && or:
+		outerBoolean = core.BooleanOrNot
+		typeOp = "<=>"
+	case not:
+		outerBoolean = core.BooleanAndNot
+		typeOp = "<=>"
+	case or:
+		outerBoolean = core.BooleanOr
+	}
+
+	r.query.WhereNested(func(outer *querybuilder.Builder) *querybuilder.Builder {
+		for _, morphClass := range groupOrder {
+			mc := morphClass
+			keys := groupKeys[mc]
+			outer.WhereNested(func(inner *querybuilder.Builder) *querybuilder.Builder {
+				inner.Where(typeCol, typeOp, mc)
+				inner.WhereIn(idCol, keys, core.BooleanAnd, false)
+				return inner
+			}, core.BooleanOr)
+		}
+		return outer
+	}, outerBoolean)
+
+	return r
+}
+
+// isNilMorphedTarget reports whether model is untyped nil or a typed-nil pointer to a struct.
+// A typed-nil slice (e.g. []*Post(nil)) returns false so it is treated as an empty collection.
+func isNilMorphedTarget(model any) bool {
+	if model == nil {
+		return true
+	}
+	rv := reflect.ValueOf(model)
+	return rv.Kind() == reflect.Pointer && rv.IsNil() && rv.Type().Elem().Kind() == reflect.Struct
+}
+
+// resolveMorphedClassArg resolves class-only targets (string or reflect.Type) into a morph type
+// string. Returns ok=false for model instances and collections.
+func resolveMorphedClassArg(model any) (string, bool, error) {
+	switch target := model.(type) {
+	case string:
+		return resolveMorphedString(target), true, nil
+	case reflect.Type:
+		morphType, err := resolveMorphedType(target)
+		return morphType, true, err
+	default:
+		return "", false, nil
+	}
+}
+
+// resolveMorphedString maps a class/table string through the registered morph map when it is not
+// already a registered alias, mirroring Laravel's in_array/array_search lookup on Relation::morphMap.
+func resolveMorphedString(s string) string {
+	if s == "" || morphmap.Find(s) != nil {
+		return s
+	}
+	all := morphmap.All()
+	if len(all) == 0 {
+		return s
+	}
+	aliases := make([]string, 0, len(all))
+	for alias := range all {
+		aliases = append(aliases, alias)
+	}
+	slices.Sort(aliases)
+	for _, alias := range aliases {
+		typ := all[alias]
+		if typ == nil {
+			continue
+		}
+		if typeClassName(typ) == s || typ.String() == s {
+			return alias
+		}
+		if table, err := tableNameFor(reflect.New(typ).Interface()); err == nil && table == s {
+			return alias
+		}
+	}
+	return s
+}
+
+func resolveMorphedType(t reflect.Type) (string, error) {
+	if t == nil {
+		return "", errors.OrmWhereMorphedToEmpty
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return "", errors.OrmQueryInvalidModel.Args(t.String())
+	}
+	return resolveMorphedModelClass(reflect.New(t).Interface())
+}
+
+func resolveMorphedModelClass(model any) (string, error) {
+	if alias, ok, err := relations.ResolveMorphAlias(model); err != nil {
+		return "", err
+	} else if ok {
+		return alias, nil
+	}
+	return tableNameFor(model)
+}
+
+// readMorphedModelKey reads each target model's primary key (falling back to "id" only when no
+// primary key is declared), mirroring Laravel's `$models->map->getKey()` in
+// QueriesRelationships::whereMorphedTo / whereNotMorphedTo.
+func readMorphedModelKey(r *OrmBuilder, model any) (any, error) {
+	schema, err := parseSchema(model)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		field *schemaField
+		ok    bool
+	)
+	if len(schema.PrimaryFields) > 0 {
+		field = schema.PrimaryFields[0]
+		ok = true
+	} else {
+		field, ok = schema.FieldsByDBName["id"]
+	}
+	if !ok {
+		return nil, errors.OrmRelationUnsupported.Args("", schema.Name, "no owner key field for id")
+	}
+	rv := reflect.ValueOf(model)
+	if rv.Kind() == reflect.Pointer {
+		rv = rv.Elem()
+	}
+	val, _ := field.ValueOf(r.ctx, rv)
+	return val, nil
+}
+
+func typeClassName(t reflect.Type) string {
+	if t.PkgPath() == "" {
+		return t.String()
+	}
+	return t.PkgPath() + "." + t.Name()
+}
+
+// morphedModels flattens a model, pointer to model, or homogeneous/heterogeneous slice or array of
+// models into a slice of non-nil struct pointers.
+func morphedModels(related any) ([]any, error) {
+	if related == nil {
+		return nil, nil
+	}
+	rv := reflect.ValueOf(related)
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			if k := rv.Type().Elem().Kind(); k == reflect.Slice || k == reflect.Array {
+				return nil, nil
+			}
+			return nil, errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", related))
+		}
+		if rv.Elem().Kind() == reflect.Struct {
+			return []any{related}, nil
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() {
+	case reflect.Struct:
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(rv)
+		return []any{ptr.Interface()}, nil
+	case reflect.Slice, reflect.Array:
+		models := make([]any, 0, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			elem := rv.Index(i)
+			for elem.Kind() == reflect.Interface {
+				if elem.IsNil() {
+					break
+				}
+				elem = elem.Elem()
+			}
+			if !elem.IsValid() || (elem.Kind() == reflect.Interface && elem.IsNil()) {
+				continue
+			}
+			switch elem.Kind() {
+			case reflect.Pointer:
+				if elem.Type().Elem().Kind() != reflect.Struct {
+					return nil, errors.OrmQueryInvalidModel.Args(elem.Type().String())
+				}
+				if elem.IsNil() {
+					continue
+				}
+				models = append(models, elem.Interface())
+			case reflect.Struct:
+				if elem.CanAddr() {
+					models = append(models, elem.Addr().Interface())
+				} else {
+					ptr := reflect.New(elem.Type())
+					ptr.Elem().Set(elem)
+					models = append(models, ptr.Interface())
+				}
+			default:
+				return nil, errors.OrmQueryInvalidModel.Args(elem.Type().String())
+			}
+		}
+		return models, nil
+	default:
+		return nil, errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", related))
+	}
 }
 
 // relatedModels flattens the argument whereBelongsTo accepts: a model, a pointer to one, or a slice

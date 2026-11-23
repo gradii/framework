@@ -16,13 +16,13 @@ import (
 // What remains falls into three groups:
 //   - ORM state: the model and destination, the eager loads, the mounted scopes and removals, the
 //     write-path filters (omit, pendingAttributes) and switches (useWritePdo, withoutEvents,
-//     withoutTimestamps, withoutTouch, withTrashed, onlyTrashed), and the
+//     withoutTimestamps, withoutTouch, withTrashed, withoutTrashed, onlyTrashed), and the
 //     error a rejected condition carries;
 //   - deferred, model-dependent select expressions: selectSubs (WithCount and the like), rendered
 //     at compile time when the parent model is known;
 //   - relation shaping: oneOfMany, throughRead and pivotRead, which rewrite a relation read.
 //
-// The model-dependent where clauses - an OnlyTrashed predicate and a Has / WhereHas / DoesntHave
+// The model-dependent where clauses - a WithoutTrashed / OnlyTrashed predicate and a Has / WhereHas / DoesntHave
 // existence clause - are not here either: each is a deferred entry in the builder's one where list
 // at its call position (deferredWhere), rendered in place on the statement's copy.
 //
@@ -82,12 +82,14 @@ type Conditions struct {
 	// model-update branch they share in the ORM does; the model-update touch hook skips
 	// touchOwners while it is set.
 	withoutTouch bool
-	// withTrashed and onlyTrashed are the scope-removal switches the soft-delete predicate answers
-	// to: WithTrashed removes SoftDeletingScope, and OnlyTrashed removes it too - Laravel's macro is
-	// withoutGlobalScope then whereNotNull. The "is not null" each OnlyTrashed call writes is not a
-	// switch: it is a deferred where entry at the call's position (deferredWhere).
-	withTrashed bool
-	onlyTrashed bool
+	// withTrashed, withoutTrashed, and onlyTrashed are the scope-removal switches the soft-delete
+	// predicate answers to: WithTrashed removes SoftDeletingScope, and WithoutTrashed / OnlyTrashed
+	// remove it too - Laravel's macros are withoutGlobalScope then whereNull / whereNotNull. The
+	// "is null" / "is not null" each WithoutTrashed / OnlyTrashed call writes is not a switch: it is
+	// a deferred where entry at the call's position (deferredWhere).
+	withTrashed    bool
+	withoutTrashed bool
+	onlyTrashed    bool
 	// existenceAlias is set on a whereHas callback's builder when the existence level it scopes
 	// aliased its table (getRelationExistenceQueryForSelfRelation renames the related model's table
 	// to the laravel_reserved_N hash): the existence entries the callback deferred then correlate to
@@ -210,6 +212,19 @@ type selectSub struct {
 	callback contractsorm.RelationCallback
 }
 
+// deferredParentSelect marks the column slot where WithAggregate / WithCount prepended `<table>.*`
+// because the query had no explicit columns at call time (mirroring Laravel's
+// `if (is_null($this->query->columns)) { $this->query->select([$this->query->from.'.*']); }`).
+// Resolved in place at compile time once the parent model/table is known.
+type deferredParentSelect struct{}
+
+// deferredSelectSub marks the exact column and "select" binding slot of one queued selectSub
+// (index into Conditions.selectSubs) inside OrmBuilder.query.State(), preserving call order and
+// binding order with interleaved SelectSub / SelectRaw calls.
+type deferredSelectSub struct {
+	index int
+}
+
 // deferredWhere is the payload of one deferred where entry (core.WhereDeferredType): a clause the
 // query writes at call time, the way Laravel writes it onto $this->wheres, but can only render once
 // the model it addresses is known - which a Go query may learn from the destination of the read
@@ -230,9 +245,10 @@ type selectSub struct {
 // Laravel a where closure's builder always carries the enclosing builder's model; the Go form can
 // name it only inside the closure, and the clause then renders against it (scopeFor). nil otherwise.
 type deferredWhere struct {
-	onlyTrashed bool
-	relation    relationExistence
-	model       any
+	onlyTrashed    bool
+	withoutTrashed bool
+	relation       relationExistence
+	model          any
 }
 
 // relationExistence describes a deferred relationship existence/absence condition: the payload of a

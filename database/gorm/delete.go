@@ -98,16 +98,17 @@ func (r *OrmBuilder) hasWhereConditions(builder *querybuilder.Builder, hadDeferr
 		hadDeferredConstraint || r.conditions.raw != nil
 }
 
-// holdsDeferredConstraint reports whether a where list holds a deferred existence entry, or a nested
-// group holding any deferred entry, at its top level.
+// holdsDeferredConstraint reports whether a where list holds a deferred existence entry, directly or
+// inside a nested group. OnlyTrashed and WithoutTrashed entries are excluded because on models
+// without the framework's soft-delete type they render nothing and constrain no rows.
 func holdsDeferredConstraint(wheres []core.Where) bool {
 	for _, where := range wheres {
 		switch {
 		case where.Type == core.WhereDeferredType:
-			if payload, ok := where.Value.(*deferredWhere); ok && !payload.onlyTrashed {
+			if payload, ok := where.Value.(*deferredWhere); ok && !payload.onlyTrashed && !payload.withoutTrashed {
 				return true
 			}
-		case where.Type == core.WhereNestedType && where.Query != nil && containsDeferredWhere(where.Query.State().Wheres):
+		case where.Type == core.WhereNestedType && where.Query != nil && holdsDeferredConstraint(where.Query.State().Wheres):
 			return true
 		}
 	}

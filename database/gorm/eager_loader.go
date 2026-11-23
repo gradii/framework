@@ -1470,7 +1470,12 @@ func copyOneOfManyClosureClauses(sub *querybuilder.Builder, constrained *OrmBuil
 	}
 
 	from, to := constrained.query.State(), sub.State()
-	to.Columns = append(to.Columns, from.Columns...)
+	for _, col := range from.Columns {
+		if _, isParentWildcard := col.(deferredParentSelect); isParentWildcard && len(to.Columns) > 0 {
+			continue
+		}
+		to.Columns = append(to.Columns, col)
+	}
 	to.Groups = append(to.Groups, from.Groups...)
 	to.Havings = append(to.Havings, from.Havings...)
 	to.Orders = append(to.Orders, from.Orders...)

@@ -24,15 +24,15 @@ import contractsorm "github.com/gradii/framework/contracts/database/orm"
 // replayMacros 418-424); each also applies immediately through when(true, callback). The Go engine consumes the
 // family as declaration metadata — contractsorm.MorphTo.WithTrashed / WithoutTrashed / OnlyTrashed
 // — applied by database/gorm to the per-bucket eager queries (loadMorphTo) and to the object-path
-// read (newMorphToQuery). The object needs no declared methods for WithTrashed / OnlyTrashed: the
-// promoted Query methods mutate the wrapped builder in place (OrmBuilder.setConditions mutates its
-// receiver), which is the immediate half for the instance form (oracle v12.55.1, executed,
-// /tmp/morphport-probes/trashed.php: the default read compiles `... and "mpt_posts"."deleted_at"
-// is null`; `$comment->commentable()->withTrashed()->first()` drops it and resolves a soft-deleted
-// target; `->onlyTrashed()` compiles `is not null`). WithoutTrashed is a recorded residue: the Go
-// default read already is withoutTrashed, and clearing a withTrashed / onlyTrashed flag previously
-// applied on one builder has no entry point in the frozen Query surface (the declaration's
-// WithoutTrashed field covers the eager-side exclusion the Go eager default does not apply).
+// read (newMorphToQuery). The object needs no declared methods for WithTrashed / WithoutTrashed /
+// OnlyTrashed: the promoted Query methods mutate the wrapped builder in place
+// (OrmBuilder.setConditions mutates its receiver), which is the immediate half for the instance
+// form (oracle v12.55.1, executed, /tmp/morphport-probes/trashed.php: the default read compiles
+// `... and "mpt_posts"."deleted_at" is null`; `$comment->commentable()->withTrashed()->first()`
+// drops it and resolves a soft-deleted target; `->onlyTrashed()` compiles `is not null`;
+// `->withoutTrashed()` removes SoftDeletingScope and writes an explicit `is null`). The
+// declaration's WithoutTrashed field covers the eager-side override when MorphTo.WithTrashed is
+// also declared.
 //
 // GetDictionary(). Recorded residue: the Go eager dictionary is loader-private by design —
 // loadMorphTo buckets parents into local maps and keeps no relation-object state to expose

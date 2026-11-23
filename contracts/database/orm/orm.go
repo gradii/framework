@@ -429,6 +429,10 @@ type Query interface {
 	Select(columns ...string) Query
 	// SelectRaw specifies a raw SQL query for selecting fields.
 	SelectRaw(query any, args ...any) Query
+	// SelectSub adds a subselect expression aliased as `as`, mirroring Laravel's
+	// Builder::selectSub: query may be an ORM Query, an ORM/query builder closure, a
+	// *query.Builder, or a raw SQL string.
+	SelectSub(query any, as string) Query
 	// SharedLock locks the selected rows in the table.
 	SharedLock() Query
 	// Sum calculates the sum of a column's values and populates the destination object.
@@ -598,6 +602,11 @@ type Query interface {
 	WithoutTimestamps(callback func() error) error
 	// WithTrashed allows soft deleted models to be included in the results.
 	WithTrashed() Query
+	// WithoutTrashed restricts the results to non-soft-deleted models, mirroring Laravel's
+	// SoftDeletes::withoutTrashed: SoftDeletingScope is removed and replaced by an explicit
+	// "deleted_at is null" predicate at the call position, so calling WithoutTrashed after
+	// WithTrashed restores the non-deleted filter.
+	WithoutTrashed() Query
 	// OnlyTrashed restricts the results to the soft deleted models, mirroring Laravel's
 	// SoftDeletes::onlyTrashed: the automatic "not deleted" predicate is dropped and replaced by a
 	// "deleted_at is not null" one.

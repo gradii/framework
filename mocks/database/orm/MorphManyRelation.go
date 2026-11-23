@@ -6120,6 +6120,55 @@ func (_c *MorphManyRelation_OrWhereJsonLength_Call) RunAndReturn(run func(string
 	return _c
 }
 
+// OrWhereMorphedTo provides a mock function with given fields: relation, model
+func (_m *MorphManyRelation) OrWhereMorphedTo(relation string, model interface{}) orm.Query {
+	ret := _m.Called(relation, model)
+
+	if len(ret) == 0 {
+		panic("no return value specified for OrWhereMorphedTo")
+	}
+
+	var r0 orm.Query
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+		r0 = rf(relation, model)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.Query)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_OrWhereMorphedTo_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'OrWhereMorphedTo'
+type MorphManyRelation_OrWhereMorphedTo_Call struct {
+	*mock.Call
+}
+
+// OrWhereMorphedTo is a helper method to define mock.On call
+//   - relation string
+//   - model interface{}
+func (_e *MorphManyRelation_Expecter) OrWhereMorphedTo(relation interface{}, model interface{}) *MorphManyRelation_OrWhereMorphedTo_Call {
+	return &MorphManyRelation_OrWhereMorphedTo_Call{Call: _e.mock.On("OrWhereMorphedTo", relation, model)}
+}
+
+func (_c *MorphManyRelation_OrWhereMorphedTo_Call) Run(run func(relation string, model interface{})) *MorphManyRelation_OrWhereMorphedTo_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(interface{}))
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_OrWhereMorphedTo_Call) Return(_a0 orm.Query) *MorphManyRelation_OrWhereMorphedTo_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_OrWhereMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *MorphManyRelation_OrWhereMorphedTo_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // OrWhereNot provides a mock function with given fields: query, args
 func (_m *MorphManyRelation) OrWhereNot(query interface{}, args ...interface{}) orm.Query {
 	var _ca []interface{}
@@ -6274,6 +6323,55 @@ func (_c *MorphManyRelation_OrWhereNotIn_Call) Return(_a0 orm.Query) *MorphManyR
 }
 
 func (_c *MorphManyRelation_OrWhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *MorphManyRelation_OrWhereNotIn_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// OrWhereNotMorphedTo provides a mock function with given fields: relation, model
+func (_m *MorphManyRelation) OrWhereNotMorphedTo(relation string, model interface{}) orm.Query {
+	ret := _m.Called(relation, model)
+
+	if len(ret) == 0 {
+		panic("no return value specified for OrWhereNotMorphedTo")
+	}
+
+	var r0 orm.Query
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+		r0 = rf(relation, model)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.Query)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_OrWhereNotMorphedTo_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'OrWhereNotMorphedTo'
+type MorphManyRelation_OrWhereNotMorphedTo_Call struct {
+	*mock.Call
+}
+
+// OrWhereNotMorphedTo is a helper method to define mock.On call
+//   - relation string
+//   - model interface{}
+func (_e *MorphManyRelation_Expecter) OrWhereNotMorphedTo(relation interface{}, model interface{}) *MorphManyRelation_OrWhereNotMorphedTo_Call {
+	return &MorphManyRelation_OrWhereNotMorphedTo_Call{Call: _e.mock.On("OrWhereNotMorphedTo", relation, model)}
+}
+
+func (_c *MorphManyRelation_OrWhereNotMorphedTo_Call) Run(run func(relation string, model interface{})) *MorphManyRelation_OrWhereNotMorphedTo_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(interface{}))
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_OrWhereNotMorphedTo_Call) Return(_a0 orm.Query) *MorphManyRelation_OrWhereNotMorphedTo_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_OrWhereNotMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *MorphManyRelation_OrWhereNotMorphedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -7636,6 +7734,55 @@ func (_c *MorphManyRelation_SelectRaw_Call) Return(_a0 orm.Query) *MorphManyRela
 }
 
 func (_c *MorphManyRelation_SelectRaw_Call) RunAndReturn(run func(interface{}, ...interface{}) orm.Query) *MorphManyRelation_SelectRaw_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SelectSub provides a mock function with given fields: query, as
+func (_m *MorphManyRelation) SelectSub(query interface{}, as string) orm.Query {
+	ret := _m.Called(query, as)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SelectSub")
+	}
+
+	var r0 orm.Query
+	if rf, ok := ret.Get(0).(func(interface{}, string) orm.Query); ok {
+		r0 = rf(query, as)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.Query)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_SelectSub_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SelectSub'
+type MorphManyRelation_SelectSub_Call struct {
+	*mock.Call
+}
+
+// SelectSub is a helper method to define mock.On call
+//   - query interface{}
+//   - as string
+func (_e *MorphManyRelation_Expecter) SelectSub(query interface{}, as interface{}) *MorphManyRelation_SelectSub_Call {
+	return &MorphManyRelation_SelectSub_Call{Call: _e.mock.On("SelectSub", query, as)}
+}
+
+func (_c *MorphManyRelation_SelectSub_Call) Run(run func(query interface{}, as string)) *MorphManyRelation_SelectSub_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_SelectSub_Call) Return(_a0 orm.Query) *MorphManyRelation_SelectSub_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_SelectSub_Call) RunAndReturn(run func(interface{}, string) orm.Query) *MorphManyRelation_SelectSub_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -9767,6 +9914,55 @@ func (_c *MorphManyRelation_WhereKeyNot_Call) RunAndReturn(run func(interface{})
 	return _c
 }
 
+// WhereMorphedTo provides a mock function with given fields: relation, model
+func (_m *MorphManyRelation) WhereMorphedTo(relation string, model interface{}) orm.Query {
+	ret := _m.Called(relation, model)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WhereMorphedTo")
+	}
+
+	var r0 orm.Query
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+		r0 = rf(relation, model)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.Query)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_WhereMorphedTo_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WhereMorphedTo'
+type MorphManyRelation_WhereMorphedTo_Call struct {
+	*mock.Call
+}
+
+// WhereMorphedTo is a helper method to define mock.On call
+//   - relation string
+//   - model interface{}
+func (_e *MorphManyRelation_Expecter) WhereMorphedTo(relation interface{}, model interface{}) *MorphManyRelation_WhereMorphedTo_Call {
+	return &MorphManyRelation_WhereMorphedTo_Call{Call: _e.mock.On("WhereMorphedTo", relation, model)}
+}
+
+func (_c *MorphManyRelation_WhereMorphedTo_Call) Run(run func(relation string, model interface{})) *MorphManyRelation_WhereMorphedTo_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(interface{}))
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_WhereMorphedTo_Call) Return(_a0 orm.Query) *MorphManyRelation_WhereMorphedTo_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_WhereMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *MorphManyRelation_WhereMorphedTo_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WhereNone provides a mock function with given fields: columns, args
 func (_m *MorphManyRelation) WhereNone(columns []string, args ...interface{}) orm.Query {
 	var _ca []interface{}
@@ -9980,6 +10176,55 @@ func (_c *MorphManyRelation_WhereNotIn_Call) Return(_a0 orm.Query) *MorphManyRel
 }
 
 func (_c *MorphManyRelation_WhereNotIn_Call) RunAndReturn(run func(interface{}, interface{}) orm.Query) *MorphManyRelation_WhereNotIn_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WhereNotMorphedTo provides a mock function with given fields: relation, model
+func (_m *MorphManyRelation) WhereNotMorphedTo(relation string, model interface{}) orm.Query {
+	ret := _m.Called(relation, model)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WhereNotMorphedTo")
+	}
+
+	var r0 orm.Query
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+		r0 = rf(relation, model)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.Query)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_WhereNotMorphedTo_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WhereNotMorphedTo'
+type MorphManyRelation_WhereNotMorphedTo_Call struct {
+	*mock.Call
+}
+
+// WhereNotMorphedTo is a helper method to define mock.On call
+//   - relation string
+//   - model interface{}
+func (_e *MorphManyRelation_Expecter) WhereNotMorphedTo(relation interface{}, model interface{}) *MorphManyRelation_WhereNotMorphedTo_Call {
+	return &MorphManyRelation_WhereNotMorphedTo_Call{Call: _e.mock.On("WhereNotMorphedTo", relation, model)}
+}
+
+func (_c *MorphManyRelation_WhereNotMorphedTo_Call) Run(run func(relation string, model interface{})) *MorphManyRelation_WhereNotMorphedTo_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(interface{}))
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_WhereNotMorphedTo_Call) Return(_a0 orm.Query) *MorphManyRelation_WhereNotMorphedTo_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_WhereNotMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *MorphManyRelation_WhereNotMorphedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -11202,6 +11447,53 @@ func (_c *MorphManyRelation_WithoutTimestamps_Call) Return(_a0 error) *MorphMany
 }
 
 func (_c *MorphManyRelation_WithoutTimestamps_Call) RunAndReturn(run func(func() error) error) *MorphManyRelation_WithoutTimestamps_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithoutTrashed provides a mock function with no fields
+func (_m *MorphManyRelation) WithoutTrashed() orm.Query {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutTrashed")
+	}
+
+	var r0 orm.Query
+	if rf, ok := ret.Get(0).(func() orm.Query); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.Query)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_WithoutTrashed_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutTrashed'
+type MorphManyRelation_WithoutTrashed_Call struct {
+	*mock.Call
+}
+
+// WithoutTrashed is a helper method to define mock.On call
+func (_e *MorphManyRelation_Expecter) WithoutTrashed() *MorphManyRelation_WithoutTrashed_Call {
+	return &MorphManyRelation_WithoutTrashed_Call{Call: _e.mock.On("WithoutTrashed")}
+}
+
+func (_c *MorphManyRelation_WithoutTrashed_Call) Run(run func()) *MorphManyRelation_WithoutTrashed_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutTrashed_Call) Return(_a0 orm.Query) *MorphManyRelation_WithoutTrashed_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutTrashed_Call) RunAndReturn(run func() orm.Query) *MorphManyRelation_WithoutTrashed_Call {
 	_c.Call.Return(run)
 	return _c
 }

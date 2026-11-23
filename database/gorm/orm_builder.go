@@ -1743,7 +1743,7 @@ func (r *OrmBuilder) Join(query string, args ...any) contractsorm.Query {
 	}
 
 	var first, operator, second any
-	first = args[0]
+	first = r.adaptJoinCallback(args[0])
 	if len(args) > 1 {
 		operator = args[1]
 	}
@@ -1754,6 +1754,109 @@ func (r *OrmBuilder) Join(query string, args ...any) contractsorm.Query {
 	r.query.Join(query, first, operator, second, "inner", false)
 
 	return r
+}
+
+// adaptJoinCallback translates an ORM join callback (func(contractsorm.Query) contractsorm.Query,
+// contractsorm.RelationCallback, void func(contractsorm.Query), or native
+// func(*querybuilder.Builder) *querybuilder.Builder) into database/query's join clause callback so
+// ORM callers can build structured `inner join ... on ...` conditions without importing
+// database/query, while propagating join-clause errors and guarding against typed-nil callbacks.
+func (r *OrmBuilder) adaptJoinCallback(first any) any {
+	var cb func(contractsorm.Query) contractsorm.Query
+	switch fn := first.(type) {
+	case func(contractsorm.Query) contractsorm.Query:
+		if fn == nil {
+			return nil
+		}
+		cb = fn
+	case contractsorm.RelationCallback:
+		if fn == nil {
+			return nil
+		}
+		cb = fn
+	case func(contractsorm.Query):
+		if fn == nil {
+			return nil
+		}
+		cb = func(q contractsorm.Query) contractsorm.Query {
+			fn(q)
+			return q
+		}
+	case func(*querybuilder.Builder) *querybuilder.Builder:
+		if fn == nil {
+			return nil
+		}
+		return func(j *querybuilder.Builder) *querybuilder.Builder {
+			res := fn(j)
+			if res != nil {
+				if err := res.Error(); err != nil {
+					r.query.SetError(err)
+				}
+				copyJoinBuilderClauses(j, res)
+			}
+			if err := j.Error(); err != nil {
+				r.query.SetError(err)
+			}
+			return j
+		}
+	default:
+		return first
+	}
+
+	return func(j *querybuilder.Builder) *querybuilder.Builder {
+		joinQuery := r.fresh()
+		joinQuery.query = j
+		res := cb(joinQuery)
+		target := joinQuery
+		if res != nil {
+			if isTypedNil(res) {
+				r.query.SetError(errors.QuerySubqueryTypeInvalid)
+				return j
+			}
+			unwrapped, ok := ormBuilderOf(res)
+			if !ok || unwrapped == nil {
+				r.query.SetError(errors.QuerySubqueryTypeInvalid)
+				return j
+			}
+			target = unwrapped
+		}
+		target = target.flushWheres()
+		if target.conditions.err != nil {
+			r.query.SetError(target.conditions.err)
+		}
+		if target.query == nil {
+			if target.conditions.err == nil {
+				r.query.SetError(errors.QuerySubqueryTypeInvalid)
+			}
+			return j
+		}
+		if err := target.query.Error(); err != nil {
+			r.query.SetError(err)
+		}
+		copyJoinBuilderClauses(j, target.query)
+		if err := target.resolveDeferredWheres(j, target.deferredWhereScope()); err != nil {
+			r.query.SetError(err)
+		}
+		if err := j.Error(); err != nil {
+			r.query.SetError(err)
+		}
+
+		return j
+	}
+}
+
+// copyJoinBuilderClauses copies join ON conditions and nested joins from a callback's returned
+// builder back onto database/query's JoinClause builder when the callback returned a clone or
+// separate builder.
+func copyJoinBuilderClauses(dst, src *querybuilder.Builder) {
+	if src == nil || dst == nil || src == dst {
+		return
+	}
+	from, to := src.State(), dst.State()
+	to.Joins = append([]core.Join(nil), from.Joins...)
+	to.Wheres = append([]core.Where(nil), from.Wheres...)
+	to.Bindings["join"] = append([]any(nil), from.Bindings["join"]...)
+	to.Bindings["where"] = append([]any(nil), from.Bindings["where"]...)
 }
 
 func (r *OrmBuilder) Limit(limit int) contractsorm.Query {
@@ -2719,6 +2822,15 @@ func (r *OrmBuilder) Select(columns ...string) contractsorm.Query {
 
 func (r *OrmBuilder) SelectRaw(query any, args ...any) contractsorm.Query {
 	r.query.SelectRaw(fmt.Sprint(query), args)
+
+	return r
+}
+
+// SelectSub adds a subselect expression aliased as `as`, mirroring Laravel's Builder::selectSub().
+// query may be an ORM Query, an ORM/query builder closure, a *query.Builder, or a raw SQL string.
+// ORM queries compile from an isolated clone with scopes, soft deletes, and deferred clauses applied.
+func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.Query {
+	r.query.SelectSub(r.adaptWhereColumn(query), as)
 
 	return r
 }
@@ -4008,6 +4120,20 @@ func (r *OrmBuilder) WithTrashed() contractsorm.Query {
 	return r.setConditions(conditions)
 }
 
+func (r *OrmBuilder) WithoutTrashed() contractsorm.Query {
+	r.RemoveScope(contractsorm.SoftDeletingScope)
+	conditions := r.conditions
+	conditions.withTrashed = false
+	conditions.withoutTrashed = true
+
+	// Laravel's macro removes SoftDeletingScope and writes one whereNull per call at call time.
+	// The predicate names the model's table, which may only be known when the statement compiles,
+	// so the call writes a deferred entry at its position instead (deferredWhere).
+	r.setConditions(conditions).deferWhere(core.BooleanAnd, &deferredWhere{withoutTrashed: true})
+
+	return r
+}
+
 func (r *OrmBuilder) OnlyTrashed() contractsorm.Query {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
 	conditions := r.conditions
@@ -4102,6 +4228,7 @@ func (r *OrmBuilder) newQueryWithoutRelationships() *OrmBuilder {
 	// whereHas('posts')->where(fn => where('email', 'a')) compiles `where exists (...) and ("email" =
 	// ?)`).
 	child.conditions.withTrashed = false
+	child.conditions.withoutTrashed = false
 	child.conditions.onlyTrashed = false
 
 	return child
@@ -4279,7 +4406,7 @@ func (r *OrmBuilder) needsSoftDeleteScope() bool {
 	if r.conditions.softDeleteScopeApplied {
 		return false
 	}
-	if r.conditions.withTrashed || r.conditions.onlyTrashed {
+	if r.conditions.withTrashed || r.conditions.withoutTrashed || r.conditions.onlyTrashed {
 		return false
 	}
 	if r.scopeRemoved(contractsorm.SoftDeletingScope) || mountsScopeName(r.conditions.scopes, contractsorm.SoftDeletingScope) {

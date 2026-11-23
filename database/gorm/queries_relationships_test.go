@@ -38,7 +38,7 @@ type queuedRelation struct {
 func queuedRelations(q *OrmBuilder) []queuedRelation {
 	var out []queuedRelation
 	for _, where := range q.query.State().Wheres {
-		if payload, ok := where.Value.(*deferredWhere); ok && where.Type == core.WhereDeferredType && !payload.onlyTrashed {
+		if payload, ok := where.Value.(*deferredWhere); ok && where.Type == core.WhereDeferredType && !payload.onlyTrashed && !payload.withoutTrashed {
 			out = append(out, queuedRelation{relationExistence: payload.relation, conjunction: where.Boolean})
 		}
 	}

@@ -42,8 +42,10 @@ import (
 //     existence and aggregate subqueries (the whereHas / withCount ports run un-skipped);
 //   - (fixed) the soft-delete predicate composes as Laravel's first applied scope, so an OrWhere
 //     chain is grouped before it (OrWhereWithSoftDeleteConstraint);
+//   - (fixed) WithoutTrashed() removes SoftDeletingScope and emits an explicit "is null" predicate
+//     at call position (OnlyWithoutTrashedOnlyReturnsTrashedRecords runs un-skipped);
 //   - open: the delete/restore paths do not sync the in-memory model (no getOriginal snapshot),
-//     there is no WithoutTrashed(), and the PHP-only assertions stay skipped.
+//     and the PHP-only assertions stay skipped.
 
 // The morph map registers the corpus's two user kinds under stable aliases; the comments table's
 // owner_type column carries them. MorphTo eager loads resolve the per-row type through this
@@ -684,9 +686,27 @@ func TestSoftDeletesIntegration_OnlyTrashedOnlyReturnsTrashedRecords(t *testing.
 }
 
 func TestSoftDeletesIntegration_OnlyWithoutTrashedOnlyReturnsTrashedRecords(t *testing.T) {
-	// Laravel: withoutTrashed()->get() and withTrashed()->withoutTrashed()->get() both read the one
-	// non-deleted user.
-	t.Skip("our ORM diverges: there is no WithoutTrashed(), and WithTrashed() sets a flag that cannot be unset — the oracle shows Laravel compiling `and \"users\".\"deleted_at\" is null` for both withoutTrashed() and withTrashed()->withoutTrashed(), while the Go WithTrashed().Get() returns both rows (probe: len 2)")
+	query := newRelationQuery(t)
+	softDeletesTestSchema(t, query)
+	softDeletesCreateUsers(t, query)
+
+	// Oracle (illuminate/database v12.55.1, sqlite): both withoutTrashed() and
+	// withTrashed()->withoutTrashed() compile `select * from "users" where "users"."deleted_at" is null`.
+	sqlDirect := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithoutTrashed().ToSql().Get(&[]softDeletesTestUser{})
+	assert.Equal(t, `select * from "users" where "users"."deleted_at" is null`, sqlDirect)
+
+	sqlAfterWith := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().WithoutTrashed().ToSql().Get(&[]softDeletesTestUser{})
+	assert.Equal(t, `select * from "users" where "users"."deleted_at" is null`, sqlAfterWith)
+
+	users := []softDeletesTestUser{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithoutTrashed().Get(&users))
+	require.Len(t, users, 1)
+	assert.Equal(t, uint(2), users[0].ID)
+
+	users = []softDeletesTestUser{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().WithoutTrashed().Get(&users))
+	require.Len(t, users, 1)
+	assert.Equal(t, uint(2), users[0].ID)
 }
 
 func TestSoftDeletesIntegration_FirstOrNew(t *testing.T) {

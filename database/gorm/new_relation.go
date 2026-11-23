@@ -511,7 +511,10 @@ func isValidParent(v any) bool {
 // implementation — a mock, or a foreign driver — so callers keep their non-*OrmBuilder path.
 func ormBuilderOf(query any) (*OrmBuilder, bool) {
 	if built, ok := query.(*OrmBuilder); ok {
-		return built, true
+		return built, built != nil
+	}
+	if query == nil || isTypedNil(query) {
+		return nil, false
 	}
 	if unwrapper, ok := query.(interface{ UnwrapBuilder() contractsorm.Query }); ok {
 		return ormBuilderOf(unwrapper.UnwrapBuilder())

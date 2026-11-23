@@ -276,6 +276,8 @@ var (
 	OrmWhereBelongsToNotBelongsTo      = New("relation %q on model %s is not a BelongsTo relation")
 	OrmWhereAttachedToEmpty            = New("WhereAttachedTo requires at least one related model")
 	OrmWhereAttachedToNotBelongsToMany = New("relation %q on model %s is not a BelongsToMany relation")
+	OrmWhereMorphedToEmpty             = New("WhereMorphedTo requires at least one related model")
+	OrmWhereMorphedToNotMorphTo        = New("relation %q on model %s is not a MorphTo relation")
 	OrmDeletedAtColumnNotFound         = New("deleted at column not found")
 	OrmJsonContainsInvalidBinding      = New("invalid value for JSON contains: %v")
 	OrmJsonColumnUpdateInvalid         = New("invalid value for JSON column update: %v")

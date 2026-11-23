@@ -248,17 +248,33 @@ func (r *OrmBuilder) compileUpdateScoped(values map[string]any, byDest bool) (st
 	return sql, bindings, nil
 }
 
-// applySelectSubAggregates adds a sub-select column per queued WithCount / WithMax / WithExists and the
-// like.
+// hasDeferredSelect reports whether a select list holds a deferred parent-wildcard or aggregate
+// subselect marker waiting to be resolved at compile time.
+func hasDeferredSelect(columns []any) bool {
+	for _, col := range columns {
+		switch col.(type) {
+		case deferredParentSelect, *deferredSelectSub:
+			return true
+		}
+	}
+	return false
+}
+
+// applySelectSubAggregates resolves queued WithCount / WithMax / WithExists and similar aggregate
+// sub-selects onto builder.
 //
-// The subqueries are appended to whatever columns the caller already asked for, so the parent's own
-// columns still come first and the row can be scanned into the model. Each alias is the one fixed when
-// the sub-select was queued - a "rel as alias" rename, the explicit alias of a
+// When WithAggregate queued markers directly into builder.State().Columns and
+// builder.State().Bindings["select"], each marker (including deferredParentSelect for `<table>.*`)
+// is replaced in place so column order and select-binding order match interleaved SelectSub /
+// SelectRaw calls — mirroring Laravel's withAggregate(). Each alias is the one fixed when the
+// sub-select was queued - a "rel as alias" rename, the explicit alias of a
 // contractsorm.RelationCount, or aggregateAlias' Str::snake derivation - so the column comes back
 // under the name the caller expects and the connector renders lowercase `as`, the way
 // Builder::selectSub emits it.
 func (r *OrmBuilder) applySelectSubAggregates(builder *querybuilder.Builder) error {
-	if len(r.conditions.selectSubs) == 0 {
+	state := builder.State()
+	hasMarkers := hasDeferredSelect(state.Columns)
+	if len(r.conditions.selectSubs) == 0 && !hasMarkers {
 		return nil
 	}
 
@@ -267,7 +283,11 @@ func (r *OrmBuilder) applySelectSubAggregates(builder *querybuilder.Builder) err
 		return errors.OrmQueryEmptyRelation
 	}
 
-	for _, sub := range r.conditions.selectSubs {
+	renderedCols := make(map[int]querybuilder.Expression, len(r.conditions.selectSubs))
+	renderedBindings := make(map[int][]any, len(r.conditions.selectSubs))
+	renderedPresent := make(map[int]bool, len(r.conditions.selectSubs))
+
+	for i, sub := range r.conditions.selectSubs {
 		desc, err := relations.ResolveRelation(parent, sub.relation)
 		if err != nil {
 			return err
@@ -292,13 +312,70 @@ func (r *OrmBuilder) applySelectSubAggregates(builder *querybuilder.Builder) err
 			alias = aggregateAlias(sub.relation, sub.function, columnValue)
 		}
 
+		expr := "(" + subquery + ") as " + r.ident(alias)
 		if sub.function == "exists" {
-			builder.SelectRaw(existsSelectExpression(r.dbConfig.Driver, subquery, r.ident(alias)), bindings)
-
-			continue
+			expr = existsSelectExpression(r.dbConfig.Driver, subquery, r.ident(alias))
 		}
+		renderedCols[i] = querybuilder.Expression{Value: expr}
+		renderedBindings[i] = bindings
+		renderedPresent[i] = true
+	}
 
-		builder.SelectRaw("("+subquery+") as "+r.ident(alias), bindings)
+	if hasMarkers {
+		resolvedIdx := make(map[int]bool, len(r.conditions.selectSubs))
+		outCols := make([]any, 0, len(state.Columns))
+		for _, col := range state.Columns {
+			switch marker := col.(type) {
+			case deferredParentSelect:
+				if table := r.parentTable(parent); table != "" {
+					outCols = append(outCols, querybuilder.Expression{Value: r.ident(table, "*")})
+				}
+			case *deferredSelectSub:
+				resolvedIdx[marker.index] = true
+				if renderedPresent[marker.index] {
+					outCols = append(outCols, renderedCols[marker.index])
+				}
+			default:
+				outCols = append(outCols, col)
+			}
+		}
+		state.Columns = outCols
+
+		inBindings := state.Bindings["select"]
+		outBindings := make([]any, 0, len(inBindings))
+		for _, b := range inBindings {
+			if marker, ok := b.(*deferredSelectSub); ok {
+				if renderedPresent[marker.index] {
+					outBindings = append(outBindings, renderedBindings[marker.index]...)
+				}
+				continue
+			}
+			outBindings = append(outBindings, b)
+		}
+		state.Bindings["select"] = outBindings
+
+		for i := range r.conditions.selectSubs {
+			if resolvedIdx[i] || !renderedPresent[i] {
+				continue
+			}
+			builder.SelectRaw(renderedCols[i].Value, renderedBindings[i])
+		}
+	} else {
+		if len(builder.Selects()) == 0 {
+			if table := r.parentTable(parent); table != "" {
+				builder.SelectRaw(r.ident(table, "*"), nil)
+			}
+		}
+		for i := range r.conditions.selectSubs {
+			if !renderedPresent[i] {
+				continue
+			}
+			builder.SelectRaw(renderedCols[i].Value, renderedBindings[i])
+		}
+	}
+
+	if builder == r.query {
+		r.conditions.selectSubs = nil
 	}
 
 	return nil
@@ -386,7 +463,7 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 		return scoped.compileBuilder(mode, forceClone)
 	}
 
-	needsSelectSubs := len(r.conditions.selectSubs) > 0
+	needsSelectSubs := len(r.conditions.selectSubs) > 0 || hasDeferredSelect(r.query.State().Columns)
 	needsDeferred := containsDeferredWhere(r.query.State().Wheres)
 	needsThroughSD := r.needsThroughSoftDelete()
 	needsRelSelect := mode == compileModeSelect && r.needsSelectRewrite()
@@ -416,14 +493,6 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 	}
 
 	if needsSelectSubs {
-		// selectSubs are ORM-level select expressions (WithCount, WithSum), so they live in conditions
-		// rather than on the builder. When present, the parent's own columns must be in the select too.
-		if len(builder.Selects()) == 0 {
-			if parent := r.parentModel(); parent != nil {
-				builder.SelectRaw(r.ident(r.parentTable(parent), "*"), nil)
-			}
-		}
-
 		if err := r.applySelectSubAggregates(builder); err != nil {
 			return nil, nil, err
 		}
@@ -488,7 +557,7 @@ func (r *OrmBuilder) newBuilder() (*querybuilder.Builder, error) {
 // "sr_users"."deleted_at" is not null and "email" = ?`; and withoutGlobalScope(SoftDeletingScope)
 // combined with onlyTrashed() keeps the `is not null`.
 func (r *OrmBuilder) applySoftDelete(builder *querybuilder.Builder) error {
-	if r.conditions.withTrashed && !r.conditions.onlyTrashed {
+	if r.conditions.withTrashed && !r.conditions.withoutTrashed && !r.conditions.onlyTrashed {
 		return nil
 	}
 
@@ -497,14 +566,15 @@ func (r *OrmBuilder) applySoftDelete(builder *querybuilder.Builder) error {
 	}
 
 	// The default predicate is the named scope's: a removal of that name (or of every scope) drops
-	// it. OnlyTrashed's "is not null" is the whereNotNull onlyTrashed adds after removing the scope,
-	// so it is kept even when the name is removed.
-	if !r.conditions.onlyTrashed && r.scopeRemoved(contractsorm.SoftDeletingScope) {
+	// it. WithoutTrashed's "is null" and OnlyTrashed's "is not null" are explicit predicates added
+	// after removing the scope, so they are kept even when the name is removed.
+	if !r.conditions.withoutTrashed && !r.conditions.onlyTrashed && r.scopeRemoved(contractsorm.SoftDeletingScope) {
 		return nil
 	}
 
-	// onlyTrashed's predicate is not a scope: its deferred entry rendered it at its call position.
-	if r.conditions.onlyTrashed {
+	// withoutTrashed's and onlyTrashed's predicates are not scopes: their deferred entries rendered
+	// them at their call positions.
+	if r.conditions.withoutTrashed || r.conditions.onlyTrashed {
 		return nil
 	}
 
