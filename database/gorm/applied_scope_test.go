@@ -335,7 +335,6 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 	t.Run("through eager With", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &eagerScopeCountry{})
 		recorder.returnRows(`from "eager_scope_countries"`, []string{"id", "name"}, []driver.Value{int64(1), "US"})
-		recorder.returnRows(`from "eager_scope_tusers"`, []string{"eager_scope_country_id", "id"}, []driver.Value{int64(1), int64(10)})
 		recorder.returnRows(`from "eager_scope_tposts"`, []string{"id", "eager_scope_user_id", "title", "visible", "archived_at", "laravel_through_key"})
 
 		var countries []eagerScopeCountry
@@ -350,16 +349,13 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 			}).
 			Get(&countries)
 		require.NoError(t, err)
-		require.Equal(t, 3, recorder.count())
+		require.Equal(t, 2, recorder.count())
 
 		parentStmt := recorder.at(t, 0)
 		assert.Equal(t, `select * from "eager_scope_countries" where "name" = ?`, parentStmt.sql)
 		assert.Equal(t, driverBindings([]any{"US"}), parentStmt.args)
 
-		pivotStmt := recorder.at(t, 1)
-		assert.NotContains(t, pivotStmt.sql, `"name" = ?`)
-
-		relatedStmt := recorder.at(t, 2)
+		relatedStmt := recorder.at(t, 1)
 		assert.Equal(t, `select "eager_scope_tposts".*, "eager_scope_tusers"."eager_scope_country_id" as "laravel_through_key" from "eager_scope_tposts" inner join "eager_scope_tusers" on "eager_scope_tusers"."id" = "eager_scope_tposts"."eager_scope_user_id" where "eager_scope_tusers"."eager_scope_country_id" in (?) and "visible" = ? and "archived_at" is null and "title" = ?`, relatedStmt.sql)
 		assert.Equal(t, driverBindings([]any{uint(1), 1, "news"}), relatedStmt.args)
 	})

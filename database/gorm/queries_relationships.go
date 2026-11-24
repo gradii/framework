@@ -291,7 +291,11 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 	if err != nil {
 		return r.withError(err)
 	}
-	inner, err := r.compileAggregateSubquery(desc, column, fn, cb)
+	eff, err := r.effectiveConnectionBuilder()
+	if err != nil {
+		return r.withError(err)
+	}
+	inner, err := eff.compileAggregateSubquery(desc, column, fn, cb)
 	if err != nil {
 		return r.withError(err)
 	}
@@ -320,7 +324,20 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 	}
 
 	if fn == "exists" {
-		r.query.SelectRaw(existsSelectExpression(r.dbConfig.Driver, existsSQL, r.ident(alias)), existsBindings)
+		r.query.SelectRaw(existsSelectExpression(eff.dbConfig.Driver, existsSQL, eff.ident(alias)), existsBindings)
+	} else if eff != r {
+		prevSelectLen := len(eff.query.Selects())
+		prevBindingLen := len(eff.query.State().Bindings["select"])
+		eff.query.SelectSub(inner, alias)
+		if err := eff.err(); err != nil {
+			return r.withError(err)
+		}
+		for _, col := range eff.query.Selects()[prevSelectLen:] {
+			r.query.SelectRaw(core.ExpressionValue(col), nil)
+		}
+		if added := eff.query.State().Bindings["select"][prevBindingLen:]; len(added) > 0 {
+			_ = r.query.AddBinding(added, "select")
+		}
 	} else {
 		r.query.SelectSub(inner, alias)
 	}
@@ -809,15 +826,29 @@ func existenceLevelAliases(kind relationKind) bool {
 // compileMorphExistenceSubquery is the morph-specific variant. The morph_type column is pinned on the
 // related table, inside the subquery, and the type comparison the caller needs lives in the subquery.
 func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, morphValue string, callback contractsorm.RelationCallback, countSelect bool) (*querybuilder.Builder, error) {
+	return r.compileMorphExistenceSubqueryIn(desc, morphValue, callback, countSelect, desc.ParentTable, desc.ParentTable)
+}
+
+func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, morphValue string, callback contractsorm.RelationCallback, countSelect bool, parentFrom, parentQualifier string) (*querybuilder.Builder, error) {
 	builder := r.subqueryBuilder(desc.RelatedTable)
+	selfAlias := ""
+	relatedQualifier := desc.RelatedTable
+	if desc.ParentTable != "" && desc.RelatedTable == parentFrom {
+		selfAlias = nextSelfJoinAlias()
+		relatedQualifier = selfAlias
+		builder.From(desc.RelatedTable, selfAlias)
+	}
+	if parentQualifier == "" {
+		parentQualifier = desc.ParentTable
+	}
 	if countSelect {
 		setSubquerySelect(builder, "count(*)")
 	}
 	for _, ref := range desc.References {
-		builder.WhereRaw(r.ident(ref.PrimaryTable, ref.PrimaryColumn)+" = "+r.ident(ref.ForeignTable, ref.ForeignColumn), nil, core.BooleanAnd)
+		builder.WhereRaw(r.ident(parentQualifier, ref.PrimaryColumn)+" = "+r.ident(relatedQualifier, ref.ForeignColumn), nil, core.BooleanAnd)
 	}
-	builder.WhereRaw(r.ident(desc.RelatedTable, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, desc.RelatedTable, desc.RelatedModel, "", desc.ParentTable)
+	builder.WhereRaw(r.ident(relatedQualifier, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier)
 	if err != nil {
 		return nil, err
 	}
@@ -828,7 +859,7 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 	if countSelect {
 		seedSelect = "count(*)"
 	}
-	callbackScoped, err := r.applyRelationScope(builder, callback, desc.RelatedTable, desc.RelatedModel, "", seedSelect)
+	callbackScoped, err := r.applyRelationScope(builder, callback, relatedQualifier, desc.RelatedModel, selfAlias, seedSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -837,9 +868,9 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 	}
 	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
-		r.applySubquerySoftDelete(builder, desc.RelatedTable, desc.RelatedModel, removals)
+		r.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
 	}
-	builder, _, err = r.applySubqueryMountedScopes(builder, desc.RelatedTable, desc.RelatedModel, "", mountedScopes, removals)
+	builder, _, err = r.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
 	if err != nil {
 		return nil, err
 	}
@@ -1232,7 +1263,7 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 	}
 
 	if item.morphAuto || len(item.morphTypes) > 0 {
-		return r.applyMorphRelation(builder, parent, item, boolean)
+		return r.applyMorphRelation(builder, parent, item, boolean, scope)
 	}
 
 	desc, err := relations.ResolveRelation(parent, item.relation)
@@ -1246,7 +1277,7 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 		// resolves its types through the auto path.
 		item.morphAuto = true
 
-		return r.applyMorphRelation(builder, parent, item, boolean)
+		return r.applyMorphRelation(builder, parent, item, boolean, scope)
 	}
 
 	// hasNested always renders the first segment as a plain exists - not exists for the doesntHave
@@ -1294,14 +1325,19 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 // distinct morph-type values at call time, keeping the non-empty ones — and reports a relation kind
 // other than MorphTo as unsupported, because Eloquent's auto-discovery builds per-type belongs-to
 // queries, which only a MorphTo can feed.
-func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent any, item relationExistence, boolean string) error {
+func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent any, item relationExistence, boolean string, scope deferredWhereScope) error {
 	desc, err := relations.ResolveRelation(parent, item.relation)
 	if err != nil {
 		return err
 	}
 
+	parentFrom, parentQualifier := desc.ParentTable, desc.ParentTable
+	if alias := scope.existenceAlias; alias != "" {
+		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
+	}
+
 	if item.morphAuto {
-		return r.applyAutoMorphRelation(builder, parent, desc, item, boolean)
+		return r.applyAutoMorphRelation(builder, parent, desc, item, boolean, parentFrom, parentQualifier)
 	}
 
 	switch desc.Kind {
@@ -1328,7 +1364,7 @@ func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent an
 
 	var altErr error
 	builder.WhereNested(func(group *querybuilder.Builder) *querybuilder.Builder {
-		altErr = r.addMorphAlternatives(group, desc, item, item.morphTypes)
+		altErr = r.addMorphAlternatives(group, desc, item, item.morphTypes, parentFrom, parentQualifier)
 
 		return group
 	}, boolean)
@@ -1340,7 +1376,7 @@ func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent an
 // table itself instead of coming from model instances. Every value resolves through the morph map —
 // the port has no class strings to instantiate — and a value the map does not know is reported with
 // OrmMorphTypeUnknown, where Laravel would fail constructing the class the stored value names.
-func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, parent any, desc *relationDescriptor, item relationExistence, boolean string) error {
+func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, parent any, desc *relationDescriptor, item relationExistence, boolean string, parentFrom, parentQualifier string) error {
 	if desc.Kind != relKindMorphTo {
 		return errors.OrmRelationUnsupported.Args(item.relation, fmt.Sprintf("%T", parent), `auto morph discovery ("*") requires a MorphTo relation`)
 	}
@@ -1369,9 +1405,13 @@ func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, paren
 		samples = append(samples, sample)
 	}
 
+	if parentQualifier == "" {
+		parentQualifier = desc.ParentTable
+	}
+
 	var altErr error
 	builder.WhereNested(func(group *querybuilder.Builder) *querybuilder.Builder {
-		altErr = r.addMorphAlternatives(group, desc, item, samples)
+		altErr = r.addMorphAlternatives(group, desc, item, samples, parentFrom, parentQualifier)
 		if altErr != nil {
 			return group
 		}
@@ -1382,7 +1422,7 @@ func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, paren
 		if morphNullApplies(item.operator, item.count) {
 			// The column is written the way a caller writes one — unquoted, table-qualified — because
 			// the compiler quotes each segment itself; an already-quoted name would be quoted again.
-			group.WhereNull(desc.ParentTable+"."+desc.MorphTypeColumn, core.BooleanOr, false)
+			group.WhereNull(parentQualifier+"."+desc.MorphTypeColumn, core.BooleanOr, false)
 		}
 
 		return group
@@ -1397,7 +1437,7 @@ func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, paren
 // others. An unmapped model under strict mode never reaches this skip — applyMorphRelation's
 // pre-flight has already raised the class violation. Subquery/callback compilation errors for a
 // resolved type propagate back to the caller rather than being swallowed.
-func (r *OrmBuilder) addMorphAlternatives(group *querybuilder.Builder, desc *relationDescriptor, item relationExistence, types []any) error {
+func (r *OrmBuilder) addMorphAlternatives(group *querybuilder.Builder, desc *relationDescriptor, item relationExistence, types []any, parentFrom, parentQualifier string) error {
 	first := true
 	for _, typeModel := range types {
 		relatedTable, err := tableNameFor(typeModel)
@@ -1415,7 +1455,7 @@ func (r *OrmBuilder) addMorphAlternatives(group *querybuilder.Builder, desc *rel
 			typeBoolean = core.BooleanAnd
 		}
 
-		if err := r.applyMorphTypeClause(group, desc, typeModel, relatedTable, morphValue, item, typeBoolean); err != nil {
+		if err := r.applyMorphTypeClause(group, desc, typeModel, relatedTable, morphValue, item, typeBoolean, parentFrom, parentQualifier); err != nil {
 			return err
 		}
 
@@ -1471,7 +1511,7 @@ func (r *OrmBuilder) distinctMorphTypes(parent any, desc *relationDescriptor) ([
 // related table. For the inverse kind the pair lives in a group of its own — Laravel wraps each type
 // in an orWhere closure — so it reads `(<type> = ? and exists (...))`, the shape the oracle pins for
 // `has('imageable')` over photos.
-func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *relationDescriptor, typeModel any, relatedTable, morphValue string, item relationExistence, typeBoolean string) error {
+func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *relationDescriptor, typeModel any, relatedTable, morphValue string, item relationExistence, typeBoolean string, parentFrom, parentQualifier string) error {
 	callback := item.callback
 	if item.morphCallback != nil {
 		morphCallback := item.morphCallback
@@ -1480,17 +1520,21 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 		}
 	}
 
+	if parentQualifier == "" {
+		parentQualifier = desc.ParentTable
+	}
+
 	countSelect := !shouldUseExists(item.operator, item.count)
 
 	if desc.Kind == relKindMorphTo {
-		inner, err := r.compileMorphToExistenceSubquery(desc, relatedTable, typeModel, callback, countSelect)
+		inner, err := r.compileMorphToExistenceSubquery(desc, relatedTable, typeModel, callback, countSelect, parentFrom, parentQualifier)
 		if err != nil {
 			return err
 		}
 
 		var clauseErr error
 		builder.WhereNested(func(pair *querybuilder.Builder) *querybuilder.Builder {
-			pair.WhereRaw(r.ident(desc.ParentTable, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
+			pair.WhereRaw(r.ident(parentQualifier, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
 
 			clauseErr = applyExistenceClause(pair, inner, item.operator, item.count, core.BooleanAnd)
 
@@ -1500,7 +1544,7 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 		return clauseErr
 	}
 
-	inner, err := r.compileMorphExistenceSubquery(desc, morphValue, callback, countSelect)
+	inner, err := r.compileMorphExistenceSubqueryIn(desc, morphValue, callback, countSelect, parentFrom, parentQualifier)
 	if err != nil {
 		return err
 	}
@@ -1510,27 +1554,35 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 
 // compileMorphToExistenceSubquery builds the belongs-to-shaped inner query an inverse polymorphic
 // condition correlates against one of its types: the parent's morph id against that type's own key,
-// the operand order Laravel's per-type BelongsTo writes.
-//
-// The type is one of the morph map's models, so each type decides its own soft-delete predicate: a
-// type still declaring gorm.DeletedAt is left to GORM, exactly as on every other compiled path, while
-// a type carrying the framework's own soft-delete type gets its "not deleted" predicate inside the
-// subquery - the same per-type treatment Laravel's SoftDeletingScope gives the BelongsTo it builds.
-func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, relatedTable string, relatedModel any, callback contractsorm.RelationCallback, countSelect bool) (*querybuilder.Builder, error) {
+// the operand order Laravel's per-type BelongsTo writes (flipping to the aliased owner key first on
+// self-referential targets, matching BelongsTo::getRelationExistenceQueryForSelfRelation).
+func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, relatedTable string, relatedModel any, callback contractsorm.RelationCallback, countSelect bool, parentFrom, parentQualifier string) (*querybuilder.Builder, error) {
 	ownerKey := desc.MorphOwnerKey
 	if ownerKey == "" {
 		ownerKey = "id"
 	}
 
 	builder := r.subqueryBuilder(relatedTable)
+	selfAlias := ""
+	relatedQualifier := relatedTable
+	if desc.ParentTable != "" && relatedTable == parentFrom {
+		selfAlias = nextSelfJoinAlias()
+		relatedQualifier = selfAlias
+		builder.From(relatedTable, selfAlias)
+	}
+	if parentQualifier == "" {
+		parentQualifier = desc.ParentTable
+	}
 	if countSelect {
 		setSubquerySelect(builder, "count(*)")
 	}
-	// The parent's morph id leads the correlation (oracle: `exists (select * from "posts" where
-	// "photos"."imageable_id" = "posts"."id")`).
-	builder.WhereRaw(r.ident(desc.ParentTable, desc.MorphIDColumn)+" = "+r.ident(relatedTable, ownerKey), nil, core.BooleanAnd)
+	if selfAlias != "" {
+		builder.WhereRaw(r.ident(relatedQualifier, ownerKey)+" = "+r.ident(parentQualifier, desc.MorphIDColumn), nil, core.BooleanAnd)
+	} else {
+		builder.WhereRaw(r.ident(parentQualifier, desc.MorphIDColumn)+" = "+r.ident(relatedQualifier, ownerKey), nil, core.BooleanAnd)
+	}
 
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedTable, relatedModel, "", desc.ParentTable)
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, relatedModel, selfAlias, parentQualifier)
 	if err != nil {
 		return nil, err
 	}
@@ -1541,7 +1593,7 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	if countSelect {
 		seedSelect = "count(*)"
 	}
-	callbackScoped, err := r.applyRelationScope(builder, callback, relatedTable, relatedModel, "", seedSelect)
+	callbackScoped, err := r.applyRelationScope(builder, callback, relatedQualifier, relatedModel, selfAlias, seedSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -1550,9 +1602,9 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	}
 	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
-		r.applySubquerySoftDelete(builder, relatedTable, relatedModel, removals)
+		r.applySubquerySoftDelete(builder, relatedQualifier, relatedModel, removals)
 	}
-	builder, _, err = r.applySubqueryMountedScopes(builder, relatedTable, relatedModel, "", mountedScopes, removals)
+	builder, _, err = r.applySubqueryMountedScopes(builder, relatedQualifier, relatedModel, selfAlias, mountedScopes, removals)
 	if err != nil {
 		return nil, err
 	}
@@ -1766,7 +1818,10 @@ func mergeMountedScopes(baseScopes []mountedScope, baseRemovals subqueryScopeRem
 			scopes = removeMountedScope(scopes, name)
 		}
 		for _, mounted := range overlay.conditions.scopes {
-			scopes = setMountedScope(scopes, mounted.name, mounted.scope)
+			if mounted.remounted {
+				scopes = removeMountedScope(scopes, mounted.name)
+			}
+			scopes = setMountedScope(scopes, mounted.name, mounted.scope, mounted.remounted)
 			removals.names = dropScopeName(removals.names, mounted.name)
 		}
 	}
@@ -1807,8 +1862,26 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 
 		originalWhereCount := len(subQuery.query.State().Wheres)
 
-		if returned, ok := ormBuilderOf(mounted.scope(subQuery)); ok && returned != nil {
+		token := new(byte)
+		subQuery.scopeLineage = token
+		subQuery.owned = false
+		raw := mounted.scope(subQuery)
+		subQuery.owned = true
+
+		baseWhereCount := originalWhereCount
+		if returned, ok := ormBuilderOf(raw); ok && returned != nil && returned.query != nil {
+			if returned == subQuery || returned.scopeLineage == token {
+				returned.scopeLineage = nil
+			} else {
+				baseWhereCount = 0
+			}
+			subQuery.scopeLineage = nil
+			if !returned.owned {
+				returned = returned.cloneOwned()
+			}
 			subQuery = returned
+		} else {
+			subQuery.scopeLineage = nil
 		}
 
 		subQuery = subQuery.flushWheres()
@@ -1826,8 +1899,8 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 			return nil, subqueryScopeRemovals{}, err
 		}
 
-		if len(subQuery.query.State().Wheres) > originalWhereCount {
-			subQuery.addNewWheresWithinGroup(originalWhereCount)
+		if len(subQuery.query.State().Wheres) > baseWhereCount {
+			subQuery.addNewWheresWithinGroup(baseWhereCount)
 		}
 	}
 

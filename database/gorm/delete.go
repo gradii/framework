@@ -77,43 +77,14 @@ func (r *OrmBuilder) execForceDelete() (*contractsdb.Result, error) {
 }
 
 // hasWhereConditions reports whether the statement the builder compiles constrains the rows it
-// addresses: by a where clause - the caller's own, a global scope's, or the model's soft-delete
-// predicate - a relationship existence condition, or a raw statement.
+// addresses: by a rendered where clause — the caller's own, a mounted scope's, a resolved
+// relationship existence condition, or the model's soft-delete predicate — or a raw statement.
 //
-// The decision is made on the compiled where list rather than on what the call recorded: compileDelete
-// and compileUpdateScoped fold the scopes in and build the statement first, so a scope's where and the
-// predicate applySoftDelete appends both count, exactly as they do for Laravel, whose
-// `User::query()->increment('id')` runs `update "users" set "id" = "id" + 1, "updated_at" = ? where
-// "users"."deleted_at" is null` over the live rows alone. Only a statement whose where clause would be
-// empty is refused - the one divergence kept on purpose, since Laravel runs such an update or delete
-// over the whole table. The conditions the ORM records internally are on the compiled where list
-// too, written to the builder when they were called. A deferred existence entry still on the
-// query's own list - one a user scope wrote, which renders on the compiled copy only - counts as a
-// where even when it renders nothing there, and so does a where-closure group holding a deferred
-// entry; an onlyTrashed entry counts only through the predicate it renders, so on a model without
-// the framework's soft-delete type it constrains nothing. A raw statement is the one constraint the
-// list cannot show, so it is counted beside it.
-func (r *OrmBuilder) hasWhereConditions(builder *querybuilder.Builder, hadDeferredConstraint bool) bool {
-	return len(builder.State().Wheres) > 0 ||
-		hadDeferredConstraint || r.conditions.raw != nil
-}
-
-// holdsDeferredConstraint reports whether a where list holds a deferred existence entry, directly or
-// inside a nested group. OnlyTrashed and WithoutTrashed entries are excluded because on models
-// without the framework's soft-delete type they render nothing and constrain no rows.
-func holdsDeferredConstraint(wheres []core.Where) bool {
-	for _, where := range wheres {
-		switch {
-		case where.Type == core.WhereDeferredType:
-			if payload, ok := where.Value.(*deferredWhere); ok && !payload.onlyTrashed && !payload.withoutTrashed {
-				return true
-			}
-		case where.Type == core.WhereNestedType && where.Query != nil && holdsDeferredConstraint(where.Query.State().Wheres):
-			return true
-		}
-	}
-
-	return false
+// Because resolveDeferredWheres has already run on builder before this check is consulted, any
+// deferred clause that resolved to no predicates (such as an empty WhereHasMorph target list or
+// OnlyTrashed on a non-soft-delete model) leaves State().Wheres empty and is properly refused.
+func (r *OrmBuilder) hasWhereConditions(builder *querybuilder.Builder) bool {
+	return len(builder.State().Wheres) > 0 || r.conditions.raw != nil
 }
 
 // applyUpdateKeyWhere scopes an update to the row its model identifies.

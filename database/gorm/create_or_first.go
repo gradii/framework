@@ -13,6 +13,9 @@ import (
 // to read the existing row back over the write connection — where(attributes)->first() — before
 // the error is rethrown as a typed violation.
 func (r *OrmBuilder) CreateOrFirst(dest any, conds ...any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	defer r.withZeroFor(conds...)()
 	if err := r.applyPendingAttributes(dest); err != nil {
 		return err
@@ -50,13 +53,10 @@ func (r *OrmBuilder) createWithUniqueRetry(dest any, find any) (bool, error) {
 		return false, err
 	}
 
-	prevDest := r.conditions.dest
-	r.conditions.dest = dest
-	defer func() { r.conditions.dest = prevDest }()
-
-	query := r
+	query := r.clone()
+	query.conditions.dest = dest
 	if find != nil {
-		folded, foldErr := r.foldFindCondition(find)
+		folded, foldErr := query.foldFindCondition(find)
 		if foldErr != nil {
 			return false, foldErr
 		}

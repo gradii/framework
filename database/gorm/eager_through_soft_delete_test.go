@@ -121,18 +121,11 @@ func TestThroughSoftDelete_EagerRead(t *testing.T) {
 	desc, err := relations.ResolveRelation(&tsdCountry{}, "Posts")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-		[]string{desc.FirstKey, desc.SecondLocalKey},
-		[]driver.Value{int64(1), int64(1)})
-
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts"}, nil, true))
-	require.Equal(t, 2, recorder.count(), "the loader reads the through table and then the related table")
+	require.Equal(t, 1, recorder.count(), "the loader executes a single joined through read")
 
-	through := recorder.at(t, 0)
-	assert.Equal(t, `select "country_id", "id" from "tsd_users" where "tsd_users"."country_id" in (?)`, through.sql)
-
-	related := recorder.at(t, 1)
+	related := recorder.at(t, 0)
 	assert.Equal(t, `select "tsd_posts".*, "tsd_users"."country_id" as "laravel_through_key" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" in (?) and "tsd_posts"."deleted_at" is null and "tsd_users"."deleted_at" is null`, related.sql)
 }
 
@@ -144,17 +137,13 @@ func TestThroughSoftDelete_RemovalGate(t *testing.T) {
 	desc, err := relations.ResolveRelation(&tsdCountry{}, "Posts")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-		[]string{desc.FirstKey, desc.SecondLocalKey},
-		[]driver.Value{int64(1), int64(1)})
-
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
 	callback := func(query contractsorm.Query) contractsorm.Query {
 		return query.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
 
-	related := recorder.at(t, 1)
+	related := recorder.at(t, 0)
 	assert.Equal(t, `select "tsd_posts".*, "tsd_users"."country_id" as "laravel_through_key" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" in (?)`, related.sql)
 }
 
@@ -209,14 +198,10 @@ func TestThroughSoftDelete_PlainThroughKeepsNoPredicate(t *testing.T) {
 	desc, err := relations.ResolveRelation(&tsdCountry{}, "PlainPosts")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-		[]string{desc.FirstKey, desc.SecondLocalKey},
-		[]driver.Value{int64(1), int64(1)})
-
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "PlainPosts"}, nil, true))
 
-	related := recorder.at(t, 1)
+	related := recorder.at(t, 0)
 	assert.Equal(t, `select "tsd_posts".*, "tsd_plain_users"."country_id" as "laravel_through_key" from "tsd_posts" inner join "tsd_plain_users" on "tsd_plain_users"."id" = "tsd_posts"."user_id" where "tsd_plain_users"."country_id" in (?) and "tsd_posts"."deleted_at" is null`, related.sql)
 }
 
@@ -267,17 +252,13 @@ func TestThroughSoftDelete_WithTrashedParentsDropsTheThroughPredicate(t *testing
 	desc, err := relations.ResolveRelation(&tsdCountry{}, "Posts")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-		[]string{desc.FirstKey, desc.SecondLocalKey},
-		[]driver.Value{int64(1), int64(1)})
-
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
 	callback := func(query contractsorm.Query) contractsorm.Query {
 		return query.(contractsorm.HasOneThroughRelation).WithTrashedParents()
 	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
 
-	related := recorder.at(t, 1)
+	related := recorder.at(t, 0)
 	assert.Equal(t, `select "tsd_posts".*, "tsd_users"."country_id" as "laravel_through_key" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" in (?) and "tsd_posts"."deleted_at" is null`, related.sql)
 }
 
@@ -289,17 +270,13 @@ func TestThroughSoftDelete_NamedRelatedRemovalKeepsTheThroughPredicate(t *testin
 	desc, err := relations.ResolveRelation(&tsdCountry{}, "Posts")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-		[]string{desc.FirstKey, desc.SecondLocalKey},
-		[]driver.Value{int64(1), int64(1)})
-
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
 	callback := func(query contractsorm.Query) contractsorm.Query {
 		return query.RemoveScope(contractsorm.SoftDeletingScope)
 	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
 
-	related := recorder.at(t, 1)
+	related := recorder.at(t, 0)
 	assert.Equal(t, `select "tsd_posts".*, "tsd_users"."country_id" as "laravel_through_key" from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_users"."country_id" in (?) and "tsd_users"."deleted_at" is null`, related.sql)
 }
 

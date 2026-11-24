@@ -183,3 +183,62 @@ func TestDirectNestedEntries(t *testing.T) {
 	assert.Equal(t, "Author", got[0].Relation)
 	assert.Equal(t, "Reviews", got[1].Relation)
 }
+
+func TestEagerLoadEntry_RunStepsOrder(t *testing.T) {
+	t.Run("two-arg With('Posts:id,user_id', cb) runs select before callback", func(t *testing.T) {
+		var order []string
+		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
+			order = append(order, "cb")
+			return q
+		})
+		entries, err := ParseEagerLoad([]any{"Posts:id,user_id", cb})
+		assert.NoError(t, err)
+		assert.Len(t, entries, 1)
+
+		entries[0].RunSteps(
+			func(cols []string) { order = append(order, "select:"+cols[0]+","+cols[1]) },
+			func(fn contractsorm.RelationCallback) { fn(nil) },
+		)
+		assert.Equal(t, []string{"select:id,user_id", "cb"}, order)
+	})
+
+	t.Run("['Posts' => cb, 'Posts:id,user_id'] runs later select first then earlier cb", func(t *testing.T) {
+		var order []string
+		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
+			order = append(order, "cb")
+			return q
+		})
+		entries, err := ParseEagerLoad([]any{
+			map[string]contractsorm.RelationCallback{"Posts": cb},
+			"Posts:id,user_id",
+		})
+		assert.NoError(t, err)
+		assert.Len(t, entries, 1)
+
+		entries[0].RunSteps(
+			func(cols []string) { order = append(order, "select:"+cols[0]+","+cols[1]) },
+			func(fn contractsorm.RelationCallback) { fn(nil) },
+		)
+		assert.Equal(t, []string{"select:id,user_id", "cb"}, order)
+	})
+
+	t.Run("['Posts:id,user_id', 'Posts' => cb] runs later cb first then earlier select", func(t *testing.T) {
+		var order []string
+		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
+			order = append(order, "cb")
+			return q
+		})
+		entries, err := ParseEagerLoad([]any{
+			"Posts:id,user_id",
+			map[string]contractsorm.RelationCallback{"Posts": cb},
+		})
+		assert.NoError(t, err)
+		assert.Len(t, entries, 1)
+
+		entries[0].RunSteps(
+			func(cols []string) { order = append(order, "select:"+cols[0]+","+cols[1]) },
+			func(fn contractsorm.RelationCallback) { fn(nil) },
+		)
+		assert.Equal(t, []string{"cb", "select:id,user_id"}, order)
+	})
+}

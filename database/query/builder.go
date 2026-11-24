@@ -569,3 +569,7 @@ func (b *Builder) RebindGrammar(grammar Grammar, processor Processor, driver str
 
 // SetError records a compilation error while preserving the first failure.
 func (b *Builder) SetError(err error) { b.setError(err) }
+
+// ClearError clears any recorded error on the builder. Used only by zero-clone compilation paths
+// that guarantee Error() was nil on entry and must not leave transient grammar errors behind.
+func (b *Builder) ClearError() { b.err = nil }

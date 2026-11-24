@@ -274,8 +274,9 @@ func selectStringColumns(selectItems []any) []string {
 // Laravel's withGlobalScope($name, $scope) entry in $builder->scopes, kept as an ordered list so
 // the mount order is the application order.
 type mountedScope struct {
-	name  string
-	scope func(contractsorm.Query) contractsorm.Query
+	name      string
+	scope     func(contractsorm.Query) contractsorm.Query
+	remounted bool
 }
 
 // clone returns a copy that can be changed without affecting the original: every slice is copied

@@ -402,8 +402,8 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t
 	require.NotNil(t, found[0].LatestLogin)
 
 	logs := databasedb.GetQueryLog(ctx)
-	require.Len(t, logs, 3, "the main read, the through-rows read and the aggregate read")
-	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[2].Query)
+	require.Len(t, logs, 2, "the main read and the single joined aggregate read")
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[1].Query)
 }
 
 func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T) {
@@ -432,8 +432,8 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T)
 	require.NotNil(t, found[0].LatestLogin)
 
 	logs := databasedb.GetQueryLog(ctx)
-	require.Len(t, logs, 3, "the main read, the through-rows read and the aggregate read")
-	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[2].Query)
+	require.Len(t, logs, 2, "the main read and the single joined aggregate read")
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, logs[1].Query)
 }
 
 func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScope(t *testing.T) {
@@ -1113,8 +1113,8 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 		assert.Equal(t, u2Latest.ID, users[1].LatestLogin.ID)
 
 		loginLogs := databasedb.GetQueryLog(ctxLogin)
-		require.Len(t, loginLogs, 3)
-		assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, loginLogs[2].Query)
+		require.Len(t, loginLogs, 2)
+		assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id"`, loginLogs[1].Query)
 
 		// Eager With("LatestUpdatedLatestCreatedState") — multi-column OfManyColumns
 		ctxState := databasedb.EnableQueryLog(context.Background())
@@ -1132,8 +1132,8 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 		assert.Equal(t, "winner-u2", usersWithState[1].LatestUpdatedLatestCreatedState.State)
 
 		stateLogs := databasedb.GetQueryLog(ctxState)
-		require.Len(t, stateLogs, 3)
-		assert.Equal(t, `select "states".*, "intermediates"."user_id" as "laravel_through_key" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select MAX("states"."id") as "id_aggregate", min("states"."created_at") as "created_at_aggregate", min("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."created_at") as "created_at_aggregate", min("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id" group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."created_at_aggregate" = "states"."created_at" and "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id" group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."id_aggregate" = "states"."id" and "latest_updated_latest_created_state"."created_at_aggregate" = "states"."created_at" and "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id"`, stateLogs[2].Query)
+		require.Len(t, stateLogs, 2)
+		assert.Equal(t, `select "states".*, "intermediates"."user_id" as "laravel_through_key" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select MAX("states"."id") as "id_aggregate", min("states"."created_at") as "created_at_aggregate", min("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."created_at") as "created_at_aggregate", min("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."updated_at") as "updated_at_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id" group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."created_at_aggregate" = "states"."created_at" and "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id" group by "intermediates"."user_id") as "latest_updated_latest_created_state" on "latest_updated_latest_created_state"."id_aggregate" = "states"."id" and "latest_updated_latest_created_state"."created_at_aggregate" = "states"."created_at" and "latest_updated_latest_created_state"."updated_at_aggregate" = "states"."updated_at" and "latest_updated_latest_created_state"."user_id" = "intermediates"."user_id"`, stateLogs[1].Query)
 	})
 
 	t.Run("soft-deletable through and related models filter deleted rows and emit laravel_through_key", func(t *testing.T) {
@@ -1180,8 +1180,8 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 		assert.Equal(t, "active-keep", users[0].LatestLogin.Label)
 
 		eagerLogs := databasedb.GetQueryLog(ctxEager)
-		require.Len(t, eagerLogs, 3)
-		assert.Equal(t, `select "hot_sd_logins".*, "hot_sd_intermediates"."user_id" as "laravel_through_key" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" inner join (select MAX("hot_sd_logins"."id") as "id_aggregate", "hot_sd_intermediates"."user_id" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" where "hot_sd_intermediates"."user_id" in (1) and "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null group by "hot_sd_intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "hot_sd_logins"."id" and "latest_login"."user_id" = "hot_sd_intermediates"."user_id" where "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null`, eagerLogs[2].Query)
+		require.Len(t, eagerLogs, 2)
+		assert.Equal(t, `select "hot_sd_logins".*, "hot_sd_intermediates"."user_id" as "laravel_through_key" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" inner join (select MAX("hot_sd_logins"."id") as "id_aggregate", "hot_sd_intermediates"."user_id" from "hot_sd_logins" inner join "hot_sd_intermediates" on "hot_sd_intermediates"."id" = "hot_sd_logins"."intermediate_id" where "hot_sd_intermediates"."user_id" in (1) and "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null group by "hot_sd_intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "hot_sd_logins"."id" and "latest_login"."user_id" = "hot_sd_intermediates"."user_id" where "hot_sd_logins"."deleted_at" is null and "hot_sd_intermediates"."deleted_at" is null`, eagerLogs[1].Query)
 	})
 
 	t.Run("scalar Pluck, Value, ValueOrFail, and Exists omit laravel_through_key", func(t *testing.T) {
@@ -1294,8 +1294,8 @@ func TestHasOneThroughOfMany_ThroughTableCollisionExecutesAndHydrates(t *testing
 	assert.Equal(t, intermediates2[1].ID, users[1].Intermediates.IntermediateID)
 
 	eagerLogs := databasedb.GetQueryLog(ctxEager)
-	require.Len(t, eagerLogs, 3)
-	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "intermediates_of_many" on "intermediates_of_many"."id_aggregate" = "logins"."id" and "intermediates_of_many"."user_id" = "intermediates"."user_id"`, eagerLogs[2].Query)
+	require.Len(t, eagerLogs, 2)
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1, 2) group by "intermediates"."user_id") as "intermediates_of_many" on "intermediates_of_many"."id_aggregate" = "logins"."id" and "intermediates_of_many"."user_id" = "intermediates"."user_id"`, eagerLogs[1].Query)
 }
 
 // --- alias collision edge-case fixtures and SQLite execution tests -----------

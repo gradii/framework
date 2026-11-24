@@ -277,6 +277,10 @@ func (b *Builder) ToUpdateFromSQL(values any) (string, []any) {
 		b.setError(err)
 		return "", nil
 	}
-	compiled, contributions := b.resolveUpdateValues(ordered)
+	compiled, contributions, err := b.resolveUpdateValues(ordered)
+	if err != nil {
+		b.setError(err)
+		return "", nil
+	}
 	return grammar.CompileUpdateFrom(b, compiled), CleanBindings(grammar.PrepareBindingsForUpdateFrom(b.Bindings(), contributions))
 }

@@ -37,6 +37,9 @@ func (r *OrmBuilder) writeInfo(desc *relationDescriptor, parent any) relations.R
 // Supported kinds: HasOne, HasMany, MorphOne, MorphMany, Many2Many, MorphToMany, MorphedByMany.
 // Other kinds error with OrmRelationKindNotSupported.
 func (r *OrmBuilder) SaveRelation(parent any, relation string, child any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -71,6 +74,9 @@ func (r *OrmBuilder) SaveRelation(parent any, relation string, child any, record
 // SaveManyRelation is the slice form of SaveRelation. children must be a slice or pointer-to-
 // slice of either pointer-to-struct or struct elements. Iterates and bails on first error.
 func (r *OrmBuilder) SaveManyRelation(parent any, relation string, children any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	rv := reflect.ValueOf(children)
 	if rv.Kind() == reflect.Pointer {
 		rv = rv.Elem()
@@ -123,6 +129,9 @@ func (r *OrmBuilder) SaveManyRelationQuietly(parent any, relation string, childr
 // SaveRelationWithPivot is SaveRelation with caller-supplied pivot column values for the
 // BelongsToMany family. On HasOneOrMany kinds attrs is ignored (no pivot row).
 func (r *OrmBuilder) SaveRelationWithPivot(parent any, relation string, child any, attrs map[string]any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -155,6 +164,9 @@ func (r *OrmBuilder) SaveRelationWithPivot(parent any, relation string, child an
 // SaveManyRelationWithPivot is the slice form of SaveRelationWithPivot. attrsPerChild is keyed by
 // the related PK of each child; an entry may be nil to attach without extra columns.
 func (r *OrmBuilder) SaveManyRelationWithPivot(parent any, relation string, children any, attrsPerChild map[any]map[string]any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	rv := reflect.ValueOf(children)
 	if rv.Kind() == reflect.Pointer {
 		rv = rv.Elem()
@@ -268,6 +280,9 @@ func (r *OrmBuilder) relationCreateSession() *OrmBuilder {
 //
 // RelationWriter.Associate shell (contracts/database/orm/relation_writer.go:122) — reached through Query.Relation(parent, name); the flat Orm.Associate form intentionally does not exist (relation_writer.go:9).
 func (r *OrmBuilder) AssociateRelation(parent any, relation string, owner any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -303,6 +318,9 @@ func (r *OrmBuilder) AssociateRelation(parent any, relation string, owner any) e
 // DissociateRelation clears parent's foreign key (and morph_type for MorphTo) and persists
 // parent. Supported kinds: BelongsTo, MorphTo.
 func (r *OrmBuilder) DissociateRelation(parent any, relation string) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -329,6 +347,9 @@ func (r *OrmBuilder) DissociateRelation(parent any, relation string) error {
 //
 // RelationWriter.Create shell (contracts/database/orm/relation_writer.go:53) — reached through Query.Relation(parent, name); the flat Orm.Create form intentionally does not exist (relation_writer.go:9).
 func (r *OrmBuilder) CreateRelation(parent any, relation string, dest any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -363,6 +384,9 @@ func (r *OrmBuilder) CreateRelation(parent any, relation string, dest any, recor
 // CreateManyRelation is the slice form of CreateRelation. dests must be a slice or a pointer to a
 // slice; iterates and calls CreateRelation per element, bailing on the first error.
 func (r *OrmBuilder) CreateManyRelation(parent any, relation string, dests any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	rv := reflect.ValueOf(dests)
 	if rv.Kind() == reflect.Pointer {
 		rv = rv.Elem()
@@ -409,6 +433,9 @@ func (r *OrmBuilder) CreateManyRelationQuietly(parent any, relation string, dest
 // forceCreate / forceCreateQuietly / forceCreateMany / forceCreateManyQuietly each insert without
 // the pending column, while create inserts it.
 func (r *OrmBuilder) ForceCreateRelation(parent any, relation string, dest any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -434,6 +461,9 @@ func (r *OrmBuilder) ForceCreateRelation(parent any, relation string, dest any) 
 // HasOneOrMany::forceCreateMany (vendor v12.55.1, HasOneOrMany.php:466): one forced create per
 // record, each folding only the key (and morph type) into its attribute array.
 func (r *OrmBuilder) ForceCreateManyRelation(parent any, relation string, dests any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	rv := reflect.ValueOf(dests)
 	if rv.Kind() == reflect.Pointer {
 		rv = rv.Elem()
@@ -472,6 +502,9 @@ func (r *OrmBuilder) ForceCreateManyRelationQuietly(parent any, relation string,
 // Pivot struct, and a miss leaves dest as it was (no foreign key lands on the related row).
 // dest must be a pointer to a struct.
 func (r *OrmBuilder) FindOrNewRelation(parent any, relation string, id any, dest any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -508,6 +541,9 @@ func (r *OrmBuilder) FindOrNewRelation(parent any, relation string, id any, dest
 // Many2Many, MorphToMany (the search is the plain related read and the miss response is the
 // attrs+values overlay; the pivot row is a later, explicit write).
 func (r *OrmBuilder) FirstOrNewRelation(parent any, relation string, attrs map[string]any, values map[string]any, dest any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	defer r.withZeroFor(attrs, values)()
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
@@ -708,6 +744,9 @@ func (r *OrmBuilder) createOrFirstMany2Many(desc *relationDescriptor, parent any
 // then the plain related read whose hit is attached — before the createOrFirst fallback
 // (firstOrCreateMany2Many, shared with UpdateOrCreateRelation).
 func (r *OrmBuilder) FirstOrCreateRelation(parent any, relation string, attrs map[string]any, values map[string]any, dest any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	defer r.withZeroFor(attrs, values)()
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
@@ -741,6 +780,9 @@ func (r *OrmBuilder) FirstOrCreateRelation(parent any, relation string, attrs ma
 // and attached — and only that fresh insert skips the fill+save (BelongsToMany::updateOrCreate,
 // BelongsToMany.php:707).
 func (r *OrmBuilder) UpdateOrCreateRelation(parent any, relation string, attrs map[string]any, values map[string]any, dest any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	defer r.withZeroFor(attrs, values)()
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
@@ -809,17 +851,26 @@ func (r *OrmBuilder) UpdateOrCreateRelation(parent any, relation string, attrs m
 //
 // RelationWriter.Attach shell (contracts/database/orm/relation_writer.go:134) — reached through Query.Relation(parent, name); the flat Orm.Attach form intentionally does not exist (relation_writer.go:9).
 func (r *OrmBuilder) AttachRelation(parent any, relation string, ids []any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	return relations.Attach(r, parent, relation, ids, recorded...)
 }
 
 // AttachRelationOrFail is AttachRelation inside a transaction — InteractsWithPivotTable::attachOrFail
 // (InteractsWithPivotTable.php:365).
 func (r *OrmBuilder) AttachRelationOrFail(parent any, relation string, ids []any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	return relations.AttachOrFail(r, parent, relation, ids, recorded...)
 }
 
 // AttachWithPivotRelation is Attach with per-row pivot column values.
 func (r *OrmBuilder) AttachWithPivotRelation(parent any, relation string, idsWithAttrs map[any]map[string]any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	return relations.AttachWithPivot(r, parent, relation, idsWithAttrs, recorded...)
 }
 
@@ -827,12 +878,18 @@ func (r *OrmBuilder) AttachWithPivotRelation(parent any, relation string, idsWit
 // pivot rows for parent (and morph type, for polymorphic); an explicitly empty (non-nil) id list
 // is Laravel's detach([]) no-op — 0, no statement. Returns the number of rows removed.
 func (r *OrmBuilder) DetachRelation(parent any, relation string, ids []any) (int64, error) {
+	if err := r.err(); err != nil {
+		return 0, err
+	}
 	return relations.Detach(r, parent, relation, ids)
 }
 
 // DetachRelationOrFail is DetachRelation inside a transaction — InteractsWithPivotTable::detachOrFail
 // (:562).
 func (r *OrmBuilder) DetachRelationOrFail(parent any, relation string, ids []any) (int64, error) {
+	if err := r.err(); err != nil {
+		return 0, err
+	}
 	return relations.DetachOrFail(r, parent, relation, ids)
 }
 
@@ -841,33 +898,51 @@ func (r *OrmBuilder) DetachRelationOrFail(parent any, relation string, ids []any
 //
 // RelationWriter.Sync shell (contracts/database/orm/relation_writer.go:150) — reached through Query.Relation(parent, name); the flat Orm.Sync form intentionally does not exist (relation_writer.go:9).
 func (r *OrmBuilder) SyncRelation(parent any, relation string, ids []any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.Sync(r, parent, relation, ids, recorded...)
 }
 
 // SyncRelationOrFail is SyncRelation inside a transaction — InteractsWithPivotTable::syncOrFail (:157).
 func (r *OrmBuilder) SyncRelationOrFail(parent any, relation string, ids []any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.SyncOrFail(r, parent, relation, ids, recorded...)
 }
 
 // SyncWithoutDetachingRelation is SyncRelation minus the detach step.
 func (r *OrmBuilder) SyncWithoutDetachingRelation(parent any, relation string, ids []any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.SyncWithoutDetaching(r, parent, relation, ids, recorded...)
 }
 
 // SyncWithoutDetachingRelationOrFail is SyncWithoutDetachingRelation inside a transaction —
 // InteractsWithPivotTable::syncWithoutDetachingOrFail (:170, `$this->syncOrFail($ids, false)`).
 func (r *OrmBuilder) SyncWithoutDetachingRelationOrFail(parent any, relation string, ids []any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.SyncWithoutDetachingOrFail(r, parent, relation, ids, recorded...)
 }
 
 // ToggleRelation attaches missing entries and detaches existing ones.
 func (r *OrmBuilder) ToggleRelation(parent any, relation string, ids []any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.Toggle(r, parent, relation, ids, recorded...)
 }
 
 // ToggleRelationOrFail is ToggleRelation inside a transaction — InteractsWithPivotTable::toggleOrFail
 // (:75).
 func (r *OrmBuilder) ToggleRelationOrFail(parent any, relation string, ids []any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.ToggleOrFail(r, parent, relation, ids, recorded...)
 }
 
@@ -876,28 +951,43 @@ func (r *OrmBuilder) ToggleRelationOrFail(parent any, relation string, ids []any
 // existing pivot rows with non-empty attrs, updates the pivot columns (reported in
 // SyncResult.Updated). Mirrors fedaco's sync(map).
 func (r *OrmBuilder) SyncRelationWithPivot(parent any, relation string, idsWithAttrs map[any]map[string]any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.SyncWithPivot(r, parent, relation, idsWithAttrs, recorded...)
 }
 
 // SyncRelationWithPivotValues applies the same pivot column values to all ids. Mirrors fedaco's
 // syncWithPivotValues.
 func (r *OrmBuilder) SyncRelationWithPivotValues(parent any, relation string, ids []any, pivotValues map[string]any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.SyncWithPivotValues(r, parent, relation, ids, pivotValues, recorded...)
 }
 
 // SyncRelationWithPivotValuesOrFail is SyncRelationWithPivotValues inside a transaction —
 // InteractsWithPivotTable::syncWithPivotValuesOrFail (:200).
 func (r *OrmBuilder) SyncRelationWithPivotValuesOrFail(parent any, relation string, ids []any, pivotValues map[string]any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.SyncWithPivotValuesOrFail(r, parent, relation, ids, pivotValues, recorded...)
 }
 
 // SyncWithoutDetachingRelationWithPivot is SyncRelationWithPivot minus the detach step.
 func (r *OrmBuilder) SyncWithoutDetachingRelationWithPivot(parent any, relation string, idsWithAttrs map[any]map[string]any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.SyncWithoutDetachingWithPivot(r, parent, relation, idsWithAttrs, recorded...)
 }
 
 // ToggleRelationWithPivot is ToggleRelation with per-ID pivot column values for newly attached rows.
 func (r *OrmBuilder) ToggleRelationWithPivot(parent any, relation string, idsWithAttrs map[any]map[string]any, recorded ...relations.PivotValue) (*dbcontract.SyncResult, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	return relations.ToggleWithPivot(r, parent, relation, idsWithAttrs, recorded...)
 }
 
@@ -905,12 +995,18 @@ func (r *OrmBuilder) ToggleRelationWithPivot(parent any, relation string, idsWit
 // pivotTimestamps is enabled and attrs doesn't already set updated_at, injects time.Now() into
 // the update map. No-op (returns 0) if no matching pivot row exists.
 func (r *OrmBuilder) UpdateExistingPivotRelation(parent any, relation string, id any, attrs map[string]any) (int64, error) {
+	if err := r.err(); err != nil {
+		return 0, err
+	}
 	return relations.UpdateExistingPivot(r, parent, relation, id, attrs)
 }
 
 // UpdateExistingPivotRelationOrFail is UpdateExistingPivotRelation inside a transaction —
 // InteractsWithPivotTable::updateExistingPivotOrFail (:299).
 func (r *OrmBuilder) UpdateExistingPivotRelationOrFail(parent any, relation string, id any, attrs map[string]any) (int64, error) {
+	if err := r.err(); err != nil {
+		return 0, err
+	}
 	return relations.UpdateExistingPivotOrFail(r, parent, relation, id, attrs)
 }
 
@@ -1028,6 +1124,9 @@ func castKey(v any, t reflect.Type) any {
 //
 // RelationWriter.CreateOrFirst shell (contracts/database/orm/relation_writer.go:108) — reached through Query.Relation(parent, name); the flat Orm.CreateOrFirst form intentionally does not exist (relation_writer.go:9).
 func (r *OrmBuilder) CreateOrFirstRelation(parent any, relation string, attrs map[string]any, values map[string]any, dest any, recorded ...relations.PivotValue) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	defer r.withZeroFor(attrs, values)()
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
@@ -1062,6 +1161,9 @@ func (r *OrmBuilder) CreateOrFirstRelation(parent any, relation string, attrs ma
 //
 // RelationWriter.Make shell (contracts/database/orm/relation_writer.go:65) — reached through Query.Relation(parent, name); the flat Orm.Make form intentionally does not exist (relation_writer.go:9).
 func (r *OrmBuilder) MakeRelation(parent any, relation string, attrs map[string]any, dest any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	defer r.withZeroFor(attrs)()
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
@@ -1087,6 +1189,9 @@ func (r *OrmBuilder) MakeRelation(parent any, relation string, attrs map[string]
 // MakeManyRelation is the slice form of MakeRelation: one unsaved instance per record, in record
 // order, appended to dests — a pointer to a slice of structs (or pointers to structs).
 func (r *OrmBuilder) MakeManyRelation(parent any, relation string, records []map[string]any, dests any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -1122,6 +1227,9 @@ func (r *OrmBuilder) MakeManyRelation(parent any, relation string, records []map
 //
 // RelationWriter.Upsert shell (contracts/database/orm/relation_writer.go:114) — reached through Query.Relation(parent, name); the flat Orm.Upsert form intentionally does not exist (relation_writer.go:9).
 func (r *OrmBuilder) UpsertRelation(parent any, relation string, values []map[string]any, uniqueBy []string, update ...any) (*dbcontract.Result, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
 	if !isValidParent(parent) {
 		return nil, errors.OrmRelationParentNotPointer.Args(parent)
 	}

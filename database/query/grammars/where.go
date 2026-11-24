@@ -38,6 +38,8 @@ func (g *BaseGrammar) CompileWhere(b core.Query, where core.Where) string {
 		return d.WhereRaw(b, where)
 	case core.WhereBasic:
 		return d.WhereBasic(b, where)
+	case core.WhereNullSafeEqualsType:
+		return g.compileWhereNullSafeEquals(b, where)
 	case core.WhereBitwise:
 		return d.WhereBitwise(b, where)
 	case core.WhereLikeType:
@@ -282,16 +284,84 @@ func (g *BaseGrammar) WhereNested(b core.Query, where core.Where) string {
 	return "(" + compiled[offset:] + ")"
 }
 
+// compileWhereNullSafeEquals mirrors Grammar/MySqlGrammar/SQLiteGrammar/SqlServerGrammar::whereNullSafeEquals().
+func (g *BaseGrammar) compileWhereNullSafeEquals(b core.Query, where core.Where) string {
+	d := g.dialect()
+	if custom, ok := d.(interface {
+		WhereNullSafeEquals(core.Query, core.Where) string
+	}); ok {
+		return custom.WhereNullSafeEquals(b, where)
+	}
+
+	dialect := ""
+	typeName := strings.ToLower(fmt.Sprintf("%T", d))
+	switch {
+	case strings.Contains(typeName, "mysql"):
+		dialect = core.DialectMySQL
+	case strings.Contains(typeName, "sqlite"):
+		dialect = core.DialectSqlite
+	case strings.Contains(typeName, "sqlserver"):
+		dialect = core.DialectSqlServer
+	case strings.Contains(typeName, "postgres"):
+		dialect = core.DialectPostgres
+	}
+	if dialect == "" {
+		switch d.Wrap("a") {
+		case "`a`":
+			dialect = core.DialectMySQL
+		case "[a]":
+			dialect = core.DialectSqlServer
+		}
+	}
+	if dialect == "" {
+		if dp, ok := b.(interface{ Driver() string }); ok {
+			dialect = core.CanonicalDialect(dp.Driver())
+		}
+	}
+
+	col := d.Wrap(where.Column)
+	param := d.Parameter(where.Value)
+	switch dialect {
+	case core.DialectMySQL:
+		return col + " <=> " + param
+	case core.DialectSqlite:
+		return col + " is " + param
+	case core.DialectSqlServer:
+		return "exists (select " + col + " intersect select " + param + ")"
+	default:
+		return col + " is not distinct from " + param
+	}
+}
+
+// compileSubquerySelect compiles a nested subquery without mutating shared subquery state across
+// outer Builder.Clone() copies, propagating any subquery compilation error to b.
+func (g *BaseGrammar) compileSubquerySelect(b core.Query, sub core.Query) string {
+	if sub == nil {
+		return ""
+	}
+	target := sub
+	state := sub.State()
+	if state.GroupLimitSet ||
+		(state.Aggregate != nil && (len(state.Unions) > 0 || len(state.Havings) > 0)) ||
+		(state.Offset != nil && len(state.Orders) == 0) {
+		target = sub.CloneForGrammar()
+	}
+
+	compiled := g.dialect().CompileSelect(target)
+	if err := target.Error(); err != nil {
+		b.SetError(err)
+	}
+
+	return compiled
+}
+
 // WhereSub mirrors Grammar::whereSub().
 func (g *BaseGrammar) WhereSub(b core.Query, where core.Where) string {
 	if where.Query == nil {
 		return ""
 	}
 
-	compiled := g.dialect().CompileSelect(where.Query)
-	if err := where.Query.Error(); err != nil {
-		b.SetError(err)
-	}
+	compiled := g.compileSubquerySelect(b, where.Query)
 
 	return g.dialect().Wrap(where.Column) + " " + where.Operator + " (" + compiled + ")"
 }
@@ -302,10 +372,7 @@ func (g *BaseGrammar) WhereExists(b core.Query, where core.Where) string {
 		return ""
 	}
 
-	compiled := g.dialect().CompileSelect(where.Query)
-	if err := where.Query.Error(); err != nil {
-		b.SetError(err)
-	}
+	compiled := g.compileSubquerySelect(b, where.Query)
 
 	return "exists (" + compiled + ")"
 }
@@ -316,10 +383,7 @@ func (g *BaseGrammar) WhereNotExists(b core.Query, where core.Where) string {
 		return ""
 	}
 
-	compiled := g.dialect().CompileSelect(where.Query)
-	if err := where.Query.Error(); err != nil {
-		b.SetError(err)
-	}
+	compiled := g.compileSubquerySelect(b, where.Query)
 
 	return "not exists (" + compiled + ")"
 }

@@ -65,13 +65,9 @@ func TestLoadThrough_CallbackLimitCompilesTheGroupLimit(t *testing.T) {
 	desc, err := relations.ResolveRelation(&relCountry{}, "Posts")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-		[]string{desc.FirstKey, desc.SecondLocalKey},
-		[]driver.Value{int64(1), int64(7)},
-	)
 	recorder.returnRows(`partition by "rel_users"."rel_country_id"`,
-		[]string{"id", "title", "rel_user_id"},
-		[]driver.Value{int64(70), "only", int64(7)},
+		[]string{"id", "title", "rel_user_id", "laravel_through_key"},
+		[]driver.Value{int64(70), "only", int64(7), int64(1)},
 	)
 
 	parents := []reflect.Value{
@@ -84,8 +80,8 @@ func TestLoadThrough_CallbackLimitCompilesTheGroupLimit(t *testing.T) {
 
 	require.NoError(t, q.loadThrough(parents, &relCountry{}, desc, entry, nil, true))
 
-	require.Equal(t, 2, recorder.count(), "the through read, then the joined related read")
-	stmt := recorder.at(t, 1)
+	require.Equal(t, 1, recorder.count(), "single joined through read")
+	stmt := recorder.at(t, 0)
 	assert.Equal(t,
 		`select * from (select "rel_posts".*, "rel_users"."rel_country_id" as "laravel_through_key", row_number() over (partition by "rel_users"."rel_country_id") as "laravel_row" from "rel_posts" inner join "rel_users" on "rel_users"."id" = "rel_posts"."rel_user_id" where "rel_users"."rel_country_id" in (?, ?)) as "laravel_table" where "laravel_row" <= 1 order by "laravel_row"`,
 		stmt.sql)

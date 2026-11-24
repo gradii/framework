@@ -109,7 +109,6 @@ func TestHasManyThrough_EagerLimitCompilesTheGroupLimit(t *testing.T) {
 	assert.Len(t, found[1].Posts, 1)
 
 	logs := databasedb.GetQueryLog(ctx)
-	require.Len(t, logs, 3, "the parent read, the through-keys read that feeds the mapping, then the joined group-limited read")
-	assert.Equal(t, `select "country_id", "id" from "users" where "users"."country_id" in (1, 2)`, logs[1].Query)
-	assert.Equal(t, `select * from (select "posts".*, "users"."country_id" as "laravel_through_key", row_number() over (partition by "users"."country_id") as "laravel_row" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" in (1, 2)) as "laravel_table" where "laravel_row" <= 1 order by "laravel_row"`, logs[2].Query)
+	require.Len(t, logs, 2, "the parent read, then the single joined group-limited read")
+	assert.Equal(t, `select * from (select "posts".*, "users"."country_id" as "laravel_through_key", row_number() over (partition by "users"."country_id") as "laravel_row" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" in (1, 2)) as "laravel_table" where "laravel_row" <= 1 order by "laravel_row"`, logs[1].Query)
 }

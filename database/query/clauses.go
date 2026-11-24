@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/gradii/framework/database/query/core"
+	"github.com/gradii/framework/errors"
 )
 
 // Select sets the selected columns. Mirrors Builder::select().
@@ -33,6 +34,10 @@ func (b *Builder) Select(columns ...any) *Builder {
 func (b *Builder) SelectSub(query any, as string) *Builder {
 	sql, bindings, err := b.createSub(query)
 	if err != nil {
+		return b
+	}
+	if b.grammar == nil {
+		b.setError(errors.DatabaseDialectComponentsMissing)
 		return b
 	}
 

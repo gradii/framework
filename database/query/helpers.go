@@ -1,6 +1,7 @@
 package query
 
 import (
+	"database/sql/driver"
 	"fmt"
 	"reflect"
 	"sort"
@@ -26,16 +27,30 @@ var (
 // scalars, strings, maps, funcs, and pointers are rejected so non-list values do not silently
 // compile as single-element IN lists.
 func whereInValues(value any) ([]any, bool) {
+	if _, ok := value.(driver.Valuer); ok {
+		return nil, false
+	}
 	switch v := value.(type) {
 	case nil:
 		return nil, false
 	case []any:
 		return v, true
+	case []byte:
+		return nil, false
 	}
 
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
-	case reflect.Slice, reflect.Array:
+	case reflect.Slice:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return nil, false
+		}
+		out := make([]any, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out[i] = rv.Index(i).Interface()
+		}
+		return out, true
+	case reflect.Array:
 		out := make([]any, rv.Len())
 		for i := 0; i < rv.Len(); i++ {
 			out[i] = rv.Index(i).Interface()

@@ -3044,10 +3044,10 @@ func TestBuilder_WhereNotMorphedTo(t *testing.T) {
 	// morph_type IS NULL are preserved.
 	related := &builderAggregateCloseRelatedStub{ID: 1}
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	// Excludes rows 1 and 7 (close, 1) while preserving row 6 (morph_type IS NULL).
@@ -3063,10 +3063,10 @@ func TestBuilder_WhereNotMorphedToCollection(t *testing.T) {
 	// Laravel: the negated collection form pins morph_id in (?, ?) inside the negated null-safe group.
 	related := []*builderAggregateCloseRelatedStub{{ID: 1}, {ID: 2}}
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	var rows []builderAggregateParentStub
@@ -3085,10 +3085,10 @@ func TestBuilder_WhereNotMorphedToCollectionWithDifferentModels(t *testing.T) {
 		&builderAggregateCloseRelatedStub{ID: 3},
 	}
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	var rows []builderAggregateParentStub
@@ -3168,10 +3168,10 @@ func TestBuilder_OrWhereNotMorphedTo(t *testing.T) {
 	// Laravel: the or-negated form pins the negated morph group after or (IS on SQLiteGrammar).
 	related := &builderAggregateCloseRelatedStub{ID: 1}
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	// Row 1 (other, close, 1) is excluded; row 7 (baz, close, 1) matches bar='baz'; row 6 (NULL) is preserved.
@@ -3183,30 +3183,30 @@ func TestBuilder_OrWhereNotMorphedTo(t *testing.T) {
 func TestBuilder_OrWhereNotMorphedToCollection(t *testing.T) {
 	query := newRelationQuery(t)
 
-	// Laravel: the or-negated collection form pins the negated group with both ids (IS on SQLiteGrammar).
+	// Laravel: the or-negated collection form pins the negated group with both ids (is on SQLiteGrammar).
 	related := []*builderAggregateCloseRelatedStub{{ID: 1}, {ID: 2}}
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
 }
 
 func TestBuilder_OrWhereNotMorphedToCollectionWithDifferentModels(t *testing.T) {
 	query := newRelationQuery(t)
 
-	// Laravel: the or-negated multi-class form pins one negated group per class (IS on SQLiteGrammar).
+	// Laravel: the or-negated multi-class form pins one negated group per class (is on SQLiteGrammar).
 	related := []any{
 		&builderAggregateCloseRelatedStub{ID: 1},
 		&builderAggregateFarRelatedStub{ID: 2},
 		&builderAggregateCloseRelatedStub{ID: 3},
 	}
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
 }
 
@@ -3232,13 +3232,13 @@ func TestBuilder_WhereNotMorphedToClass(t *testing.T) {
 	query := newRelationQuery(t)
 	builderSeedAggregateMorphRows(t, query)
 
-	// Laravel: the negated class-string form pins `not morph_type IS ?` on SQLiteGrammar, preserving NULL rows.
+	// Laravel v12.55.1: the negated class-string form wraps whereNullSafeEquals in whereNot (`not ("morph_type" is ?)`), preserving NULL rows.
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not "eloquent_builder_test_model_parent_stubs"."morph_type" IS ?`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is ?)`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not "eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs'`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs')`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	var rows []builderAggregateParentStub
@@ -3268,13 +3268,13 @@ func TestBuilder_OrWhereNotMorphedToClass(t *testing.T) {
 	query := newRelationQuery(t)
 	builderSeedAggregateMorphRows(t, query)
 
-	// Laravel: the or-negated class-string form pins `or not morph_type IS ?` on SQLiteGrammar.
+	// Laravel v12.55.1: the or-negated class-string form pins `or not ("morph_type" is ?)` on SQLiteGrammar.
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not "eloquent_builder_test_model_parent_stubs"."morph_type" IS ?`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not ("eloquent_builder_test_model_parent_stubs"."morph_type" is ?)`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{}))
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not "eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs'`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs')`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	var rows []builderAggregateParentStub
@@ -3286,16 +3286,16 @@ func TestBuilder_WhereNotMorphedToWithSQLite(t *testing.T) {
 	query := newRelationQuery(t)
 	builderSeedAggregateMorphRows(t, query)
 
-	// Laravel: on sqlite the negated model form must not emit `<=>` and instead pins the null-safe
-	// `not ((morph_type IS ? and morph_id in (?)))`.
+	// Laravel v12.55.1: on sqlite the negated model form must not emit `<=>` and instead pins the null-safe
+	// `not ((morph_type is ? and morph_id in (?)))`.
 	related := &builderAggregateCloseRelatedStub{ID: 1}
 	sql := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{})
 	assert.NotContains(t, sql, "<=>")
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
 		sql)
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	var rows []builderAggregateParentStub
@@ -3307,15 +3307,15 @@ func TestBuilder_WhereNotMorphedToClassWithSQLite(t *testing.T) {
 	query := newRelationQuery(t)
 	builderSeedAggregateMorphRows(t, query)
 
-	// Laravel: on sqlite the negated class-string form must not emit `<=>` and pins `not morph_type IS ?`.
+	// Laravel v12.55.1: on sqlite the negated class-string form must not emit `<=>` and pins `not (morph_type is ?)`.
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	sql := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{})
 	assert.NotContains(t, sql, "<=>")
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not "eloquent_builder_test_model_parent_stubs"."morph_type" IS ?`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is ?)`,
 		sql)
 	assert.Equal(t,
-		`select * from "eloquent_builder_test_model_parent_stubs" where not "eloquent_builder_test_model_parent_stubs"."morph_type" IS 'eloquent_builder_test_model_close_related_stubs'`,
+		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs')`,
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
 
 	var rows []builderAggregateParentStub

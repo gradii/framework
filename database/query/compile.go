@@ -120,7 +120,11 @@ func (b *Builder) ToUpdateSQL(values any) (string, []any) {
 		b.setError(err)
 		return "", nil
 	}
-	compiled, contributions := b.resolveUpdateValues(ordered)
+	compiled, contributions, err := b.resolveUpdateValues(ordered)
+	if err != nil {
+		b.setError(err)
+		return "", nil
+	}
 
 	return b.grammar.CompileUpdate(b, compiled), CleanBindings(b.grammar.PrepareBindingsForUpdate(b.State().Bindings, contributions))
 }
@@ -155,7 +159,7 @@ func (b *Builder) prepareUpdateValues(values any) (core.UpdateValues, error) {
 // Builder::update() performs before compileUpdate()/prepareBindingsForUpdate(): a value that is a
 // Builder becomes Expression("(subSql)") carrying the sub-select's bindings, and every other value is
 // carried unchanged. Only a *Builder is resolved, matching Laravel's `instanceof Builder` guard.
-func (b *Builder) resolveUpdateValues(ordered core.UpdateValues) (core.UpdateValues, core.UpdateValues) {
+func (b *Builder) resolveUpdateValues(ordered core.UpdateValues) (core.UpdateValues, core.UpdateValues, error) {
 	compiled := make(core.UpdateValues, len(ordered))
 	contributions := make(core.UpdateValues, len(ordered))
 
@@ -166,14 +170,14 @@ func (b *Builder) resolveUpdateValues(ordered core.UpdateValues) (core.UpdateVal
 		if query, ok := value.Value.(*Builder); ok {
 			sql, bindings, err := b.parseSub(query)
 			if err != nil {
-				continue
+				return nil, nil, err
 			}
 			compiled[i] = core.UpdateValue{Column: value.Column, Value: Expression{Value: "(" + sql + ")"}}
 			contributions[i] = core.UpdateValue{Column: value.Column, Value: core.SubQueryBindings{Values: bindings}}
 		}
 	}
 
-	return compiled, contributions
+	return compiled, contributions, nil
 }
 
 // ToDeleteSQL compiles a delete statement and its bindings.

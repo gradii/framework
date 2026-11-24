@@ -1193,13 +1193,13 @@ func TestWhereMorphedTo_ClassStringsReflectTypeAndMorphMap(t *testing.T) {
 func TestWhereMorphedTo_NullSafeOperatorDialects(t *testing.T) {
 	withCleanMorphMap(t)
 
-	t.Run("BaseGrammar emits <=> for WhereNotMorphedTo and OrWhereNotMorphedTo", func(t *testing.T) {
+	t.Run("BaseGrammar and PostgreSQL emit is not distinct from with grouped class negation", func(t *testing.T) {
 		// Single model form.
 		qModel := newRelQueryWith(t, &c1Comment{}).WhereNotMorphedTo("Commentable", &c1Post{ID: 5}).(*OrmBuilder)
 		sql, bindings, err := qModel.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select * from "c1_comments" where not (("c1_comments"."commentable_type" <=> ? and "c1_comments"."commentable_id" in (?)))`,
+			`select * from "c1_comments" where not (("c1_comments"."commentable_type" is not distinct from ? and "c1_comments"."commentable_id" in (?)))`,
 			sql,
 		)
 		assert.Equal(t, []any{"c1_posts", uint(5)}, bindings)
@@ -1211,16 +1211,16 @@ func TestWhereMorphedTo_NullSafeOperatorDialects(t *testing.T) {
 		sql, bindings, err = qOrColl.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select * from "c1_comments" where "id" = ? or not (("c1_comments"."commentable_type" <=> ? and "c1_comments"."commentable_id" in (?)) or ("c1_comments"."commentable_type" <=> ? and "c1_comments"."commentable_id" in (?)))`,
+			`select * from "c1_comments" where "id" = ? or not (("c1_comments"."commentable_type" is not distinct from ? and "c1_comments"."commentable_id" in (?)) or ("c1_comments"."commentable_type" is not distinct from ? and "c1_comments"."commentable_id" in (?)))`,
 			sql,
 		)
 		assert.Equal(t, []any{1, "c1_posts", uint(5), "c1_videos", uint(6)}, bindings)
 
-		// Class string / reflect.Type forms.
+		// Class string / reflect.Type forms wrap in not (...).
 		qClass := newRelQueryWith(t, &c1Comment{}).WhereNotMorphedTo("Commentable", "c1_posts").(*OrmBuilder)
 		sql, bindings, err = qClass.compileSelect()
 		require.NoError(t, err)
-		assert.Equal(t, `select * from "c1_comments" where not "c1_comments"."commentable_type" <=> ?`, sql)
+		assert.Equal(t, `select * from "c1_comments" where not ("c1_comments"."commentable_type" is not distinct from ?)`, sql)
 		assert.Equal(t, []any{"c1_posts"}, bindings)
 
 		qOrClass := newRelQueryWith(t, &c1Comment{}).
@@ -1228,21 +1228,21 @@ func TestWhereMorphedTo_NullSafeOperatorDialects(t *testing.T) {
 			OrWhereNotMorphedTo("Commentable", reflect.TypeOf(c1Video{})).(*OrmBuilder)
 		sql, bindings, err = qOrClass.compileSelect()
 		require.NoError(t, err)
-		assert.Equal(t, `select * from "c1_comments" where "id" = ? or not "c1_comments"."commentable_type" <=> ?`, sql)
+		assert.Equal(t, `select * from "c1_comments" where "id" = ? or not ("c1_comments"."commentable_type" is not distinct from ?)`, sql)
 		assert.Equal(t, []any{1, "c1_videos"}, bindings)
 	})
 
-	t.Run("SQLite-style grammar translates <=> to IS for WhereNotMorphedTo and OrWhereNotMorphedTo", func(t *testing.T) {
+	t.Run("SQLite, MySQL, and SQL Server emit dialect-specific whereNullSafeEquals for WhereNotMorphedTo", func(t *testing.T) {
 		newSQLiteQuery := func() *OrmBuilder {
 			return rebindGrammar(newRelQueryWith(t, &c1Comment{}), "sqlite", newC1SQLiteNullSafeGrammar())
 		}
 
-		// Single model form.
+		// Single model form (SQLite -> lowercase `is`).
 		qModel := newSQLiteQuery().WhereNotMorphedTo("Commentable", &c1Post{ID: 5}).(*OrmBuilder)
 		sql, bindings, err := qModel.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select * from "c1_comments" where not (("c1_comments"."commentable_type" IS ? and "c1_comments"."commentable_id" in (?)))`,
+			`select * from "c1_comments" where not (("c1_comments"."commentable_type" is ? and "c1_comments"."commentable_id" in (?)))`,
 			sql,
 		)
 		assert.Equal(t, []any{"c1_posts", uint(5)}, bindings)
@@ -1254,7 +1254,7 @@ func TestWhereMorphedTo_NullSafeOperatorDialects(t *testing.T) {
 		sql, bindings, err = qOrColl.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select * from "c1_comments" where "id" = ? or not (("c1_comments"."commentable_type" IS ? and "c1_comments"."commentable_id" in (?)) or ("c1_comments"."commentable_type" IS ? and "c1_comments"."commentable_id" in (?)))`,
+			`select * from "c1_comments" where "id" = ? or not (("c1_comments"."commentable_type" is ? and "c1_comments"."commentable_id" in (?)) or ("c1_comments"."commentable_type" is ? and "c1_comments"."commentable_id" in (?)))`,
 			sql,
 		)
 		assert.Equal(t, []any{1, "c1_posts", uint(5), "c1_videos", uint(6)}, bindings)
@@ -1263,7 +1263,7 @@ func TestWhereMorphedTo_NullSafeOperatorDialects(t *testing.T) {
 		qClass := newSQLiteQuery().WhereNotMorphedTo("Commentable", "c1_posts").(*OrmBuilder)
 		sql, bindings, err = qClass.compileSelect()
 		require.NoError(t, err)
-		assert.Equal(t, `select * from "c1_comments" where not "c1_comments"."commentable_type" IS ?`, sql)
+		assert.Equal(t, `select * from "c1_comments" where not ("c1_comments"."commentable_type" is ?)`, sql)
 		assert.Equal(t, []any{"c1_posts"}, bindings)
 
 		qOrClass := newSQLiteQuery().
@@ -1271,8 +1271,30 @@ func TestWhereMorphedTo_NullSafeOperatorDialects(t *testing.T) {
 			OrWhereNotMorphedTo("Commentable", reflect.TypeOf(c1Video{})).(*OrmBuilder)
 		sql, bindings, err = qOrClass.compileSelect()
 		require.NoError(t, err)
-		assert.Equal(t, `select * from "c1_comments" where "id" = ? or not "c1_comments"."commentable_type" IS ?`, sql)
+		assert.Equal(t, `select * from "c1_comments" where "id" = ? or not ("c1_comments"."commentable_type" is ?)`, sql)
 		assert.Equal(t, []any{1, "c1_videos"}, bindings)
+
+		// MySQL -> `<=>`.
+		mysqlG := querybuilder.NewBaseGrammar("")
+		mysqlG.SetValueWrapper(func(s string) string { return "`" + s + "`" })
+		mysqlG.Attach(mysqlG)
+		qMySQL := rebindGrammar(newRelQueryWith(t, &c1Comment{}), "mysql", mysqlG).
+			WhereNotMorphedTo("Commentable", &c1Post{ID: 5}).(*OrmBuilder)
+		sqlMySQL, bindingsMySQL, err := qMySQL.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, "select * from `c1_comments` where not ((`c1_comments`.`commentable_type` <=> ? and `c1_comments`.`commentable_id` in (?)))", sqlMySQL)
+		assert.Equal(t, []any{"c1_posts", uint(5)}, bindingsMySQL)
+
+		// SQL Server -> `exists (select [col] intersect select ?)`.
+		sqlsrvG := querybuilder.NewBaseGrammar("")
+		sqlsrvG.SetValueWrapper(func(s string) string { return "[" + s + "]" })
+		sqlsrvG.Attach(sqlsrvG)
+		qSQLServer := rebindGrammar(newRelQueryWith(t, &c1Comment{}), "sqlserver", sqlsrvG).
+			WhereNotMorphedTo("Commentable", &c1Post{ID: 5}).(*OrmBuilder)
+		sqlSrv, bindingsSrv, err := qSQLServer.compileSelect()
+		require.NoError(t, err)
+		assert.Equal(t, "select * from [c1_comments] where not ((exists (select [c1_comments].[commentable_type] intersect select ?) and [c1_comments].[commentable_id] in (?)))", sqlSrv)
+		assert.Equal(t, []any{"c1_posts", uint(5)}, bindingsSrv)
 	})
 }
 

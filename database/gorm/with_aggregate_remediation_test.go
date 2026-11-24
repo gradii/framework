@@ -467,7 +467,7 @@ func TestRemediation_EagerColumnPruningClearsSelectBindings(t *testing.T) {
 		assert.Equal(t, driverBindings([]any{uint(1)}), rec.args)
 	})
 
-	t.Run("HasMany callback WithCount plus entry.Columns drops orphaned select bindings", func(t *testing.T) {
+	t.Run("HasMany entry.Columns plus callback WithCount preserves aggregate select and bindings", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, parent)
 		desc, err := relations.ResolveRelation(parent, "Posts")
 		require.NoError(t, err)
@@ -485,6 +485,36 @@ func TestRemediation_EagerColumnPruningClearsSelectBindings(t *testing.T) {
 			},
 		}
 		require.NoError(t, q.loadHasOneOrMany(parents, parent, desc, entry, nil, true))
+
+		rec := recorder.last(t)
+		assert.Equal(t,
+			`select "id", "user_id", (select count(*) from "rem_tags" where "rem_posts"."id" = "rem_tags"."post_id" and "id" > ?) as "tags_count" from "rem_posts" where "rem_posts"."user_id" in (?)`,
+			rec.sql,
+		)
+		assert.Equal(t, driverBindings([]any{99, uint(1)}), rec.args)
+	})
+
+	t.Run("HasMany reverse order ['Posts:id,user_id', 'Posts' => cb] runs cb first then prunes columns and drops orphaned bindings", func(t *testing.T) {
+		q, recorder := newRecordingRelQuery(t, parent)
+		desc, err := relations.ResolveRelation(parent, "Posts")
+		require.NoError(t, err)
+
+		entries, err := relations.ParseEagerLoad([]any{
+			"Posts:id,user_id",
+			map[string]contractsorm.RelationCallback{
+				"Posts": func(rel contractsorm.Query) contractsorm.Query {
+					return rel.WithCount(contractsorm.RelationCount{
+						Name: "Tags",
+						Callback: func(sub contractsorm.Query) contractsorm.Query {
+							return sub.Where("id", ">", 99)
+						},
+					})
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.NoError(t, q.loadHasOneOrMany(parents, parent, desc, entries[0], nil, true))
 
 		rec := recorder.last(t)
 		assert.Equal(t,

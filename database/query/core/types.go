@@ -15,6 +15,7 @@ type WhereType string
 
 const (
 	WhereBasic               WhereType = "Basic"
+	WhereNullSafeEqualsType  WhereType = "NullSafeEquals"
 	WhereBitwise             WhereType = "Bitwise"
 	WhereJsonBoolean         WhereType = "JsonBoolean"
 	WhereColumnType          WhereType = "Column"

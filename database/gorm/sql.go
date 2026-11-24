@@ -100,27 +100,23 @@ func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, [
 	if err != nil {
 		return "", nil, err
 	}
-	if function == "count" && len(columns) == 0 {
-		columns = countColumnsFromSelects(builder.Selects())
+	hasDerivedTable := len(builder.State().Unions) > 0 || len(builder.State().Havings) > 0
+	if function == "count" {
+		if hasDerivedTable {
+			columns = []any{"*"}
+		} else if len(columns) == 0 {
+			columns = countColumnsFromSelects(builder.Selects())
+		}
 	}
 
 	// Mirror Builder::aggregate() in place on the single owned clone: with neither unions nor
 	// havings, drop the select list and its bindings so a subselect binding cannot outnumber the
-	// placeholders left in the SQL; with unions or havings, keep the select list inside the derived
-	// table (trimming a single aliased string column for Count so the outer count column matches).
-	if len(builder.State().Unions) == 0 && len(builder.State().Havings) == 0 {
+	// placeholders left in the SQL; with unions or havings, keep the full select list (including
+	// aliases referenced by HAVING) inside the derived table and count(*) over temp_table.
+	if !hasDerivedTable {
 		builder.SetSelects(nil)
 		if _, ok := builder.State().Bindings["select"]; ok {
 			builder.State().Bindings["select"] = []any{}
-		}
-	} else if function == "count" {
-		selects := builder.Selects()
-		if len(selects) == 1 {
-			if col, ok := selects[0].(string); ok && !strings.HasSuffix(col, ".*") {
-				if fields := strings.Fields(col); len(fields) > 1 {
-					builder.SetSelects([]any{fields[0]})
-				}
-			}
 		}
 	}
 
@@ -144,14 +140,13 @@ func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, [
 // (hasWhereConditions), so the model's soft-delete predicate counts the same way.
 func (r *OrmBuilder) compileDelete() (string, []any, error) {
 	query := r.withScopesApplied()
-	hadDeferredConstraint := holdsDeferredConstraint(query.query.State().Wheres)
 
 	builder, _, err := query.compileBuilder(compileModeWrite, true)
 	if err != nil {
 		return "", nil, err
 	}
 
-	if !query.applyDeleteKeyWhere(builder) && !query.hasWhereConditions(builder, hadDeferredConstraint) {
+	if !query.applyDeleteKeyWhere(builder) && !query.hasWhereConditions(builder) {
 		return "", nil, errors.OrmMissingWhereClause
 	}
 
@@ -176,8 +171,6 @@ func (r *OrmBuilder) compileForceDelete() (string, []any, error) {
 		return "", nil, err
 	}
 
-	hadDeferredConstraint := holdsDeferredConstraint(r.query.State().Wheres)
-
 	builder := r.query
 	if !r.owned {
 		builder = r.query.Clone()
@@ -191,7 +184,7 @@ func (r *OrmBuilder) compileForceDelete() (string, []any, error) {
 		return "", nil, err
 	}
 
-	if !r.applyDeleteKeyWhere(builder) && !r.hasWhereConditions(builder, hadDeferredConstraint) {
+	if !r.applyDeleteKeyWhere(builder) && !r.hasWhereConditions(builder) {
 		return "", nil, errors.OrmMissingWhereClause
 	}
 
@@ -228,7 +221,6 @@ func (r *OrmBuilder) compileSoftDeleteUpdate(values map[string]any) (string, []a
 // would be empty is refused.
 func (r *OrmBuilder) compileUpdateScoped(values map[string]any, byDest bool) (string, []any, error) {
 	query := r.withScopesApplied()
-	hadDeferredConstraint := holdsDeferredConstraint(query.query.State().Wheres)
 
 	builder, _, err := query.compileBuilder(compileModeWrite, true)
 	if err != nil {
@@ -240,7 +232,7 @@ func (r *OrmBuilder) compileUpdateScoped(values map[string]any, byDest bool) (st
 		keyed = query.applyDeleteKeyWhere(builder) || keyed
 	}
 
-	if !keyed && !query.hasWhereConditions(builder, hadDeferredConstraint) {
+	if !keyed && !query.hasWhereConditions(builder) {
 		return "", nil, errors.OrmMissingWhereClause
 	}
 
@@ -344,14 +336,18 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 		if forceClone || needsDeferred || needsThroughSD || needsRelSelect || needsGrammarClone {
 			builder = r.query.Clone()
 		} else {
-			var restore func()
+			addedFrom := false
 			if builder.State().From == nil && r.parentModel() != nil {
 				if err := r.applyTable(builder); err != nil {
 					return nil, nil, err
 				}
-				restore = func() {
+				addedFrom = true
+			}
+			restore := func() {
+				if addedFrom {
 					builder.State().From = nil
 				}
+				builder.ClearError()
 			}
 
 			return builder, restore, nil

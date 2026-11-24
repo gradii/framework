@@ -63,6 +63,10 @@ type OrmBuilder struct {
 	// query builder and conditions in place without cloning again. Every user-facing handle
 	// (NewOrmBuilder, Clone, clone, fresh, WithContext, withDest) keeps owned false.
 	owned bool
+	// scopeLineage identifies derivatives cloned from the receiver during a single applyScope
+	// invocation so an unrelated external *OrmBuilder returned by a scope is grouped from index 0
+	// rather than sliced at the receiver's pre-scope where count.
+	scopeLineage *byte
 }
 
 func NewOrmBuilder(
@@ -279,11 +283,12 @@ func (r *OrmBuilder) GetCountForPagination(columns ...string) (int64, error) {
 	}
 
 	sql, bindings := builder.GetCountForPagination(columnsAny...)
+	compileErr := builder.Error()
 	if restore != nil {
 		restore()
 	}
-	if err := builder.Error(); err != nil {
-		return 0, err
+	if compileErr != nil {
+		return 0, compileErr
 	}
 
 	var count int64
@@ -2409,11 +2414,12 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 	}
 
 	statement, bindings := builder.ToSelectSQL()
+	compileErr := builder.Error()
 	if restore != nil {
 		restore()
 	}
-	if err := builder.Error(); err != nil {
-		return contractsdb.CursorPaginator{}, err
+	if compileErr != nil {
+		return contractsdb.CursorPaginator{}, compileErr
 	}
 
 	items, err := scoped.cursorRows(statement, bindings, dest)
@@ -2829,6 +2835,33 @@ func (r *OrmBuilder) SelectRaw(query any, args ...any) contractsorm.Query {
 // query may be an ORM Query, an ORM/query builder closure, a *query.Builder, or a raw SQL string.
 // ORM queries compile from an isolated clone with scopes, soft deletes, and deferred clauses applied.
 func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.Query {
+	if r.err() != nil {
+		return r
+	}
+	if r.query == nil {
+		return r.withError(errors.QuerySubqueryTypeInvalid)
+	}
+
+	eff, err := r.effectiveConnectionBuilder()
+	if err != nil {
+		return r.withError(err)
+	}
+	if eff != r {
+		prevSelectLen := len(eff.query.Selects())
+		prevBindingLen := len(eff.query.State().Bindings["select"])
+		eff.query.SelectSub(eff.adaptWhereColumn(query), as)
+		if err := eff.err(); err != nil {
+			return r.withError(err)
+		}
+		for _, col := range eff.query.Selects()[prevSelectLen:] {
+			r.query.SelectRaw(core.ExpressionValue(col), nil)
+		}
+		if added := eff.query.State().Bindings["select"][prevBindingLen:]; len(added) > 0 {
+			_ = r.query.AddBinding(added, "select")
+		}
+		return r
+	}
+
 	r.query.SelectSub(r.adaptWhereColumn(query), as)
 
 	return r
@@ -2977,6 +3010,9 @@ func (r *OrmBuilder) Update(column any, value ...any) (*contractsdb.Result, erro
 // constraint race reads the winning row back (createOrFirst) and that row is filled with the values
 // and saved too — Laravel's wasRecentlyCreated() branch.
 func (r *OrmBuilder) UpdateOrCreate(dest any, attributes any, values any) error {
+	if err := r.err(); err != nil {
+		return err
+	}
 	defer r.withZeroFor(attributes, values)()
 	// Mirrors Eloquent's Builder::updateOrCreate -> firstOrCreate, which clones for the lookup
 	// (`(clone $this)->where($attributes)->first()`) so the receiver is left untouched on normal
@@ -2991,7 +3027,7 @@ func (r *OrmBuilder) UpdateOrCreate(dest any, attributes any, values any) error 
 	}
 
 	if found {
-		return r.Save(dest)
+		return r.modelSaveQuery(dest).Save(dest)
 	}
 
 	readBack, err := r.createWithUniqueRetry(dest, attributes)
@@ -3003,10 +3039,27 @@ func (r *OrmBuilder) UpdateOrCreate(dest any, attributes any, values any) error 
 			return err
 		}
 
-		return r.Save(dest)
+		return r.modelSaveQuery(dest).Save(dest)
 	}
 
 	return nil
+}
+
+// modelSaveQuery builds a clean, scope-less query on dest's model for Model::save() steps inside
+// UpdateOrCreate, carrying the receiver's write-side switches without leaking caller or retry
+// WHERE / JOIN / LIMIT clauses into the UPDATE statement.
+func (r *OrmBuilder) modelSaveQuery(dest any) *OrmBuilder {
+	query := r.modelIncrementQuery(dest)
+	conditions := query.conditions
+	if r.conditions.model != nil {
+		conditions.model = r.conditions.model
+	}
+	conditions.withoutEvents = r.conditions.withoutEvents
+	conditions.withoutTimestamps = r.conditions.withoutTimestamps
+	conditions.withoutTouch = r.conditions.withoutTouch
+	conditions.withZero = append([]string(nil), r.conditions.withZero...)
+
+	return query.setConditions(conditions)
 }
 
 // firstOrInit looks a model up, and finding none describes one from the query's own equalities, from
@@ -3579,14 +3632,25 @@ func (r *OrmBuilder) forwardWhere(column any, args []any, boolean string) {
 // read-only pivot_* / laravel_through_key aliases. A Raw() query preserves its raw SQL and bindings
 // verbatim. The receiver is never mutated.
 func (r *OrmBuilder) compileSubqueryBuilder() (*querybuilder.Builder, error) {
+	if r == nil || r.query == nil {
+		if r != nil && r.conditions.err != nil {
+			return nil, r.conditions.err
+		}
+		return nil, errors.QuerySubqueryTypeInvalid
+	}
 	if r.conditions.err != nil {
 		return nil, r.conditions.err
 	}
 	if err := r.query.Error(); err != nil {
 		return nil, err
 	}
-	if raw := r.conditions.raw; raw != nil {
-		compiled := r.fresh().query
+
+	target, err := r.effectiveConnectionBuilder()
+	if err != nil {
+		return nil, err
+	}
+	if raw := target.conditions.raw; raw != nil {
+		compiled := target.fresh().query
 		compiled.State().RawSQL = fmt.Sprint(raw.query)
 		compiled.State().RawSQLSet = true
 		if len(raw.args) > 0 {
@@ -3595,8 +3659,7 @@ func (r *OrmBuilder) compileSubqueryBuilder() (*querybuilder.Builder, error) {
 		return compiled, nil
 	}
 
-	target := r
-	if target.owned {
+	if target == r && target.owned {
 		shallow := *target
 		shallow.owned = false
 		target = &shallow
@@ -3672,6 +3735,18 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contra
 			nested = unwrapped
 		}
 
+		if nested.query == nil {
+			if nested.conditions.err != nil {
+				sub.SetError(nested.conditions.err)
+			} else {
+				sub.SetError(errors.QuerySubqueryTypeInvalid)
+			}
+			return sub
+		}
+		if nested != child {
+			nested = nested.clone()
+		}
+
 		if r.conditions.model == nil && nested.conditions.model != nil {
 			stampClosureModel(nested.query.State().Wheres, nested.conditions.model)
 		}
@@ -3697,7 +3772,12 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contra
 // database/query validates operators (InvalidOperator) before invoking the closure.
 func (r *OrmBuilder) subqueryCallback(fn func(contractsorm.Query) contractsorm.Query) func(*querybuilder.Builder) *querybuilder.Builder {
 	return func(sub *querybuilder.Builder) *querybuilder.Builder {
-		child := r.fresh()
+		eff, err := r.effectiveConnectionBuilder()
+		if err != nil {
+			sub.SetError(err)
+			return sub
+		}
+		child := eff.fresh()
 		res := fn(child)
 		target := child
 		if res != nil {
@@ -3769,9 +3849,15 @@ func (r *OrmBuilder) adaptWhereColumn(column any) any {
 			return compiled
 		}
 	case *querybuilder.Builder:
-		return v
+		if v == nil {
+			return v
+		}
+		return r.rebindSubqueryBuilderForModelConn(v)
 	case func(*querybuilder.Builder) *querybuilder.Builder:
-		return v
+		if v == nil {
+			return v
+		}
+		return r.rebindSubqueryCallbackForModelConn(v)
 	}
 
 	return column
@@ -3827,15 +3913,52 @@ func (r *OrmBuilder) adaptSubqueryValue(value any) any {
 		if v == nil {
 			return nil
 		}
-		return v
+		return r.rebindSubqueryBuilderForModelConn(v)
 	case func(*querybuilder.Builder) *querybuilder.Builder:
 		if v == nil {
 			return nil
 		}
-		return v
+		return r.rebindSubqueryCallbackForModelConn(v)
 	}
 
 	return value
+}
+
+func (r *OrmBuilder) rebindSubqueryBuilderForModelConn(v *querybuilder.Builder) any {
+	connection := r.getModelConnection()
+	if connection == "" || connection == r.dbConfig.Connection {
+		return v
+	}
+	return func(sub *querybuilder.Builder) *querybuilder.Builder {
+		eff, err := r.effectiveConnectionBuilder()
+		if err != nil {
+			sub.SetError(err)
+			return sub
+		}
+		if eff == r || v.Grammar() != r.queryGrammar {
+			return v
+		}
+		return v.RebindGrammar(eff.queryGrammar, eff.components.Processor, eff.dbConfig.Driver)
+	}
+}
+
+func (r *OrmBuilder) rebindSubqueryCallbackForModelConn(fn func(*querybuilder.Builder) *querybuilder.Builder) any {
+	connection := r.getModelConnection()
+	if connection == "" || connection == r.dbConfig.Connection {
+		return fn
+	}
+	return func(sub *querybuilder.Builder) *querybuilder.Builder {
+		eff, err := r.effectiveConnectionBuilder()
+		if err != nil {
+			sub.SetError(err)
+			return sub
+		}
+		seed := sub
+		if eff != r && eff.query != nil {
+			seed = eff.query.ForSubQuery()
+		}
+		return fn(seed)
+	}
 }
 
 func (r *OrmBuilder) adaptWhereArgs(args []any) []any {
@@ -4026,8 +4149,12 @@ func (r *OrmBuilder) ApplyScope(name string, scope func(contractsorm.Query) cont
 	}
 
 	conditions := r.conditions
-	conditions.scopes = setMountedScope(conditions.scopes, name, scope)
+	remounted := slices.Contains(conditions.removedScopes, name)
+	conditions.scopes = setMountedScope(conditions.scopes, name, scope, remounted)
 	conditions.removedScopes = dropScopeName(conditions.removedScopes, name)
+	if name == contractsorm.SoftDeletingScope {
+		conditions.withTrashed = false
+	}
 
 	return r.setConditions(conditions)
 }
@@ -4066,19 +4193,20 @@ func mountsScopeName(scopes []mountedScope, name string) bool {
 
 // setMountedScope mounts scope under name, replacing the callback of an existing entry in place so
 // the mount order is stable: a name keeps the position it was first mounted at.
-func setMountedScope(scopes []mountedScope, name string, scope func(contractsorm.Query) contractsorm.Query) []mountedScope {
+func setMountedScope(scopes []mountedScope, name string, scope func(contractsorm.Query) contractsorm.Query, remounted ...bool) []mountedScope {
+	isRemount := len(remounted) > 0 && remounted[0]
 	mounted := make([]mountedScope, len(scopes))
 	copy(mounted, scopes)
 
 	for i, entry := range mounted {
 		if entry.name == name {
-			mounted[i] = mountedScope{name: name, scope: scope}
+			mounted[i] = mountedScope{name: name, scope: scope, remounted: isRemount || entry.remounted}
 
 			return mounted
 		}
 	}
 
-	return append(mounted, mountedScope{name: name, scope: scope})
+	return append(mounted, mountedScope{name: name, scope: scope, remounted: isRemount})
 }
 
 // removeMountedScope drops the entry mounted under name, if any, and leaves the order of the rest
@@ -4136,6 +4264,7 @@ func (r *OrmBuilder) WithoutTrashed() contractsorm.Query {
 func (r *OrmBuilder) OnlyTrashed() contractsorm.Query {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
 	conditions := r.conditions
+	conditions.withTrashed = false
 	conditions.onlyTrashed = true
 
 	// Laravel's macro removes SoftDeletingScope and writes one whereNotNull per call at call time.
@@ -4169,6 +4298,16 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 			return r
 		}
 		nested = unwrapped
+	}
+
+	if nested.query == nil {
+		if nested.conditions.err != nil {
+			return r.withError(nested.conditions.err)
+		}
+		return r.withError(errors.QuerySubqueryTypeInvalid)
+	}
+	if nested != child {
+		nested = nested.clone()
 	}
 
 	// Laravel's closure builder carries this query's model, so the closure's clauses render against
@@ -4517,6 +4656,8 @@ func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
 			next := query.applyScope(mounted.scope)
 			if next == query {
 				next.owned = wasOwned
+			} else if !next.owned {
+				next = next.cloneOwned()
 			}
 			query = next
 			if query.conditions.err != nil {
@@ -4551,10 +4692,23 @@ func (r *OrmBuilder) withScopesApplied() *OrmBuilder {
 func (r *OrmBuilder) applyScope(apply func(contractsorm.Query) contractsorm.Query) *OrmBuilder {
 	originalWhereCount := len(r.query.State().Wheres)
 
-	scoped, ok := apply(r).(*OrmBuilder)
-	if !ok {
+	token := new(byte)
+	prevLineage := r.scopeLineage
+	r.scopeLineage = token
+	raw := apply(r)
+
+	scoped, ok := raw.(*OrmBuilder)
+	if !ok || scoped == nil || scoped.query == nil {
+		r.scopeLineage = prevLineage
 		return r
 	}
+
+	baseWhereCount := 0
+	if scoped == r || scoped.scopeLineage == token {
+		scoped.scopeLineage = prevLineage
+		baseWhereCount = originalWhereCount
+	}
+	r.scopeLineage = prevLineage
 
 	// The mounts stay on the returned query: what the scope added are clauses now, and the entries
 	// are what mountsScopeName reads when a later step (the through predicate) asks whether one of
@@ -4564,18 +4718,11 @@ func (r *OrmBuilder) applyScope(apply func(contractsorm.Query) contractsorm.Quer
 
 	query := scoped.flushWheres()
 
-	// An onlyTrashed or a whereHas the scope called is Laravel's macro / addHasWhere running inside
-	// callScope: its clause lands on the query at call time, among the scope's own wheres and before
-	// they are regrouped. The deferred entry the call wrote is already there, so it is regrouped with
-	// the scope's slice and renders in place when the statement compiles (newBuilder). The
-	// soft-delete step of withScopesApplied has already run by now - SoftDeletingScope is the first
-	// applied scope, so the macro's withoutGlobalScope comes too late to drop the "is null". Oracle
-	// (illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/r15b-probes/oracle.php
-	// G1, first measured in /Users/dog/.claude/jobs/013c27a0/tmp/r15-probes/r15-r14-mutants/probe4.out): a
-	// scope calling onlyTrashed() compiles `where "email" = ? and "sr_users"."deleted_at" is null and
-	// "sr_users"."deleted_at" is not null`.
-	if len(query.query.State().Wheres) > originalWhereCount {
-		query.addNewWheresWithinGroup(originalWhereCount)
+	if len(query.query.State().Wheres) > baseWhereCount {
+		if query != r && !query.owned {
+			query = query.cloneOwned()
+		}
+		query.addNewWheresWithinGroup(baseWhereCount)
 	}
 
 	return query
@@ -4642,9 +4789,43 @@ func (r *OrmBuilder) flushWheres() *OrmBuilder {
 	return r
 }
 
-// withError returns a query carrying a condition that could not be accepted, for whichever statement
-// is compiled from it to report.
+// err returns the first deferred error recorded on the ORM conditions or the underlying SQL builder.
+func (r *OrmBuilder) err() error {
+	if r == nil {
+		return nil
+	}
+	if r.conditions.err != nil {
+		return r.conditions.err
+	}
+	if r.query != nil {
+		return r.query.Error()
+	}
+
+	return nil
+}
+
+// effectiveConnectionBuilder resolves a model's declared connection without mutating the receiver.
+// When the model names no custom connection (or no config/cached connection is attached in unit tests),
+// r is returned directly with zero allocations.
+func (r *OrmBuilder) effectiveConnectionBuilder() (*OrmBuilder, error) {
+	connection := r.getModelConnection()
+	if connection == "" || connection == r.dbConfig.Connection {
+		return r, nil
+	}
+	if _, cached := r.queries[connection]; !cached && r.config == nil {
+		return r, nil
+	}
+
+	return r.refreshConnection()
+}
+
+// withError returns a query carrying a condition that could not be accepted, preserving any earlier
+// error already recorded on r.conditions.err or r.query.Error().
 func (r *OrmBuilder) withError(err error) contractsorm.Query {
+	if err == nil || r.err() != nil {
+		return r
+	}
+
 	conditions := r.conditions
 	conditions.err = err
 

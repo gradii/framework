@@ -235,16 +235,13 @@ func TestEagerGlobalScopes_Through(t *testing.T) {
 	desc, err := relations.ResolveRelation(&eagerScopeCountry{}, "Posts")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "eager_scope_tusers"`, []string{desc.FirstKey, desc.SecondLocalKey},
-		[]driver.Value{int64(1), int64(7)})
-
 	parents := []reflect.Value{
 		reflect.ValueOf(&eagerScopeCountry{ID: 1}).Elem(),
 		reflect.ValueOf(&eagerScopeCountry{ID: 2}).Elem(),
 	}
 	require.NoError(t, q.loadThrough(parents, &eagerScopeCountry{}, desc, eagerLoadEntry{Relation: "Posts"}, nil, true))
 
-	related := recorder.at(t, 1)
+	related := recorder.at(t, 0)
 	assert.Equal(t, `select "eager_scope_tposts".*, "eager_scope_tusers"."eager_scope_country_id" as "laravel_through_key" from "eager_scope_tposts" inner join "eager_scope_tusers" on "eager_scope_tusers"."id" = "eager_scope_tposts"."eager_scope_user_id" where "eager_scope_tusers"."eager_scope_country_id" in (?, ?) and "visible" = ? and "archived_at" is null`, related.sql)
 	assert.Equal(t, driverBindings([]any{uint(1), uint(2), 1}), related.args)
 }

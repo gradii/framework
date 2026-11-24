@@ -190,10 +190,15 @@ func (r *OrmBuilder) whereMorphedTo(relation string, model any, or bool, not boo
 			return r.withError(err)
 		}
 		switch {
-		case not && or:
-			return r.OrWhereNot(typeCol, "<=>", morphType)
 		case not:
-			return r.WhereNot(typeCol, "<=>", morphType)
+			outerBoolean := core.BooleanAndNot
+			if or {
+				outerBoolean = core.BooleanOrNot
+			}
+			r.query.WhereNested(func(nested *querybuilder.Builder) *querybuilder.Builder {
+				return nested.WhereNullSafeEquals(typeCol, morphType, core.BooleanAnd)
+			}, outerBoolean)
+			return r
 		case or:
 			return r.OrWhere(typeCol, "=", morphType)
 		default:
@@ -227,14 +232,11 @@ func (r *OrmBuilder) whereMorphedTo(relation string, model any, or bool, not boo
 	}
 
 	outerBoolean := core.BooleanAnd
-	typeOp := "="
 	switch {
 	case not && or:
 		outerBoolean = core.BooleanOrNot
-		typeOp = "<=>"
 	case not:
 		outerBoolean = core.BooleanAndNot
-		typeOp = "<=>"
 	case or:
 		outerBoolean = core.BooleanOr
 	}
@@ -244,7 +246,11 @@ func (r *OrmBuilder) whereMorphedTo(relation string, model any, or bool, not boo
 			mc := morphClass
 			keys := groupKeys[mc]
 			outer.WhereNested(func(inner *querybuilder.Builder) *querybuilder.Builder {
-				inner.Where(typeCol, typeOp, mc)
+				if not {
+					inner.WhereNullSafeEquals(typeCol, mc, core.BooleanAnd)
+				} else {
+					inner.Where(typeCol, "=", mc)
+				}
 				inner.WhereIn(idCol, keys, core.BooleanAnd, false)
 				return inner
 			}, core.BooleanOr)

@@ -15,6 +15,14 @@ import (
 // MergeEagerLoadEntry, CombineEagerLoadEntry, DirectNestedEntries) are exported, the rest of
 // the grammar stays package-private here.
 
+// eagerLoadStep records one ordered constraint step — either a `:columns` select constraint
+// (Laravel's createSelectWithConstraint) or a user RelationCallback — so CombineEagerLoadEntry
+// preserves exact Laravel combineConstraints execution order between column pruning and callbacks.
+type eagerLoadStep struct {
+	columns  []string
+	callback contractsorm.RelationCallback
+}
+
 // EagerLoadEntry is the normalised representation of one entry on the eager-load list. It is the
 // Go equivalent of fedaco's Record<string, FedacoBuilderCallBack>, but uses a slice in the caller
 // to preserve insertion order (Go maps don't).
@@ -22,6 +30,36 @@ type EagerLoadEntry struct {
 	Relation string                        // e.g. "Books" or "Books.Author"
 	Columns  []string                      // pruned column list parsed from "Books:id,name"; nil = SELECT *
 	Callback contractsorm.RelationCallback // nil for the synthetic noop entries that _addNestedWiths inserts
+	steps    []eagerLoadStep
+}
+
+// stepsOf returns the ordered constraint steps for e, synthesizing the default [Columns, Callback]
+// sequence when e was constructed as a struct literal in tests without going through ParseEagerLoad.
+func (e EagerLoadEntry) stepsOf() []eagerLoadStep {
+	if len(e.steps) > 0 {
+		return e.steps
+	}
+	var out []eagerLoadStep
+	if len(e.Columns) > 0 {
+		out = append(out, eagerLoadStep{columns: e.Columns})
+	}
+	if e.Callback != nil {
+		out = append(out, eagerLoadStep{callback: e.Callback})
+	}
+	return out
+}
+
+// RunSteps executes e's ordered select-pruning and callback constraints in exact Laravel
+// combineConstraints order.
+func (e EagerLoadEntry) RunSteps(applySelect func([]string), applyCallback func(contractsorm.RelationCallback)) {
+	for _, step := range e.stepsOf() {
+		if len(step.columns) > 0 && applySelect != nil {
+			applySelect(step.columns)
+		}
+		if step.callback != nil && applyCallback != nil {
+			applyCallback(step.callback)
+		}
+	}
 }
 
 // ParseEagerLoad normalises the variadic args accepted by OrmBuilder.With into an ordered
@@ -146,6 +184,12 @@ func appendEagerLoadEntry(out []EagerLoadEntry, raw string, cb contractsorm.Rela
 		if isLeaf {
 			entry.Columns = columns
 			entry.Callback = cb
+			if len(columns) > 0 {
+				entry.steps = append(entry.steps, eagerLoadStep{columns: columns})
+			}
+			if cb != nil {
+				entry.steps = append(entry.steps, eagerLoadStep{callback: cb})
+			}
 			out = CombineEagerLoadEntry(out, entry)
 		} else {
 			out = upsertEagerLoadEntry(out, entry, false)
@@ -192,6 +236,11 @@ func CombineEagerLoadEntry(out []EagerLoadEntry, entry EagerLoadEntry) []EagerLo
 			combined.Columns = entry.Columns
 		}
 		combined.Callback = combineEagerLoadCallbacks(existing.Callback, entry.Callback)
+		earlierSteps := existing.stepsOf()
+		laterSteps := entry.stepsOf()
+		combined.steps = make([]eagerLoadStep, 0, len(laterSteps)+len(earlierSteps))
+		combined.steps = append(combined.steps, laterSteps...)
+		combined.steps = append(combined.steps, earlierSteps...)
 		out[i] = combined
 
 		return out

@@ -1,12 +1,15 @@
 package query
 
 import (
+	"database/sql/driver"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gradii/framework/database/query/core"
+	"github.com/gradii/framework/database/query/grammars"
 	"github.com/gradii/framework/errors"
 )
 
@@ -325,6 +328,34 @@ func TestWhereIn_RejectsNonSliceNonQueryableValues(t *testing.T) {
 		assert.Equal(t, `select * from "users" where "id" in (?, ?) or "code" in (?, ?)`, sql)
 		assert.Equal(t, []any{1, 2, "a", "b"}, bindings)
 	})
+
+	t.Run("byte slices, json.RawMessage, and driver.Valuer slices are rejected as scalars", func(t *testing.T) {
+		type namedBytes []uint8
+		for _, tc := range []struct {
+			name string
+			val  any
+		}{
+			{"[]byte", []byte("abc")},
+			{"empty []byte", []byte{}},
+			{"json.RawMessage", json.RawMessage(`"x"`)},
+			{"named []uint8", namedBytes{1, 2}},
+			{"driver.Valuer slice", valuerIntSlice{1, 2, 3}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b := newTestBuilder().Select("*").From("users", "").WhereIn("token", tc.val, core.BooleanAnd, false)
+				require.Error(t, b.Error())
+				assert.ErrorIs(t, b.Error(), errors.QueryWhereInValuesInvalid)
+				assert.Empty(t, b.State().Wheres)
+			})
+		}
+
+		// A []any containing []byte elements remains a valid IN list of binary values.
+		b := newTestBuilder().Select("*").From("users", "").WhereIn("token", []any{[]byte("abc")}, core.BooleanAnd, false)
+		require.NoError(t, b.Error())
+		sql, bindings := b.ToSelectSQL()
+		assert.Equal(t, `select * from "users" where "token" in (?)`, sql)
+		assert.Equal(t, []any{[]byte("abc")}, bindings)
+	})
 }
 
 func TestAddWhere_BuilderWithNilOperatorRejected(t *testing.T) {
@@ -345,6 +376,137 @@ func TestAddWhere_BuilderWithNilOperatorRejected(t *testing.T) {
 			require.Error(t, b.Error())
 			assert.ErrorIs(t, b.Error(), errors.QuerySubqueryTypeInvalid)
 			assert.Empty(t, b.State().Wheres)
+		})
+	}
+}
+
+type valuerIntSlice []int
+
+func (v valuerIntSlice) Value() (driver.Value, error) {
+	return "1,2,3", nil
+}
+
+type updateFromStubGrammar struct {
+	*grammars.BaseGrammar
+}
+
+func (g *updateFromStubGrammar) CompileUpdateFrom(b GrammarQuery, values core.UpdateValues) string {
+	return g.CompileUpdate(b, values)
+}
+
+func (g *updateFromStubGrammar) PrepareBindingsForUpdateFrom(bindings map[string][]any, values core.UpdateValues) []any {
+	return g.PrepareBindingsForUpdate(bindings, values)
+}
+
+func TestWhereNested_ReturnedExternalBuilderIsIsolatedFromLaterMutation(t *testing.T) {
+	shared := newTestBuilder().Where("status", "active")
+	outer := newTestBuilder().Select("*").From("users", "").
+		Where(func(*Builder) *Builder { return shared })
+
+	shared.Where("role", "admin")
+
+	sql, bindings := outer.ToSelectSQL()
+	assert.Equal(t, `select * from "users" where ("status" = ?)`, sql)
+	assert.Equal(t, []any{"active"}, bindings)
+
+	directShared := newTestBuilder().Where("tier", 1)
+	directOuter := newTestBuilder().Select("*").From("users", "").AddNestedWhereQuery(directShared, core.BooleanAnd)
+	directShared.Where("tier", 2)
+
+	sql2, bindings2 := directOuter.ToSelectSQL()
+	assert.Equal(t, `select * from "users" where ("tier" = ?)`, sql2)
+	assert.Equal(t, []any{1}, bindings2)
+}
+
+func TestSelectSub_NilGrammarBuilderInheritsOuterOrErrors(t *testing.T) {
+	grammarlessSub := NewBuilder(nil).From("posts", "").Select("title").Where("id", 5)
+	outer := newTestBuilder().From("users", "").Select("id").SelectSub(grammarlessSub, "post_title")
+	require.NoError(t, outer.Error())
+
+	sql, bindings := outer.ToSelectSQL()
+	assert.Equal(t, `select "id", (select "title" from "posts" where "id" = ?) as "post_title" from "users"`, sql)
+	assert.Equal(t, []any{5}, bindings)
+
+	grammarlessOuter := NewBuilder(nil).From("users", "").SelectSub(grammarlessSub, "post_title")
+	require.ErrorIs(t, grammarlessOuter.Error(), errors.DatabaseDialectComponentsMissing)
+}
+
+func TestToUpdateSQL_AbortsWhenSubqueryValueFails(t *testing.T) {
+	badSub := newTestBuilder().From("scores", "").WhereIn("id", "not-a-slice", core.BooleanAnd, false)
+	require.Error(t, badSub.Error())
+
+	upd := newTestBuilder().From("users", "").Where("id", 1)
+	sql, bindings := upd.ToUpdateSQL(map[string]any{"score": badSub})
+	assert.Equal(t, "", sql)
+	assert.Nil(t, bindings)
+	assert.ErrorIs(t, upd.Error(), errors.QueryWhereInValuesInvalid)
+
+	ug := &updateFromStubGrammar{BaseGrammar: grammars.NewBaseGrammar("")}
+	ug.Attach(ug)
+	updFrom := NewBuilder(ug).RebindGrammar(ug, nil, "postgres").From("users", "").Where("id", 1)
+	sqlFrom, bindingsFrom := updFrom.ToUpdateFromSQL(map[string]any{"score": badSub})
+	assert.Equal(t, "", sqlFrom)
+	assert.Nil(t, bindingsFrom)
+	assert.ErrorIs(t, updFrom.Error(), errors.QueryWhereInValuesInvalid)
+}
+
+func TestWhereSubAndExists_RepeatedCompilationPreservesMutatingSubqueries(t *testing.T) {
+	t.Run("GroupLimit with Offset inside WhereExists", func(t *testing.T) {
+		sub := newTestBuilder().Select("*").From("posts", "").OrderBy("id", "asc").Offset(2)
+		sub.State().GroupLimit = 5
+		sub.State().GroupLimitSet = true
+		sub.State().GroupLimitColumn = "user_id"
+
+		outer := newTestBuilder().Select("*").From("users", "").WhereExists(sub, core.BooleanAnd, false)
+		cloned := outer.Clone()
+
+		sql1, b1 := cloned.ToSelectSQL()
+		sql2, b2 := outer.ToSelectSQL()
+		assert.Equal(t, sql1, sql2)
+		assert.Equal(t, b1, b2)
+		assert.Contains(t, sql2, `"laravel_row" > 2`)
+	})
+
+	t.Run("Having with Aggregate inside WhereSub", func(t *testing.T) {
+		sub := newTestBuilder().Select("user_id").From("posts", "").GroupBy("user_id").Having("user_id", ">", 10)
+		sub.SetAggregate("count", []any{"*"})
+
+		outer := newTestBuilder().Select("*").From("users", "").Where("post_groups", "=", sub)
+		cloned := outer.Clone()
+
+		sql1, b1 := cloned.ToSelectSQL()
+		sql2, b2 := outer.ToSelectSQL()
+		assert.Equal(t, sql1, sql2)
+		assert.Equal(t, b1, b2)
+		assert.Contains(t, sql2, `as "temp_table"`)
+	})
+}
+
+func TestWhereNullSafeEquals_AllDialects(t *testing.T) {
+	cases := []struct {
+		driver  string
+		wrapper func(string) string
+		want    string
+	}{
+		{"mysql", func(s string) string { return "`" + s + "`" }, "select * from `comments` where `type` <=> ? or `type` <=> ?"},
+		{"postgres", nil, `select * from "comments" where "type" is not distinct from ? or "type" is not distinct from ?`},
+		{"sqlite", nil, `select * from "comments" where "type" is ? or "type" is ?`},
+		{"sqlserver", func(s string) string { return "[" + s + "]" }, "select * from [comments] where exists (select [type] intersect select ?) or exists (select [type] intersect select ?)"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.driver, func(t *testing.T) {
+			g := grammars.NewBaseGrammar("")
+			if tc.wrapper != nil {
+				g.SetValueWrapper(tc.wrapper)
+			}
+			g.Attach(g)
+			b := NewBuilder(g).RebindGrammar(g, nil, tc.driver).From("comments", "").
+				WhereNullSafeEquals("type", "posts", core.BooleanAnd).
+				OrWhereNullSafeEquals("type", "videos")
+			sql, bindings := b.ToSelectSQL()
+			assert.Equal(t, tc.want, sql)
+			assert.Equal(t, []any{"posts", "videos"}, bindings)
 		})
 	}
 }

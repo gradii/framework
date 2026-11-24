@@ -21,11 +21,13 @@ func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 		builder, restore, err := scoped.compileBuilder(compileModeSelect, false)
 		require.NoError(t, err)
 		assert.Same(t, q.query, builder, "unscoped compileBuilder must reuse r.query without cloning")
-		assert.Nil(t, restore, "explicit table needs no From restore")
+		require.NotNil(t, restore, "zero-clone path returns restore to clear transient compile errors")
 
 		sql, bindings := builder.ToSelectSQL()
+		restore()
 		assert.Equal(t, `select * from "rel_users" where "id" = ?`, sql)
 		assert.Equal(t, []any{1}, bindings)
+		assert.Equal(t, "rel_users", q.query.State().From, "explicit From must remain intact")
 	})
 
 	t.Run("model-derived table temporarily binds From and restores it with zero clones", func(t *testing.T) {
@@ -159,17 +161,27 @@ func TestCompileAggregate_CountAliasedSelectLeavesReceiverUnchanged(t *testing.T
 		assert.Len(t, q.query.State().Orders, 1)
 	})
 
-	t.Run("aliased select with group and having trims inner alias without mutating receiver", func(t *testing.T) {
+	t.Run("aliased select with group and having preserves inner alias and counts derived rows", func(t *testing.T) {
 		q := compiledQuery(t, &relUser{}, Conditions{}).
 			Select("name as n").
 			GroupBy("name").
-			Having("count(*)", ">", 1).(*OrmBuilder)
+			Having("n", "=", "alice").(*OrmBuilder)
 
 		sql, bindings, err := q.compileAggregate("count", countColumns(q))
 		require.NoError(t, err)
-		assert.Equal(t, `select count("name") as aggregate from (select "name" from "rel_users" group by "name" having "count(*)" > ?) as "temp_table"`, sql)
-		assert.Equal(t, []any{1}, bindings)
+		assert.Equal(t, `select count(*) as aggregate from (select "name" as "n" from "rel_users" group by "name" having "n" = ?) as "temp_table"`, sql)
+		assert.Equal(t, []any{"alice"}, bindings)
 		assert.Equal(t, []any{"name as n"}, q.query.Selects())
+
+		qQualified := compiledQuery(t, &relUser{}, Conditions{}).
+			Select("rel_users.name").
+			GroupBy("rel_users.name").
+			Having("count(*)", ">", 1).(*OrmBuilder)
+
+		sqlQual, bindingsQual, err := qQualified.compileAggregate("count", nil)
+		require.NoError(t, err)
+		assert.Equal(t, `select count(*) as aggregate from (select "rel_users"."name" from "rel_users" group by "rel_users"."name" having "count(*)" > ?) as "temp_table"`, sqlQual)
+		assert.Equal(t, []any{1}, bindingsQual)
 	})
 }
 

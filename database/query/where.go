@@ -928,6 +928,32 @@ func (b *Builder) whereColumnArgs(column any, args []any, boolean string) *Build
 	return b.WhereColumn(column, operator, second, boolean)
 }
 
+// WhereNullSafeEquals adds a null-safe equality comparison (`<=>` on MySQL, `is not distinct from`
+// on PostgreSQL, `is` on SQLite, `exists (select col intersect select val)` on SQL Server).
+// Mirrors Builder::whereNullSafeEquals().
+func (b *Builder) WhereNullSafeEquals(column any, value any, boolean string) *Builder {
+	if boolean == "" {
+		boolean = core.BooleanAnd
+	}
+	b.State().Wheres = append(b.State().Wheres, core.Where{
+		Type:    core.WhereNullSafeEqualsType,
+		Column:  column,
+		Value:   value,
+		Boolean: boolean,
+	})
+	if !IsExpression(value) {
+		_ = b.AddBinding(FlattenValue(value), "where")
+	}
+
+	return b
+}
+
+// OrWhereNullSafeEquals adds an "or" null-safe equality comparison.
+// Mirrors Builder::orWhereNullSafeEquals().
+func (b *Builder) OrWhereNullSafeEquals(column any, value any) *Builder {
+	return b.WhereNullSafeEquals(column, value, core.BooleanOr)
+}
+
 // WhereNested starts a nested where. Mirrors Builder::whereNested().
 func (b *Builder) WhereNested(callback func(*Builder) *Builder, boolean string) *Builder {
 	query := b.ForNestedWhere()
@@ -959,7 +985,7 @@ func (b *Builder) AddNestedWhereQuery(query *Builder, boolean string) *Builder {
 		return b
 	}
 	if len(query.State().Wheres) > 0 {
-		b.State().Wheres = append(b.State().Wheres, core.Where{Type: core.WhereNestedType, Query: query, Boolean: boolean})
+		b.State().Wheres = append(b.State().Wheres, core.Where{Type: core.WhereNestedType, Query: query.Clone(), Boolean: boolean})
 		_ = b.AddBinding(query.State().Bindings["where"], "where")
 	}
 
@@ -1094,6 +1120,15 @@ func (b *Builder) parseSub(query any) (string, []any, error) {
 			return "", nil, errSubqueryTypeInvalid
 		}
 		sub := q.Clone()
+		if sub.grammar == nil && b.grammar != nil {
+			sub.grammar = b.grammar
+			sub.processor = b.processor
+			sub.driver = b.driver
+		}
+		if sub.grammar == nil {
+			b.setError(errors.DatabaseDialectComponentsMissing)
+			return "", nil, errors.DatabaseDialectComponentsMissing
+		}
 		if err := sub.Error(); err != nil {
 			b.setError(err)
 			return "", nil, err

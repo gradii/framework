@@ -186,7 +186,7 @@ func TestLoadThrough_ReadsAreCompiled(t *testing.T) {
 	// which is what makes loadThrough run its second read, so the assertion lands on the statements
 	// the loader built and executed: the through-table read that collects the second keys, then the
 	// related read. A change to either half of the loader's body fails the test.
-	t.Run("loader reads the through table then the related table", func(t *testing.T) {
+	t.Run("loader executes a single joined related read carrying laravel_through_key", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &relCountry{})
 		desc, err := relations.ResolveRelation(&relCountry{}, "Posts")
 		assert.NoError(t, err)
@@ -194,36 +194,21 @@ func TestLoadThrough_ReadsAreCompiled(t *testing.T) {
 			return
 		}
 
-		// One through row links parent 1 to second key 7; the loader then reads the related row for 7.
-		recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-			[]string{desc.FirstKey, desc.SecondLocalKey},
-			[]driver.Value{int64(1), int64(7)})
-
 		parents := []reflect.Value{
 			reflect.ValueOf(&relCountry{ID: 1}).Elem(),
 			reflect.ValueOf(&relCountry{ID: 2}).Elem(),
 		}
 
 		assert.NoError(t, q.loadThrough(parents, &relCountry{}, desc, eagerLoadEntry{Relation: "Posts"}, nil, true))
-		assert.Equal(t, 2, recorder.count(), "the loader reads the through table and then the related table")
+		assert.Equal(t, 1, recorder.count(), "the loader executes a single joined through read")
 
-		through := recorder.at(t, 0)
-		assert.Equal(t,
-			`select "rel_country_id", "id" from "rel_users" where "rel_users"."rel_country_id" in (?, ?)`,
-			through.sql)
-		assert.Equal(t, driverBindings([]any{uint(1), uint(2)}), through.args)
-
-		related := recorder.at(t, 1)
+		related := recorder.at(t, 0)
 		assert.Equal(t,
 			`select "rel_posts".*, "rel_users"."rel_country_id" as "laravel_through_key" from "rel_posts" inner join "rel_users" on "rel_users"."id" = "rel_posts"."rel_user_id" where "rel_users"."rel_country_id" in (?, ?)`,
 			related.sql)
-		// The parent-key in-list is what constrains the related read — the through first key, not the
-		// second keys the through read collected.
 		assert.Equal(t, driverBindings([]any{uint(1), uint(2)}), related.args)
 	})
 
-	// The relation's OnQuery scope must reach the related statement the loader actually runs, layered
-	// on top of the second-key IN clause the loader builds.
 	t.Run("loader's related read carries the relation scope", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &throughScopeCountry{})
 		desc, err := relations.ResolveRelation(&throughScopeCountry{}, "Posts")
@@ -233,10 +218,6 @@ func TestLoadThrough_ReadsAreCompiled(t *testing.T) {
 		}
 		assert.NotNil(t, desc.OnQuery, "the fixture declares OnQuery")
 
-		recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-			[]string{desc.FirstKey, desc.SecondLocalKey},
-			[]driver.Value{int64(1), int64(7)})
-
 		parents := []reflect.Value{
 			reflect.ValueOf(&throughScopeCountry{ID: 1}).Elem(),
 			reflect.ValueOf(&throughScopeCountry{ID: 2}).Elem(),
@@ -244,19 +225,18 @@ func TestLoadThrough_ReadsAreCompiled(t *testing.T) {
 
 		assert.NoError(t, q.loadThrough(parents, &throughScopeCountry{}, desc, eagerLoadEntry{Relation: "Posts"}, nil, true))
 
-		related := recorder.at(t, 1)
+		related := recorder.at(t, 0)
 		assert.Equal(t,
 			`select "rel_posts".*, "rel_users"."through_scope_country_id" as "laravel_through_key" from "rel_posts" inner join "rel_users" on "rel_users"."id" = "rel_posts"."rel_user_id" where "rel_users"."through_scope_country_id" in (?, ?) and "rel_posts"."published" = ?`,
 			related.sql)
-		// The parent-key in-list first, then the scope's own binding.
 		assert.Equal(t, driverBindings([]any{uint(1), uint(2), 1}), related.args)
 	})
 }
 
 // TestLoadThrough_HasOneBranch drives the isMany=false side of loadThrough — the HasOneThrough
-// relation — with canned through and related rows, so the assignment runs rather than just the
-// statement: the parent gets the single related row as a pointer-shaped value, and when several
-// related rows come back through different through rows only the first is attached.
+// relation — with canned joined rows carrying laravel_through_key, so the assignment runs rather
+// than just the statement: the parent gets the single related row as a pointer-shaped value, and
+// when several related rows come back for the same parent only the first is attached.
 func TestLoadThrough_HasOneBranch(t *testing.T) {
 	t.Run("assigns the single related row", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &relCountry{})
@@ -267,14 +247,9 @@ func TestLoadThrough_HasOneBranch(t *testing.T) {
 		}
 		assert.Equal(t, relKindHasOneThrough, desc.Kind)
 
-		// One through row links parent 1 to user 7; one related row hangs off user 7.
-		recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-			[]string{desc.FirstKey, desc.SecondLocalKey},
-			[]driver.Value{int64(1), int64(7)},
-		)
 		recorder.returnRows(`from "`+desc.RelatedTable+`"`,
-			[]string{"id", "title", "user_id", desc.SecondKey},
-			[]driver.Value{int64(70), "only", int64(9), int64(7)},
+			[]string{"id", "title", "user_id", desc.SecondKey, "laravel_through_key"},
+			[]driver.Value{int64(70), "only", int64(9), int64(7), int64(1)},
 		)
 
 		country := &relCountry{ID: 1}
@@ -282,7 +257,7 @@ func TestLoadThrough_HasOneBranch(t *testing.T) {
 
 		assert.NoError(t, q.loadThrough(parents, &relCountry{}, desc, eagerLoadEntry{Relation: "FirstPost"}, nil, false))
 
-		assert.Equal(t, 2, recorder.count(), "the loader reads the through table and then the related table")
+		assert.Equal(t, 1, recorder.count(), "the loader executes a single joined through read")
 		if assert.NotNil(t, country.FirstPost, "a has-one-through parent gets the related row itself, not a slice") {
 			assert.Equal(t, uint(70), country.FirstPost.ID)
 			assert.Equal(t, "only", country.FirstPost.Title)
@@ -298,17 +273,10 @@ func TestLoadThrough_HasOneBranch(t *testing.T) {
 			return
 		}
 
-		// The same parent reaches two users through the through table, each with its own post: a
-		// HasOneThrough keeps one, and it is the first in through-row order.
-		recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-			[]string{desc.FirstKey, desc.SecondLocalKey},
-			[]driver.Value{int64(1), int64(7)},
-			[]driver.Value{int64(1), int64(8)},
-		)
 		recorder.returnRows(`from "`+desc.RelatedTable+`"`,
-			[]string{"id", "title", "user_id", desc.SecondKey},
-			[]driver.Value{int64(70), "first", int64(9), int64(7)},
-			[]driver.Value{int64(80), "second", int64(9), int64(8)},
+			[]string{"id", "title", "user_id", desc.SecondKey, "laravel_through_key"},
+			[]driver.Value{int64(70), "first", int64(9), int64(7), int64(1)},
+			[]driver.Value{int64(80), "second", int64(9), int64(8), int64(1)},
 		)
 
 		country := &relCountry{ID: 1}
@@ -329,17 +297,12 @@ func TestLoadThrough_HasOneBranch(t *testing.T) {
 			return
 		}
 
-		recorder.returnRows(`from "`+desc.ThroughTable+`"`,
-			[]string{desc.FirstKey, desc.SecondLocalKey},
-			[]driver.Value{int64(1), int64(7)},
-		)
 		recorder.returnRows(`from "`+desc.RelatedTable+`"`,
-			[]string{"id", "title", "user_id", desc.SecondKey},
-			[]driver.Value{int64(70), "first", int64(9), int64(7)},
+			[]string{"id", "title", "user_id", desc.SecondKey, "laravel_through_key"},
+			[]driver.Value{int64(70), "first", int64(9), int64(7), int64(1)},
 		)
 
 		matched := &relCountry{ID: 1}
-		// A parent the through read did not return: the field is cleared, even if it held a stale row.
 		unmatched := &relCountry{ID: 2, FirstPost: &relPost{ID: 999, Title: "stale"}}
 		parents := []reflect.Value{reflect.ValueOf(matched).Elem(), reflect.ValueOf(unmatched).Elem()}
 
@@ -352,13 +315,6 @@ func TestLoadThrough_HasOneBranch(t *testing.T) {
 	})
 }
 
-// TestLoadOneRelation_HasOneThroughFixture pins the dispatch, not just loadThrough: a country whose
-// FirstPost field is slice-shaped must still reach the isMany=false branch of loadThrough. It drives
-// the public With + Get path, because loadOneRelation is reached only through runEagerLoads.
-//
-// The parent reaches two users through the through table, each with a post. The has-one branch cuts
-// the match to one row before it assigns it, so the slice gets exactly one element; the has-many
-// branch would have matched and assigned both.
 func TestLoadOneRelation_HasOneThroughFixture(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &hasOneThroughCountry{})
 	q = q.With("FirstPost").(*OrmBuilder)
@@ -366,17 +322,10 @@ func TestLoadOneRelation_HasOneThroughFixture(t *testing.T) {
 	recorder.returnRows(`from "through_scope_countries"`, []string{"id", "name"},
 		[]driver.Value{int64(1), "Ada"},
 	)
-	// Match the through read by its own FROM: the joined related read also mentions the through
-	// key, so a key-based matcher would swallow the through read's canned rows for it.
-	recorder.returnRows(`from "rel_users"`,
-		[]string{"through_scope_country_id", "id"},
-		[]driver.Value{int64(1), int64(7)},
-		[]driver.Value{int64(1), int64(8)},
-	)
 	recorder.returnRows(`from "rel_posts"`,
-		[]string{"id", "title", "user_id", "rel_user_id"},
-		[]driver.Value{int64(70), "first", int64(9), int64(7)},
-		[]driver.Value{int64(80), "second", int64(9), int64(8)},
+		[]string{"id", "title", "user_id", "rel_user_id", "laravel_through_key"},
+		[]driver.Value{int64(70), "first", int64(9), int64(7), int64(1)},
+		[]driver.Value{int64(80), "second", int64(9), int64(8), int64(1)},
 	)
 
 	var countries []hasOneThroughCountry
