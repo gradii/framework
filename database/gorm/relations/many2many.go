@@ -51,6 +51,16 @@ type belongsToManyRelationQuery struct {
 // attribute bag.
 type PivotValue = contractsorm.PivotValue
 
+// qualifyRelatedSelectColumn qualifies an unqualified column with the related model's table —
+// Eloquent's `$query->getRelated()->qualifyColumn($column)` inside Builder::createSelectWithConstraint.
+func (m *belongsToManyRelationQuery) qualifyRelatedSelectColumn(column string) string {
+	if strings.Contains(column, ".") || m.info.RelatedTable == "" {
+		return column
+	}
+
+	return m.info.RelatedTable + "." + column
+}
+
 // FindOrNew returns the attached related row with primary key id, read through the pivot-joined
 // relation read and hydrating the related model's Pivot field — Laravel BelongsToMany::findOrNew
 // (vendor v12.55.1, BelongsToMany.php:621) delegates to BelongsToMany::find (:729), so an

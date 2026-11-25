@@ -7,203 +7,309 @@ import (
 	"github.com/gradii/framework/errors"
 )
 
-// This file is the eager-load list grammar — the parser behind OrmBuilder.With / Load and the
-// entry type conditions.eagerLoad stores — moved out of database/gorm by the S4 reduction slice
-// (database/tmp/LARAVEL_1TO1_ALIGNMENT_REVIEW.md §C.4). The code is the gorm original verbatim:
-// it depends on nothing but the contracts and the error list, so no seam was needed; only the
-// entry type and the four functions database/gorm's engines call (ParseEagerLoad,
-// MergeEagerLoadEntry, CombineEagerLoadEntry, DirectNestedEntries) are exported, the rest of
-// the grammar stays package-private here.
+// This file ports Eloquent\Builder's eager-load relation parser (illuminate/database v12.55.1,
+// Builder.php:1696-1905): parseWithRelations, prepareNestedWithRelationships, combineConstraints,
+// parseNameAndAttributeSelectionConstraint, createSelectWithConstraint, and addNestedWiths.
 
-// eagerLoadStep records one ordered constraint step — either a `:columns` select constraint
-// (Laravel's createSelectWithConstraint) or a user RelationCallback — so CombineEagerLoadEntry
-// preserves exact Laravel combineConstraints execution order between column pruning and callbacks.
-type eagerLoadStep struct {
-	columns  []string
-	callback contractsorm.RelationCallback
-}
-
-// EagerLoadEntry is the normalised representation of one entry on the eager-load list. It is the
-// Go equivalent of fedaco's Record<string, FedacoBuilderCallBack>, but uses a slice in the caller
-// to preserve insertion order (Go maps don't).
+// EagerLoadEntry is one entry on the eager-load list — the Go slice form of Eloquent's
+// `$this->eagerLoad` (`array<string, Closure>`), using a slice so insertion order is deterministic.
 type EagerLoadEntry struct {
 	Relation string                        // e.g. "Books" or "Books.Author"
-	Columns  []string                      // pruned column list parsed from "Books:id,name"; nil = SELECT *
-	Callback contractsorm.RelationCallback // nil for the synthetic noop entries that _addNestedWiths inserts
-	steps    []eagerLoadStep
+	Callback contractsorm.RelationCallback // nil for an unconstrained entry (Laravel's static function () {})
 }
 
-// stepsOf returns the ordered constraint steps for e, synthesizing the default [Columns, Callback]
-// sequence when e was constructed as a struct literal in tests without going through ParseEagerLoad.
-func (e EagerLoadEntry) stepsOf() []eagerLoadStep {
-	if len(e.steps) > 0 {
-		return e.steps
-	}
-	var out []eagerLoadStep
-	if len(e.Columns) > 0 {
-		out = append(out, eagerLoadStep{columns: e.Columns})
-	}
-	if e.Callback != nil {
-		out = append(out, eagerLoadStep{callback: e.Callback})
-	}
-	return out
+type belongsToManySelectQualifier interface {
+	qualifyRelatedSelectColumn(column string) string
 }
 
-// RunSteps executes e's ordered select-pruning and callback constraints in exact Laravel
-// combineConstraints order.
-func (e EagerLoadEntry) RunSteps(applySelect func([]string), applyCallback func(contractsorm.RelationCallback)) {
-	for _, step := range e.stepsOf() {
-		if len(step.columns) > 0 && applySelect != nil {
-			applySelect(step.columns)
-		}
-		if step.callback != nil && applyCallback != nil {
-			applyCallback(step.callback)
-		}
-	}
+type rawWithItem struct {
+	isPositionalString bool
+	rawString          string
+	key                string
+	isNested           bool
+	nested             []rawWithItem
+	callback           contractsorm.RelationCallback
 }
 
-// ParseEagerLoad normalises the variadic args accepted by OrmBuilder.With into an ordered
-// slice of EagerLoadEntry. Mirrors the union of fedaco's _parseWithRelations,
-// _addNestedWiths and _createSelectWithConstraint, expressed as Go runtime type-dispatch since Go
-// doesn't have TypeScript-style overloads.
+// ParseEagerLoad normalises the variadic args accepted by OrmBuilder.With / Load into an ordered
+// slice of EagerLoadEntry, mirroring Eloquent's Builder::with + Builder::parseWithRelations.
 //
-// Accepted shapes (any of which may also appear inside a single []any):
+// Accepted shapes (any of which may also appear inside a []any):
 //   - "Books"
-//   - "Books:id,name"                                   (column-pruned)
-//   - "Books.Author"                                    (nested; auto-fills "Books" as a noop entry)
-//   - "Books", callback                                 (string + callback as the only two args)
+//   - "Books:id,name"                                   (column-pruned via createSelectWithConstraint)
+//   - "Books.Author"                                    (nested; addNestedWiths fills missing prefixes)
+//   - "Books", callback                                 (string + non-nil callback as the two args)
 //   - "Books", "Roles", "Address"                       (multiple strings)
 //   - map[string]contractsorm.RelationCallback{...}     (relation -> callback)
+//   - map[string]func(contractsorm.Query) contractsorm.Query{...}
+//   - map[string][]string / map[string][]any / map[string]any  (nested `[attr => [...]]` or `[attr => cb]`)
 //   - []string{"Books", "Roles"}
 //   - []any{"Books", map[string]contractsorm.RelationCallback{"Roles": cb}}
 func ParseEagerLoad(args []any) ([]EagerLoadEntry, error) {
-	// Special-case the (string, callback) two-arg form so q.With("Books", cb) binds the
-	// callback to the string rather than treating cb as a freestanding entry.
+	// Mirror `if ($callback instanceof Closure) { $eagerLoad = $this->parseWithRelations([$relations => $callback]); }`
+	// (Builder.php:1698-1699).
 	if len(args) == 2 {
-		if name, ok := args[0].(string); ok {
-			if cb, ok := toRelationCallback(args[1]); ok {
-				return appendEagerLoadEntry(nil, name, cb)
+		if name, ok := args[0].(string); ok && args[1] != nil {
+			if cb, ok := toRelationCallback(args[1]); ok && cb != nil {
+				return parseWithRelations([]rawWithItem{{key: name, callback: cb}})
 			}
 		}
 	}
 
-	var out []EagerLoadEntry
+	items, err := collectRawWithItems(nil, args)
+	if err != nil {
+		return nil, err
+	}
+
+	return parseWithRelations(items)
+}
+
+func collectRawWithItems(out []rawWithItem, args []any) ([]rawWithItem, error) {
+	var err error
 	for _, arg := range args {
-		var err error
-		out, err = mergeEagerLoadArg(out, arg)
+		out, err = appendRawWithArg(out, arg)
 		if err != nil {
 			return nil, err
 		}
 	}
+
 	return out, nil
 }
 
-// mergeEagerLoadArg dispatches a single arg into out, handling all accepted shapes recursively.
-func mergeEagerLoadArg(out []EagerLoadEntry, arg any) ([]EagerLoadEntry, error) {
+func appendRawWithArg(out []rawWithItem, arg any) ([]rawWithItem, error) {
 	switch v := arg.(type) {
 	case nil:
 		return out, nil
 	case string:
-		return appendEagerLoadEntry(out, v, nil)
+		return append(out, rawWithItem{isPositionalString: true, rawString: v}), nil
 	case []string:
-		var err error
 		for _, s := range v {
-			out, err = appendEagerLoadEntry(out, s, nil)
-			if err != nil {
-				return nil, err
-			}
+			out = append(out, rawWithItem{isPositionalString: true, rawString: s})
 		}
 		return out, nil
 	case []any:
-		var err error
-		for _, item := range v {
-			out, err = mergeEagerLoadArg(out, item)
+		return collectRawWithItems(out, v)
+	case map[string]contractsorm.RelationCallback:
+		for k, cb := range v {
+			out = append(out, rawWithItem{key: k, callback: cb})
+		}
+		return out, nil
+	case map[string]func(contractsorm.Query) contractsorm.Query:
+		for k, fn := range v {
+			var cb contractsorm.RelationCallback
+			if fn != nil {
+				cb = contractsorm.RelationCallback(fn)
+			}
+			out = append(out, rawWithItem{key: k, callback: cb})
+		}
+		return out, nil
+	case map[string][]string:
+		for k, sub := range v {
+			nested := make([]rawWithItem, 0, len(sub))
+			for _, s := range sub {
+				nested = append(nested, rawWithItem{isPositionalString: true, rawString: s})
+			}
+			out = append(out, rawWithItem{key: k, isNested: true, nested: nested})
+		}
+		return out, nil
+	case map[string][]any:
+		for k, sub := range v {
+			nested, err := collectRawWithItems(nil, sub)
 			if err != nil {
 				return nil, err
 			}
+			out = append(out, rawWithItem{key: k, isNested: true, nested: nested})
 		}
 		return out, nil
-	case map[string]contractsorm.RelationCallback:
-		return appendEagerLoadMap(out, v)
-	case map[string]func(contractsorm.Query) contractsorm.Query:
-		converted := make(map[string]contractsorm.RelationCallback, len(v))
-		for k, fn := range v {
-			converted[k] = contractsorm.RelationCallback(fn)
+	case map[string]any:
+		for k, val := range v {
+			if cb, ok := toRelationCallback(val); ok {
+				out = append(out, rawWithItem{key: k, callback: cb})
+				continue
+			}
+			if !isNestedWithValue(val) {
+				return nil, errors.OrmEagerLoadInvalidArgument.Args(val)
+			}
+			nested, err := appendRawWithArg(nil, val)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, rawWithItem{key: k, isNested: true, nested: nested})
 		}
-		return appendEagerLoadMap(out, converted)
+		return out, nil
 	default:
 		return nil, errors.OrmEagerLoadInvalidArgument.Args(v)
 	}
 }
 
-func appendEagerLoadMap(out []EagerLoadEntry, m map[string]contractsorm.RelationCallback) ([]EagerLoadEntry, error) {
-	var err error
-	for name, cb := range m {
-		out, err = appendEagerLoadEntry(out, name, cb)
+func isNestedWithValue(v any) bool {
+	switch v.(type) {
+	case []string, []any,
+		map[string]contractsorm.RelationCallback,
+		map[string]func(contractsorm.Query) contractsorm.Query,
+		map[string][]string,
+		map[string][]any,
+		map[string]any:
+		return true
+	default:
+		return false
+	}
+}
+
+// parseWithRelations mirrors Eloquent\Builder::parseWithRelations (Builder.php:1758-1776):
+// flatten nested/duplicate specifications through prepareNestedWithRelationships, then fill any
+// missing dot-prefixes via addNestedWiths before writing each relation's constraint.
+func parseWithRelations(items []rawWithItem) ([]EagerLoadEntry, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+
+	prepared, err := prepareNestedWithRelationships(items, "")
+	if err != nil {
+		return nil, err
+	}
+
+	var results []EagerLoadEntry
+	for _, entry := range prepared {
+		results, err = addNestedWiths(entry.Relation, results)
 		if err != nil {
 			return nil, err
 		}
+		results = MergeEagerLoadEntry(results, entry)
 	}
-	return out, nil
+
+	return results, nil
 }
 
-// appendEagerLoadEntry adds one (relation, callback) pair to out, applying _addNestedWiths and
-// _createSelectWithConstraint semantics:
-//   - "A.B.C" inserts noop entries for each missing prefix (A, A.B), then a real entry for A.B.C
-//   - "Books:id,name" splits into name="Books" + columns=[id, name]
-//   - duplicate relations inside one parse fold together the way Eloquent's combineConstraints folds
-//     them: both constraints survive — the later-listed entry runs first — the earlier-listed entry
-//     keeps its select list and its position. Replacement happens only when a later with() call
-//     merges into the accumulated list, see MergeEagerLoadEntry
-func appendEagerLoadEntry(out []EagerLoadEntry, raw string, cb contractsorm.RelationCallback) ([]EagerLoadEntry, error) {
+// prepareNestedWithRelationships mirrors Eloquent\Builder::prepareNestedWithRelationships
+// (Builder.php:1785-1830): first flatten `[attribute => nested]` entries with array_merge
+// semantics, then fold the remaining dot-notation string/callback entries through combineConstraints.
+func prepareNestedWithRelationships(items []rawWithItem, prefix string) ([]EagerLoadEntry, error) {
+	var prepared []EagerLoadEntry
+	if prefix != "" {
+		prefix += "."
+	}
+
+	for _, item := range items {
+		if !item.isNested {
+			continue
+		}
+		attribute, attributeSelectConstraint, err := parseNameAndAttributeSelectionConstraint(item.key)
+		if err != nil {
+			return nil, err
+		}
+		fullAttr := prefix + attribute
+		prepared = MergeEagerLoadEntry(prepared, EagerLoadEntry{
+			Relation: fullAttr,
+			Callback: attributeSelectConstraint,
+		})
+		nestedPrepared, err := prepareNestedWithRelationships(item.nested, fullAttr)
+		if err != nil {
+			return nil, err
+		}
+		for _, ne := range nestedPrepared {
+			prepared = MergeEagerLoadEntry(prepared, ne)
+		}
+	}
+
+	for _, item := range items {
+		if item.isNested {
+			continue
+		}
+		var (
+			key        string
+			constraint contractsorm.RelationCallback
+			err        error
+		)
+		if item.isPositionalString {
+			key, constraint, err = parseNameAndAttributeSelectionConstraint(item.rawString)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			key = strings.TrimSpace(item.key)
+			if key == "" {
+				return nil, errors.OrmEagerLoadEmptyRelation
+			}
+			constraint = item.callback
+		}
+		prepared = CombineEagerLoadEntry(prepared, EagerLoadEntry{
+			Relation: prefix + key,
+			Callback: constraint,
+		})
+	}
+
+	return prepared, nil
+}
+
+// parseNameAndAttributeSelectionConstraint mirrors Eloquent\Builder::parseNameAndAttributeSelectionConstraint
+// (Builder.php:1854-1861).
+func parseNameAndAttributeSelectionConstraint(raw string) (string, contractsorm.RelationCallback, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, errors.OrmEagerLoadEmptyRelation
+		return "", nil, errors.OrmEagerLoadEmptyRelation
+	}
+	if strings.Contains(raw, ":") {
+		return createSelectWithConstraint(raw)
 	}
 
-	name, columns := splitRelationSelect(raw)
-	if name == "" {
-		return nil, errors.OrmEagerLoadEmptyRelation
-	}
+	return raw, nil, nil
+}
 
-	// Walk dot-segments and ensure every prefix has an entry. Only the leaf carries the real
-	// callback / columns; intermediate prefixes get a synthetic placeholder.
+// createSelectWithConstraint mirrors Eloquent\Builder::createSelectWithConstraint (Builder.php:1869-1878):
+//
+//	return [explode(':', $name)[0], static function ($query) use ($name) {
+//	    $query->select(array_map(static function ($column) use ($query) {
+//	        return $query instanceof BelongsToMany
+//	            ? $query->getRelated()->qualifyColumn($column)
+//	            : $column;
+//	    }, explode(',', explode(':', $name)[1])));
+//	}];
+func createSelectWithConstraint(name string) (string, contractsorm.RelationCallback, error) {
+	parts := strings.Split(name, ":")
+	relationName := strings.TrimSpace(parts[0])
+	if relationName == "" {
+		return "", nil, errors.OrmEagerLoadEmptyRelation
+	}
+	columns := strings.Split(parts[1], ",")
+
+	return relationName, func(query contractsorm.Query) contractsorm.Query {
+		selected := make([]string, len(columns))
+		if btm, ok := query.(belongsToManySelectQualifier); ok {
+			for i, column := range columns {
+				selected[i] = btm.qualifyRelatedSelectColumn(column)
+			}
+		} else {
+			copy(selected, columns)
+		}
+		query.Select(selected...)
+
+		return query
+	}, nil
+}
+
+// addNestedWiths mirrors Eloquent\Builder::addNestedWiths (Builder.php:1887-1905): walk dot-segments
+// and insert a noop placeholder only for prefixes not already present in results.
+func addNestedWiths(name string, results []EagerLoadEntry) ([]EagerLoadEntry, error) {
 	segments := strings.Split(name, ".")
 	progress := ""
-	for i, seg := range segments {
-		if seg == "" {
+	for i, segment := range segments {
+		if segment == "" {
 			return nil, errors.OrmEagerLoadEmptyRelation
 		}
 		if i == 0 {
-			progress = seg
+			progress = segment
 		} else {
-			progress = progress + "." + seg
+			progress = progress + "." + segment
 		}
-		isLeaf := i == len(segments)-1
-		entry := EagerLoadEntry{Relation: progress}
-		if isLeaf {
-			entry.Columns = columns
-			entry.Callback = cb
-			if len(columns) > 0 {
-				entry.steps = append(entry.steps, eagerLoadStep{columns: columns})
-			}
-			if cb != nil {
-				entry.steps = append(entry.steps, eagerLoadStep{callback: cb})
-			}
-			out = CombineEagerLoadEntry(out, entry)
-		} else {
-			out = upsertEagerLoadEntry(out, entry, false)
-		}
+		results = upsertEagerLoadEntry(results, EagerLoadEntry{Relation: progress}, false)
 	}
-	return out, nil
+
+	return results, nil
 }
 
 // upsertEagerLoadEntry inserts entry into out, or — when an entry with the same relation already
-// exists — overwrites it in place. The replace flag is false only for the synthetic prefix
-// placeholders of a dotted walk inside one parse: Eloquent's addNestedWiths fills missing prefixes
-// only ("we will not set it again"), so walking "Books.Author" must not erase a callback an
-// earlier entry put on the same parse's "Books" prefix. Every entry a later with() merges into
-// the list a builder already accumulated replaces unconditionally — see MergeEagerLoadEntry.
+// exists — overwrites it in place when replace is true.
 func upsertEagerLoadEntry(out []EagerLoadEntry, entry EagerLoadEntry, replace bool) []EagerLoadEntry {
 	for i, existing := range out {
 		if existing.Relation == entry.Relation {
@@ -213,35 +319,24 @@ func upsertEagerLoadEntry(out []EagerLoadEntry, entry EagerLoadEntry, replace bo
 			return out
 		}
 	}
+
 	return append(out, entry)
 }
 
-// CombineEagerLoadEntry folds a leaf onto an entry already present in the same parse the way
-// Eloquent's combineConstraints folds duplicate relation keys inside one with() call (Builder.php,
-// illuminate/database v12.55.1): both constraints survive — the later-listed entry runs first, the
-// earlier-listed entry second — and the earlier-listed entry keeps its select list and its position.
-// Replacement happens only when a later with() call merges into the accumulated list, see
-// MergeEagerLoadEntry. Oracle-pinned (v12.55.1, behavioral): with('posts:id,user_id,name', 'posts')
-// still selects the pruned list; with(['posts' => cb, 'posts']) still loads only the constrained
-// row; with(['posts' => cb, 'posts:id,user_id,name']) runs both; with('posts:id,user_id,name',
-// 'posts:id,user_id') keeps the first list.
+// CombineEagerLoadEntry folds an entry onto an entry already present in the same parse the way
+// Eloquent's combineConstraints folds duplicate relation keys inside one with() call (Builder.php:1820-1825):
+// both constraints survive — the later-listed constraint runs first, the earlier-listed one second —
+// and the earlier-listed entry keeps its slot position.
 func CombineEagerLoadEntry(out []EagerLoadEntry, entry EagerLoadEntry) []EagerLoadEntry {
 	for i, existing := range out {
 		if existing.Relation != entry.Relation {
 			continue
 		}
 
-		combined := existing
-		if combined.Columns == nil {
-			combined.Columns = entry.Columns
+		out[i] = EagerLoadEntry{
+			Relation: existing.Relation,
+			Callback: combineConstraints(existing.Callback, entry.Callback),
 		}
-		combined.Callback = combineEagerLoadCallbacks(existing.Callback, entry.Callback)
-		earlierSteps := existing.stepsOf()
-		laterSteps := entry.stepsOf()
-		combined.steps = make([]eagerLoadStep, 0, len(laterSteps)+len(earlierSteps))
-		combined.steps = append(combined.steps, laterSteps...)
-		combined.steps = append(combined.steps, earlierSteps...)
-		out[i] = combined
 
 		return out
 	}
@@ -249,10 +344,10 @@ func CombineEagerLoadEntry(out []EagerLoadEntry, entry EagerLoadEntry) []EagerLo
 	return append(out, entry)
 }
 
-// combineEagerLoadCallbacks composes two constraints from one parse the way Eloquent's
-// combineConstraints does: the later-listed constraint runs first and the earlier-listed one second,
-// and a constraint returning nil leaves the builder as is (Laravel's $constraint($builder) ?? $builder).
-func combineEagerLoadCallbacks(earlier, later contractsorm.RelationCallback) contractsorm.RelationCallback {
+// combineConstraints composes two constraints from one parse the way Eloquent's Builder::combineConstraints
+// does (Builder.php:1837-1846): the later-listed constraint runs first and the earlier-listed one second,
+// and a constraint returning nil leaves the builder as is (`$constraint($builder) ?? $builder`).
+func combineConstraints(earlier, later contractsorm.RelationCallback) contractsorm.RelationCallback {
 	if earlier == nil {
 		return later
 	}
@@ -260,57 +355,28 @@ func combineEagerLoadCallbacks(earlier, later contractsorm.RelationCallback) con
 		return earlier
 	}
 
-	return func(query contractsorm.Query) contractsorm.Query {
-		if scoped := later(query); scoped != nil {
-			query = scoped
+	return func(builder contractsorm.Query) contractsorm.Query {
+		if scoped := later(builder); scoped != nil {
+			builder = preserveRelationWrapper(builder, scoped)
 		}
-		if scoped := earlier(query); scoped != nil {
-			return scoped
+		if scoped := earlier(builder); scoped != nil {
+			return preserveRelationWrapper(builder, scoped)
 		}
 
-		return query
+		return builder
 	}
 }
 
 // MergeEagerLoadEntry folds one entry from a freshly parsed with-list into the list a builder has
-// accumulated. Eloquent's Builder::with finishes with the array_merge of eagerLoads
-// (Builder.php, illuminate/database v12.55.1): the later entry wins by relation KEY
-// unconditionally — a plain entry replaces a constrained one exactly as a constrained entry
-// replaces a plain one — while the relation keeps the position it first got. Oracle-pinned:
-// with('posts', cb)->with('posts') loads every related row, with('posts')->with('posts', cb) keeps
-// only the constrained read, and with('posts', cb)->with('posts.comments') rewrites the parent key
-// as well — the dotted walk's fill-missing rule applies within one parse, not across merges.
+// accumulated, mirroring Eloquent's `$this->eagerLoad = array_merge($this->eagerLoad, $eagerLoad)`
+// (Builder.php:1704): the later entry wins by relation key unconditionally while keeping the slot
+// position the relation first got.
 func MergeEagerLoadEntry(out []EagerLoadEntry, entry EagerLoadEntry) []EagerLoadEntry {
 	return upsertEagerLoadEntry(out, entry, true)
 }
 
-// splitRelationSelect splits "Books:id,name" into ("Books", ["id", "name"]). A bare relation name
-// without a colon yields (name, nil). Whitespace inside the column list is trimmed.
-func splitRelationSelect(raw string) (string, []string) {
-	prefix, rest, ok := strings.Cut(raw, ":")
-	if !ok {
-		return raw, nil
-	}
-	name := strings.TrimSpace(prefix)
-	if rest == "" {
-		return name, nil
-	}
-	parts := strings.Split(rest, ",")
-	cols := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			cols = append(cols, p)
-		}
-	}
-	if len(cols) == 0 {
-		return name, nil
-	}
-	return name, cols
-}
-
-// toRelationCallback accepts the two callable shapes a user is likely to pass and converts to a
-// canonical contractsorm.RelationCallback. Returns ok=false for anything else.
+// toRelationCallback accepts the callable shapes a user may pass and converts to a canonical
+// contractsorm.RelationCallback.
 func toRelationCallback(v any) (contractsorm.RelationCallback, bool) {
 	switch fn := v.(type) {
 	case nil:
@@ -320,12 +386,13 @@ func toRelationCallback(v any) (contractsorm.RelationCallback, bool) {
 	case func(contractsorm.Query) contractsorm.Query:
 		return contractsorm.RelationCallback(fn), true
 	}
+
 	return nil, false
 }
 
 // DirectNestedEntries returns the entries from list whose relation is strictly nested under
-// parent (i.e. starts with "parent."), with the "parent." prefix stripped. Used when recursing
-// into a child query: "Books.Author" under parent "Books" becomes "Author".
+// parent (i.e. starts with "parent."), with the "parent." prefix stripped — mirroring
+// Eloquent\Builder::relationsNestedUnder (Builder.php:991-1005).
 func DirectNestedEntries(list []EagerLoadEntry, parent string) []EagerLoadEntry {
 	prefix := parent + "."
 	var out []EagerLoadEntry
@@ -336,5 +403,6 @@ func DirectNestedEntries(list []EagerLoadEntry, parent string) []EagerLoadEntry 
 			out = append(out, child)
 		}
 	}
+
 	return out
 }

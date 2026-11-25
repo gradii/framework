@@ -96,7 +96,13 @@ func TestWithWhereHasStripsTheColumnListFromTheExistenceCheck(t *testing.T) {
 
 	require.Len(t, query.conditions.eagerLoad, 1)
 	assert.Equal(t, "Books", query.conditions.eagerLoad[0].Relation)
-	assert.Equal(t, []string{"id", "title"}, query.conditions.eagerLoad[0].Columns)
+	require.NotNil(t, query.conditions.eagerLoad[0].Callback)
+
+	child := compiledQuery(t, &relBook{}, Conditions{})
+	query.conditions.eagerLoad[0].Callback(child)
+	childSQL, _, err := child.compileSelect()
+	require.NoError(t, err)
+	assert.Equal(t, `select "id", "title" from "rel_books"`, childSQL)
 }
 
 // --- WhereBelongsTo ---------------------------------------------------------------------------------

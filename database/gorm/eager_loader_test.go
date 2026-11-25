@@ -1816,55 +1816,48 @@ func TestLoadRelatedRows_ChunkedPerChunkSize(t *testing.T) {
 
 // --- Column pruning through the loader -------------------------------------
 
-// TestLoadRelatedRows_PrunesToRequestedColumns drives a loader with a columns list — the shape
-// With("Books:title") produces — so the pruning branch in runRelatedQueryCompiled runs and, with it,
-// the rule that the key the loader keys its dictionary off survives the pruning.
+// TestLoadRelatedRows_PrunesToRequestedColumns pins Laravel's 1:1 createSelectWithConstraint
+// behavior through the eager loader: `With("Books:title,user_id")` selects the exact columns
+// requested without injecting extra columns, while omitting `user_id` (`With("Books:title")`)
+// selects `"title"` verbatim (leaving parent dictionary matching empty, matching Eloquent).
 func TestLoadRelatedRows_PrunesToRequestedColumns(t *testing.T) {
-	t.Run("loader's own child", func(t *testing.T) {
+	t.Run("Books:title,user_id selects exact columns and hydrates relation", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &relUser{})
 		desc, err := relations.ResolveRelation(&relUser{}, "Books")
-		assert.NoError(t, err)
-		if err != nil {
-			return
-		}
+		require.NoError(t, err)
 
-		// The caller asked for title only; user_id is appended as the required key, after it.
 		recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"},
 			[]driver.Value{"a", int64(1)},
 		)
 		user := &relUser{ID: 1}
 		parents := []reflect.Value{reflect.ValueOf(user).Elem()}
 
-		assert.NoError(t, q.loadHasOneOrMany(parents, &relUser{}, desc,
-			eagerLoadEntry{Relation: "Books", Columns: []string{"title"}}, nil, true))
+		entries, err := relations.ParseEagerLoad([]any{"Books:title,user_id"})
+		require.NoError(t, err)
+		assert.NoError(t, q.loadHasOneOrMany(parents, &relUser{}, desc, entries[0], nil, true))
 
 		recorded := recorder.last(t)
 		assert.Equal(t, `select "title", "user_id" from "rel_books" where "rel_books"."user_id" in (?)`, recorded.sql)
 		assert.Equal(t, driverBindings([]any{uint(1)}), recorded.args)
-		// The pruned row still carried the key, so it was matched and assigned.
 		if assert.Len(t, user.Books, 1) {
 			assert.Equal(t, "a", user.Books[0].Title)
 		}
 	})
 
-	t.Run("required key already present under a table qualifier", func(t *testing.T) {
+	t.Run("table-qualified columns preserved verbatim", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &relUser{})
 		desc, err := relations.ResolveRelation(&relUser{}, "Books")
-		assert.NoError(t, err)
-		if err != nil {
-			return
-		}
+		require.NoError(t, err)
 
-		// A caller that names the key with its table does not get it appended a second time: the
-		// suffix comparison is what recognises it.
 		recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"},
 			[]driver.Value{"a", int64(1)},
 		)
 		user := &relUser{ID: 1}
 		parents := []reflect.Value{reflect.ValueOf(user).Elem()}
 
-		assert.NoError(t, q.loadHasOneOrMany(parents, &relUser{}, desc,
-			eagerLoadEntry{Relation: "Books", Columns: []string{"rel_books.title", "rel_books.user_id"}}, nil, true))
+		entries, err := relations.ParseEagerLoad([]any{"Books:rel_books.title,rel_books.user_id"})
+		require.NoError(t, err)
+		assert.NoError(t, q.loadHasOneOrMany(parents, &relUser{}, desc, entries[0], nil, true))
 
 		assert.Equal(t,
 			`select "rel_books"."title", "rel_books"."user_id" from "rel_books" where "rel_books"."user_id" in (?)`,
@@ -1874,16 +1867,16 @@ func TestLoadRelatedRows_PrunesToRequestedColumns(t *testing.T) {
 		}
 	})
 
-	t.Run("through With", func(t *testing.T) {
+	t.Run("Books:title without foreign key selects only title (1:1 Eloquent)", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &relUser{})
 		q = q.With("Books:title").(*OrmBuilder)
-		assert.True(t, q.conditions.eagerLoad[0].Columns[0] == "title")
+		require.NotNil(t, q.conditions.eagerLoad[0].Callback)
 
 		recorder.returnRows(`from "rel_users"`, []string{"id", "name"},
 			[]driver.Value{int64(1), "Ada"},
 		)
-		recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"},
-			[]driver.Value{"a", int64(1)},
+		recorder.returnRows(`from "rel_books"`, []string{"title"},
+			[]driver.Value{"a"},
 		)
 
 		var users []relUser
@@ -1892,11 +1885,10 @@ func TestLoadRelatedRows_PrunesToRequestedColumns(t *testing.T) {
 		assert.Equal(t, 2, recorder.count())
 		assert.Equal(t, `select * from "rel_users"`, recorder.at(t, 0).sql)
 		assert.Equal(t,
-			`select "title", "user_id" from "rel_books" where "rel_books"."user_id" in (?)`,
+			`select "title" from "rel_books" where "rel_books"."user_id" in (?)`,
 			recorder.at(t, 1).sql)
-		if assert.Len(t, users, 1) && assert.Len(t, users[0].Books, 1) {
-			assert.Equal(t, "a", users[0].Books[0].Title)
-		}
+		require.Len(t, users, 1)
+		assert.Empty(t, users[0].Books)
 	})
 }
 
@@ -2009,27 +2001,28 @@ func TestAssignToParents(t *testing.T) {
 	})
 }
 
-// TestLoadMany2Many_PrunedSelectKeepsThePivotAliasesAndRelatedKey pins the column-pruning branch of
-// runMany2ManyQueryCompiled (entry.Columns non-empty): a With("Roles:name") eager read keeps the
-// caller's columns, re-appends the related key so the model still hydrates its identity, and still
-// gains the pivot_-aliased join columns. The round-8 verify flagged the branch as having no
-// committed dedicated test (only a throwaway recorder probe).
+// TestLoadMany2Many_PrunedSelectKeepsThePivotAliasesAndQualifiesRelatedColumns pins Laravel's 1:1
+// createSelectWithConstraint on BelongsToMany (`$query->getRelated()->qualifyColumn($column)`):
+// `With("Roles:id,name")` qualifies unqualified columns with `"rel_roles"` and still appends the
+// `pivot_`-aliased join columns via BelongsToMany::shouldSelect.
 func TestLoadMany2Many_PrunedSelectKeepsThePivotAliasesAndRelatedKey(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &relUser{})
 	desc, err := relations.ResolveRelation(&relUser{}, "Roles")
 	require.NoError(t, err)
 
-	recorder.returnRows(`from "rel_roles"`, []string{"name", "id", "pivot_rel_user_id"},
-		[]driver.Value{"admin", int64(9), int64(1)})
+	recorder.returnRows(`from "rel_roles"`, []string{"id", "name", "pivot_rel_user_id"},
+		[]driver.Value{int64(9), "admin", int64(1)})
 
 	parents := []reflect.Value{
 		reflect.ValueOf(&relUser{ID: 1}).Elem(),
 	}
 
-	require.NoError(t, q.loadMany2Many(parents, &relUser{}, desc, eagerLoadEntry{Relation: "Roles", Columns: []string{"name"}}, nil))
+	entries, err := relations.ParseEagerLoad([]any{"Roles:id,name"})
+	require.NoError(t, err)
+	require.NoError(t, q.loadMany2Many(parents, &relUser{}, desc, entries[0], nil))
 
 	assert.Equal(t,
-		`select "name", "id", "rel_user_roles"."rel_user_id" as "pivot_rel_user_id", "rel_user_roles"."rel_role_id" as "pivot_rel_role_id" from "rel_roles" inner join "rel_user_roles" ON "rel_user_roles"."rel_role_id" = "rel_roles"."id" where "rel_user_roles"."rel_user_id" in (?)`,
+		`select "rel_roles"."id", "rel_roles"."name", "rel_user_roles"."rel_user_id" as "pivot_rel_user_id", "rel_user_roles"."rel_role_id" as "pivot_rel_role_id" from "rel_roles" inner join "rel_user_roles" ON "rel_user_roles"."rel_role_id" = "rel_roles"."id" where "rel_user_roles"."rel_user_id" in (?)`,
 		recorder.last(t).sql)
 
 	user := parents[0].Addr().Interface().(*relUser)

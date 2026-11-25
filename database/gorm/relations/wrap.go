@@ -1392,6 +1392,76 @@ func WrapBase(builder Builder, parent any, name string, hooks Hooks) contractsor
 	return &relationQuery{Builder: builder, parent: parent, name: name, hooks: hooks}
 }
 
+// preserveRelationWrapper keeps the RelationQuery wrapper around updated when a callback on a
+// wrapped relation returns the unwrapped inner Builder (for example `return q.Where(...)`),
+// mirroring Eloquent's ForwardsCalls::forwardDecoratedCallTo returning `$this` so subsequent
+// constraints in combineConstraints continue to see the concrete Relation instance.
+func preserveRelationWrapper(original contractsorm.Query, updated contractsorm.Query) contractsorm.Query {
+	if updated == nil {
+		return original
+	}
+	if _, alreadyWrapped := updated.(interface{ UnwrapBuilder() contractsorm.Query }); alreadyWrapped {
+		return updated
+	}
+	built, ok := BuilderOf(updated)
+	if !ok {
+		return updated
+	}
+
+	switch rel := original.(type) {
+	case *hasOneRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &hasOneRelationQuery{hasOneOrManyRelation{&core}}
+	case *morphOneRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &morphOneRelationQuery{morphOneOrManyRelation{hasOneOrManyRelation{&core}}}
+	case *hasManyRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &hasManyRelationQuery{hasOneOrManyRelation{&core}}
+	case *morphManyRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &morphManyRelationQuery{morphOneOrManyRelation{hasOneOrManyRelation{&core}}}
+	case *belongsToRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &belongsToRelationQuery{&core}
+	case *morphToRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &morphToRelationQuery{belongsToRelationQuery{&core}}
+	case *belongsToManyRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		cp := *rel
+		cp.relationQuery = &core
+		return &cp
+	case *morphToManyRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		cp := *rel
+		cp.relationQuery = &core
+		return &cp
+	case *hasOneThroughRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &hasOneThroughRelationQuery{hasOneOrManyThroughRelation{&core}}
+	case *hasManyThroughRelationQuery:
+		core := *rel.relationQuery
+		core.Builder = built
+		return &hasManyThroughRelationQuery{hasOneOrManyThroughRelation{&core}}
+	case *relationQuery:
+		core := *rel
+		core.Builder = built
+		return &core
+	default:
+		return updated
+	}
+}
+
 // Compile assertions: the core and every leaf satisfy their contracts.
 var (
 	_ contractsorm.RelationQuery          = (*relationQuery)(nil)

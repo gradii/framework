@@ -34,7 +34,6 @@ func TestWithMergePrecedence_PlainAfterConstrained(t *testing.T) {
 	require.Len(t, q.conditions.eagerLoad, 1, "array_merge keeps one entry per relation key")
 	assert.Equal(t, "Books", q.conditions.eagerLoad[0].Relation)
 	assert.Nil(t, q.conditions.eagerLoad[0].Callback)
-	assert.Nil(t, q.conditions.eagerLoad[0].Columns)
 }
 
 // Constrained after plain: the later constrained entry replaces. Oracle:
@@ -153,12 +152,19 @@ func TestWithMergePrecedence_ConstrainedParentKeepsDottedEntry(t *testing.T) {
 // A later plain entry inside the same call must not drop the earlier select list. Oracle:
 // with('posts:id,user_id,name', 'posts') read select "id", "user_id", "name" from "posts".
 func TestWithWithinCall_PlainAfterSelectKeepsSelect(t *testing.T) {
-	q := newRelQueryWith(t, &relUser{}).With("Books:title", "Books").(*OrmBuilder)
+	q, recorder := newRecordingRelQuery(t, &relUser{})
+	q = q.With("Books:title,user_id", "Books").(*OrmBuilder)
 
 	require.Len(t, q.conditions.eagerLoad, 1)
 	assert.Equal(t, "Books", q.conditions.eagerLoad[0].Relation)
-	assert.Equal(t, []string{"title"}, q.conditions.eagerLoad[0].Columns)
-	assert.Nil(t, q.conditions.eagerLoad[0].Callback)
+	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
+
+	recorder.returnRows(`from "rel_users"`, []string{"id", "name"}, []driver.Value{int64(1), "Ada"})
+	recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"}, []driver.Value{"Go", int64(1)})
+
+	var users []relUser
+	require.NoError(t, q.Get(&users))
+	assert.Equal(t, `select "title", "user_id" from "rel_books" where "rel_books"."user_id" in (?)`, recorder.at(t, 1).sql)
 }
 
 // A later plain entry inside the same call must not drop the earlier constraint. Oracle:
@@ -168,27 +174,40 @@ func TestWithWithinCall_PlainAfterConstraintKeepsConstraint(t *testing.T) {
 
 	require.Len(t, q.conditions.eagerLoad, 1)
 	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
-	assert.Nil(t, q.conditions.eagerLoad[0].Columns)
 }
 
 // A constraint and a select list for the same relation inside one call both survive. Oracle:
 // with(['posts' => cb, 'posts:id,user_id,name']) loads {B} with the pruned select.
 func TestWithWithinCall_ConstraintAndSelectBothSurvive(t *testing.T) {
-	q := newRelQueryWith(t, &relUser{}).With(map[string]contractsorm.RelationCallback{"Books": constrainedBooks("Go")}, "Books:title").(*OrmBuilder)
+	q, recorder := newRecordingRelQuery(t, &relUser{})
+	q = q.With(map[string]contractsorm.RelationCallback{"Books": constrainedBooks("Go")}, "Books:title,user_id").(*OrmBuilder)
 
 	require.Len(t, q.conditions.eagerLoad, 1)
 	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
-	assert.Equal(t, []string{"title"}, q.conditions.eagerLoad[0].Columns)
+
+	recorder.returnRows(`from "rel_users"`, []string{"id", "name"}, []driver.Value{int64(1), "Ada"})
+	recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"}, []driver.Value{"Go", int64(1)})
+
+	var users []relUser
+	require.NoError(t, q.Get(&users))
+	assert.Equal(t, `select "title", "user_id" from "rel_books" where "rel_books"."user_id" in (?) and "title" = ?`, recorder.at(t, 1).sql)
 }
 
 // Two select lists for the same relation inside one call: the combined closure runs the later
 // entry's select() first, so the earlier-listed list survives. Oracle:
 // with('posts:id,user_id,name', 'posts:id,user_id') selected "id", "user_id", "name".
 func TestWithWithinCall_EarlierSelectListWins(t *testing.T) {
-	q := newRelQueryWith(t, &relUser{}).With("Books:title,user_id", "Books:author").(*OrmBuilder)
+	q, recorder := newRecordingRelQuery(t, &relUser{})
+	q = q.With("Books:title,user_id", "Books:author").(*OrmBuilder)
 
 	require.Len(t, q.conditions.eagerLoad, 1)
-	assert.Equal(t, []string{"title", "user_id"}, q.conditions.eagerLoad[0].Columns)
+
+	recorder.returnRows(`from "rel_users"`, []string{"id", "name"}, []driver.Value{int64(1), "Ada"})
+	recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"}, []driver.Value{"Go", int64(1)})
+
+	var users []relUser
+	require.NoError(t, q.Get(&users))
+	assert.Equal(t, `select "title", "user_id" from "rel_books" where "rel_books"."user_id" in (?)`, recorder.at(t, 1).sql)
 }
 
 // The relation keeps the slot it first got even when a later entry in the same call folds into it.

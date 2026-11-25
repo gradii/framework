@@ -609,27 +609,48 @@ func TestModel_EagerLoadingWithColumns(t *testing.T) {
 	modelSchema(t, query)
 	modelSeedRelationUser(t, query)
 
-	// Laravel's mock asserts the eager closure selects exactly ['bar', 'baz'] for with('foo:bar,baz').
-	// The port asserts the behaviour behind that select: only the named columns come back — title
-	// is loaded, body is pruned. (Our eager loader also adds the relation's foreign key to the
-	// pruned select; noted in the port report.)
+	// Laravel's createSelectWithConstraint selects the exact columns listed in `with('foo:bar,baz')`
+	// without injecting extra columns: including `user_id` hydrates the relation with `body` pruned,
+	// whereas omitting `user_id` selects only `title` and leaves `Posts` unmatched.
 	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts:title").Get(&found))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts:user_id,title").Get(&found))
+	require.Len(t, found, 1)
+	require.Len(t, found[0].Posts, 1)
+	require.Equal(t, "First post", found[0].Posts[0].Title)
+	require.Empty(t, found[0].Posts[0].Body, "the pruned column must not be selected")
+
+	withoutFK := []modelRelationUser{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts:title").Get(&withoutFK))
+	require.Len(t, withoutFK, 1)
+	require.Empty(t, withoutFK[0].Posts)
+}
+
+func TestModel_WithWhereHasWithSpecificColumns(t *testing.T) {
+	query := newRelationQuery(t)
+	modelSchema(t, query)
+	modelSeedRelationUser(t, query)
+
+	found := []modelRelationUser{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).WithWhereHas("Posts:user_id,title").Get(&found))
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 1)
 	require.Equal(t, "First post", found[0].Posts[0].Title)
 	require.Empty(t, found[0].Posts[0].Body, "the pruned column must not be selected")
 }
 
-func TestModel_WithWhereHasWithSpecificColumns(t *testing.T) {
-	// Laravel invokes the eager-load closure directly against a mocked Builder and asserts its
-	// select(['diaa', 'fares']) call for withWhereHas('foo:diaa,fares').
-	t.Skip(skipModelPHPOnly + "; the assertion is a mocked Builder's select call, not a database outcome")
-}
-
 func TestModel_WithWhereHasWorksInNestedQuery(t *testing.T) {
-	// As above, with the withWhereHas('foo:diaa,fares') run inside a where() closure.
-	t.Skip(skipModelPHPOnly + "; the assertion is a mocked Builder's select call reached through a nested where")
+	query := newRelationQuery(t)
+	modelSchema(t, query)
+	modelSeedRelationUser(t, query)
+
+	found := []modelRelationUser{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).Where(func(q contractsorm.Query) contractsorm.Query {
+		return q.WithWhereHas("Posts:user_id,title")
+	}).Get(&found))
+	require.Len(t, found, 1)
+	require.Len(t, found[0].Posts, 1)
+	require.Equal(t, "First post", found[0].Posts[0].Title)
+	require.Empty(t, found[0].Posts[0].Body, "the pruned column must not be selected")
 }
 
 func TestModel_WithMethodCallsQueryBuilderCorrectlyWithArray(t *testing.T) {

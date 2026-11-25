@@ -6,7 +6,6 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/samber/lo"
@@ -127,7 +126,7 @@ func (r *OrmBuilder) loadHasOneOrMany(parents []reflect.Value, parentModel any, 
 
 	// The column is named without quotes: the compiler quotes each segment itself, and a name that
 	// arrived already quoted would be quoted a second time.
-	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, []string{ref.ForeignColumn}, parentModel, func(chunk []any) *OrmBuilder {
+	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
 		return r.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.ForeignColumn, chunk)
 	})
 	if err != nil {
@@ -185,7 +184,7 @@ func (r *OrmBuilder) loadBelongsTo(parents []reflect.Value, parentModel any, des
 
 	// The column is named without quotes: the compiler quotes each segment itself, and a name that
 	// arrived already quoted would be quoted a second time.
-	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, []string{ref.PrimaryColumn}, parentModel, func(chunk []any) *OrmBuilder {
+	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
 		return r.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.PrimaryColumn, chunk)
 	})
 	if err != nil {
@@ -243,7 +242,7 @@ func (r *OrmBuilder) loadMorph(parents []reflect.Value, parentModel any, desc *r
 	// value, which is what separates a MorphOne / MorphMany from the plain HasOne / HasMany it is
 	// shaped like. Both columns are named without quotes: the compiler quotes each segment itself,
 	// and a name that arrived already quoted would be quoted a second time.
-	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, []string{ref.ForeignColumn, desc.MorphTypeColumn}, parentModel, func(chunk []any) *OrmBuilder {
+	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
 		return r.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.ForeignColumn, chunk).
 			Where(desc.RelatedTable+"."+desc.MorphTypeColumn, desc.MorphValue).(*OrmBuilder)
 	})
@@ -381,8 +380,8 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		//
 		// Per-type MorphTo stages follow Laravel's MorphTo::getResultsByType order:
 		// (1) replayMacros (OnlyTrashed / WithTrashed) on the type's query,
-		// (2) mergeConstraintsFrom($this->getQuery()) — OnQuery, caller entry.Callback, and
-		//     entry.Columns column selection,
+		// (2) mergeConstraintsFrom($this->getQuery()) — OnQuery and caller entry.Callback
+		//     (including createSelectWithConstraint `:columns` pruning),
 		// (3) MorphWithCount[morphType] via WithCount, and
 		// (4) MorphConstrain[morphType] after WithCount.
 		counts := desc.MorphWithCount[morphType]
@@ -404,7 +403,7 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 				return child
 			}
 		}
-		rows, qerr := r.runChunkedRelatedQueryCompiledWithPost(b.keys, bucketDesc, entry, []string{ownerKey}, parentModel, func(chunk []any) *OrmBuilder {
+		rows, qerr := r.runChunkedRelatedQueryCompiledWithPost(b.keys, bucketDesc, entry, parentModel, func(chunk []any) *OrmBuilder {
 			child := r.relatedChild(relatedTable, relatedTable+"."+ownerKey, chunk)
 			child.conditions.model = bucketDesc.RelatedModel
 			switch {
@@ -678,16 +677,11 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 		}
 	}
 
-	entry.RunSteps(
-		func(columns []string) {
-			applyEagerSelectColumns(child, columns, []string{desc.PivotRelatedRef.PrimaryColumn})
-		},
-		func(cb contractsorm.RelationCallback) {
-			if scoped, ok := ormBuilderOf(cb(r.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
-				child = scoped
-			}
-		},
-	)
+	if entry.Callback != nil {
+		if scoped, ok := ormBuilderOf(entry.Callback(r.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
+			child = scoped
+		}
+	}
 
 	statement, bindings, err := child.compileSelect()
 	if err != nil {
@@ -844,27 +838,6 @@ func (r *OrmBuilder) eagerCallbackTarget(child *OrmBuilder, desc *relationDescri
 	return child
 }
 
-func applyEagerSelectColumns(child *OrmBuilder, entryCols []string, requiredCols []string) {
-	cols := append([]string(nil), entryCols...)
-	for _, req := range requiredCols {
-		if !slices.ContainsFunc(cols, func(c string) bool {
-			if c == req {
-				return true
-			}
-			_, suffix, ok := strings.Cut(c, ".")
-			return ok && suffix == req
-		}) {
-			cols = append(cols, req)
-		}
-	}
-
-	selects := make([]any, 0, len(cols))
-	for _, col := range cols {
-		selects = append(selects, col)
-	}
-	child.query.Select(selects...)
-}
-
 func throughKeyFromRow(row map[string]any) any {
 	if v, ok := row["laravel_through_key"]; ok {
 		return v
@@ -877,7 +850,7 @@ func throughKeyFromRow(row map[string]any) any {
 	return nil
 }
 
-func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) (*OrmBuilder, string, []any, error) {
+func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) (*OrmBuilder, string, []any, error) {
 	child = child.flushWheres()
 
 	if desc.RelatedModel != nil {
@@ -905,41 +878,25 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 		child.query.SelectRaw(r.ident(desc.RelatedTable, "*"), nil)
 	}
 
-	var stepErr error
-	entry.RunSteps(
-		func(columns []string) {
-			if stepErr != nil {
-				return
+	if entry.Callback != nil {
+		if scoped, ok := ormBuilderOf(entry.Callback(r.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
+			child = scoped
+		}
+	}
+	if !joined {
+		if cfg := child.conditions.oneOfMany; cfg != nil {
+			join, args, err := r.oneOfManyJoin(child, desc, cfg, nil, false)
+			if err != nil {
+				return nil, "", nil, err
 			}
-			applyEagerSelectColumns(child, columns, requiredCols)
-		},
-		func(cb contractsorm.RelationCallback) {
-			if stepErr != nil {
-				return
+			if join != "" {
+				child.query.JoinRaw(join, args, "inner")
+				joined = true
 			}
-			if scoped, ok := ormBuilderOf(cb(r.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
-				child = scoped
-			}
-			if !joined {
-				if cfg := child.conditions.oneOfMany; cfg != nil {
-					join, args, err := r.oneOfManyJoin(child, desc, cfg, nil, false)
-					if err != nil {
-						stepErr = err
-						return
-					}
-					if join != "" {
-						child.query.JoinRaw(join, args, "inner")
-						joined = true
-					}
-				}
-				if joined && len(child.query.Selects()) == 0 {
-					child.query.SelectRaw(r.ident(desc.RelatedTable, "*"), nil)
-				}
-			}
-		},
-	)
-	if stepErr != nil {
-		return nil, "", nil, stepErr
+		}
+		if joined && len(child.query.Selects()) == 0 {
+			child.query.SelectRaw(r.ident(desc.RelatedTable, "*"), nil)
+		}
 	}
 
 	if postSelect != nil {
@@ -957,8 +914,8 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 }
 
 // runRelatedQueryCompiled runs one related query that this package compiles itself.
-func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
-	child, statement, bindings, err := r.prepareRelatedQueryCompiled(child, desc, entry, requiredCols, protoParent, postSelect)
+func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
+	child, statement, bindings, err := r.prepareRelatedQueryCompiled(child, desc, entry, protoParent, postSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -989,7 +946,7 @@ func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDe
 }
 
 func (r *OrmBuilder) runThroughQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any) ([]reflect.Value, []string, error) {
-	child, statement, bindings, err := r.prepareRelatedQueryCompiled(child, desc, entry, nil, protoParent, nil)
+	child, statement, bindings, err := r.prepareRelatedQueryCompiled(child, desc, entry, protoParent, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1050,16 +1007,16 @@ func (r *OrmBuilder) runChunkedThroughQueryCompiled(keys []any, desc *relationDe
 }
 
 // runChunkedRelatedQueryCompiled runs runRelatedQueryCompiled once per chunk of keys and concatenates
-// rows, so a callback's constraints and the column pruning are applied per chunk.
-func (r *OrmBuilder) runChunkedRelatedQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any, buildChild func(chunk []any) *OrmBuilder) ([]reflect.Value, error) {
-	return r.runChunkedRelatedQueryCompiledWithPost(keys, desc, entry, requiredCols, protoParent, buildChild, nil)
+// rows, so a callback's constraints are applied per chunk.
+func (r *OrmBuilder) runChunkedRelatedQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, buildChild func(chunk []any) *OrmBuilder) ([]reflect.Value, error) {
+	return r.runChunkedRelatedQueryCompiledWithPost(keys, desc, entry, protoParent, buildChild, nil)
 }
 
-func (r *OrmBuilder) runChunkedRelatedQueryCompiledWithPost(keys []any, desc *relationDescriptor, entry eagerLoadEntry, requiredCols []string, protoParent any, buildChild func(chunk []any) *OrmBuilder, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
+func (r *OrmBuilder) runChunkedRelatedQueryCompiledWithPost(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, buildChild func(chunk []any) *OrmBuilder, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
 	chunks := chunkKeys(keys, r.chunkSize())
 	var all []reflect.Value
 	for _, chunk := range chunks {
-		rows, err := r.runRelatedQueryCompiled(buildChild(chunk), desc, entry, requiredCols, protoParent, postSelect)
+		rows, err := r.runRelatedQueryCompiled(buildChild(chunk), desc, entry, protoParent, postSelect)
 		if err != nil {
 			return nil, err
 		}

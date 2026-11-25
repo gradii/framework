@@ -254,12 +254,12 @@ func (s *WithTestSuite) TestWith_Columns() {
 
 			var loaded User
 			s.Nil(query.Query().Where("name", "wr_col_user").
-				With("Books:id,name").First(&loaded))
+				With("Books:id,user_id,name").First(&loaded))
 			s.Require().Len(loaded.Books, 1)
 			s.Equal("wr_col_b1", loaded.Books[0].Name)
-			// The loader auto-adds the FK column (user_id) so dictionary grouping by FK works,
-			// even when the user prunes it from the column list. Other unselected columns stay
-			// at zero value — verified here with CreatedAt which we did not request.
+			// Mirrors Eloquent's createSelectWithConstraint: only the explicitly requested columns
+			// (including the foreign key user_id needed for parent matching) are selected; unselected
+			// columns such as CreatedAt stay at their zero value.
 			s.Nil(loaded.Books[0].CreatedAt)
 		})
 	}

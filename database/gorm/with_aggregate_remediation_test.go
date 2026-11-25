@@ -386,16 +386,14 @@ func TestRemediation_MorphToStageOrderWithCountAndConstrain(t *testing.T) {
 		assert.Equal(t, driverBindings([]any{"x", 7, uint(10)}), rec.args)
 	})
 
-	t.Run("MorphWithCount bound plus entry.Columns appends count after pruned columns with matching bindings", func(t *testing.T) {
+	t.Run("MorphWithCount bound plus :columns appends count after pruned columns with matching bindings", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, parent)
 		desc, err := relations.ResolveRelation(parent, "CommentableBoundCount")
 		require.NoError(t, err)
 
-		entry := eagerLoadEntry{
-			Relation: "CommentableBoundCount",
-			Columns:  []string{"id", "title"},
-		}
-		require.NoError(t, q.loadMorphTo(parents, parent, desc, entry, nil))
+		entries, err := relations.ParseEagerLoad([]any{"CommentableBoundCount:id,title"})
+		require.NoError(t, err)
+		require.NoError(t, q.loadMorphTo(parents, parent, desc, entries[0], nil))
 
 		rec := recorder.last(t)
 		assert.Equal(t,
@@ -405,16 +403,14 @@ func TestRemediation_MorphToStageOrderWithCountAndConstrain(t *testing.T) {
 		assert.Equal(t, driverBindings([]any{7, uint(10)}), rec.args)
 	})
 
-	t.Run("MorphConstrain runs after entry.Columns and MorphWithCount (SelectRaw and Where)", func(t *testing.T) {
+	t.Run("MorphConstrain runs after :columns and MorphWithCount (SelectRaw and Where)", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, parent)
 		desc, err := relations.ResolveRelation(parent, "CommentableBoundWithConstrain")
 		require.NoError(t, err)
 
-		entry := eagerLoadEntry{
-			Relation: "CommentableBoundWithConstrain",
-			Columns:  []string{"id", "title"},
-		}
-		require.NoError(t, q.loadMorphTo(parents, parent, desc, entry, nil))
+		entries, err := relations.ParseEagerLoad([]any{"CommentableBoundWithConstrain:id,title"})
+		require.NoError(t, err)
+		require.NoError(t, q.loadMorphTo(parents, parent, desc, entries[0], nil))
 
 		rec := recorder.last(t)
 		assert.Equal(t,
@@ -448,16 +444,14 @@ func TestRemediation_EagerColumnPruningClearsSelectBindings(t *testing.T) {
 	parent := &remUser{}
 	parents := []reflect.Value{reflect.ValueOf(&remUser{ID: 1}).Elem()}
 
-	t.Run("HasMany OnQuery WithCount plus entry.Columns drops orphaned select bindings", func(t *testing.T) {
+	t.Run("HasMany OnQuery WithCount plus :columns drops orphaned select bindings", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, parent)
 		desc, err := relations.ResolveRelation(parent, "PostsWithCount")
 		require.NoError(t, err)
 
-		entry := eagerLoadEntry{
-			Relation: "PostsWithCount",
-			Columns:  []string{"id", "user_id"},
-		}
-		require.NoError(t, q.loadHasOneOrMany(parents, parent, desc, entry, nil, true))
+		entries, err := relations.ParseEagerLoad([]any{"PostsWithCount:id,user_id"})
+		require.NoError(t, err)
+		require.NoError(t, q.loadHasOneOrMany(parents, parent, desc, entries[0], nil, true))
 
 		rec := recorder.last(t)
 		assert.Equal(t,
@@ -467,24 +461,27 @@ func TestRemediation_EagerColumnPruningClearsSelectBindings(t *testing.T) {
 		assert.Equal(t, driverBindings([]any{uint(1)}), rec.args)
 	})
 
-	t.Run("HasMany entry.Columns plus callback WithCount preserves aggregate select and bindings", func(t *testing.T) {
+	t.Run("HasMany ['Posts' => cb, 'Posts:id,user_id'] runs select first then callback WithCount and preserves bindings", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, parent)
 		desc, err := relations.ResolveRelation(parent, "Posts")
 		require.NoError(t, err)
 
-		entry := eagerLoadEntry{
-			Relation: "Posts",
-			Columns:  []string{"id", "user_id"},
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
-				return rel.WithCount(contractsorm.RelationCount{
-					Name: "Tags",
-					Callback: func(sub contractsorm.Query) contractsorm.Query {
-						return sub.Where("id", ">", 99)
-					},
-				})
+		entries, err := relations.ParseEagerLoad([]any{
+			map[string]contractsorm.RelationCallback{
+				"Posts": func(rel contractsorm.Query) contractsorm.Query {
+					return rel.WithCount(contractsorm.RelationCount{
+						Name: "Tags",
+						Callback: func(sub contractsorm.Query) contractsorm.Query {
+							return sub.Where("id", ">", 99)
+						},
+					})
+				},
 			},
-		}
-		require.NoError(t, q.loadHasOneOrMany(parents, parent, desc, entry, nil, true))
+			"Posts:id,user_id",
+		})
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.NoError(t, q.loadHasOneOrMany(parents, parent, desc, entries[0], nil, true))
 
 		rec := recorder.last(t)
 		assert.Equal(t,
@@ -524,20 +521,18 @@ func TestRemediation_EagerColumnPruningClearsSelectBindings(t *testing.T) {
 		assert.Equal(t, driverBindings([]any{uint(1)}), rec.args)
 	})
 
-	t.Run("Many2Many OnQuery WithCount plus entry.Columns drops orphaned select bindings", func(t *testing.T) {
+	t.Run("Many2Many OnQuery WithCount plus :columns qualifies related columns and drops orphaned select bindings", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, parent)
 		desc, err := relations.ResolveRelation(parent, "RolesWithCount")
 		require.NoError(t, err)
 
-		entry := eagerLoadEntry{
-			Relation: "RolesWithCount",
-			Columns:  []string{"id", "title"},
-		}
-		require.NoError(t, q.loadMany2Many(parents, parent, desc, entry, nil))
+		entries, err := relations.ParseEagerLoad([]any{"RolesWithCount:id,title"})
+		require.NoError(t, err)
+		require.NoError(t, q.loadMany2Many(parents, parent, desc, entries[0], nil))
 
 		rec := recorder.last(t)
 		assert.Equal(t,
-			`select "id", "title", "rem_user_posts"."user_id" as "pivot_user_id", "rem_user_posts"."post_id" as "pivot_post_id" from "rem_posts" inner join "rem_user_posts" ON "rem_user_posts"."post_id" = "rem_posts"."id" where "rem_user_posts"."user_id" in (?)`,
+			`select "rem_posts"."id", "rem_posts"."title", "rem_user_posts"."user_id" as "pivot_user_id", "rem_user_posts"."post_id" as "pivot_post_id" from "rem_posts" inner join "rem_user_posts" ON "rem_user_posts"."post_id" = "rem_posts"."id" where "rem_user_posts"."user_id" in (?)`,
 			rec.sql,
 		)
 		assert.Equal(t, driverBindings([]any{uint(1)}), rec.args)

@@ -4,17 +4,43 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/errors"
 )
+
+type selectRecorderBuilder struct {
+	Builder
+	events []string
+}
+
+func (s *selectRecorderBuilder) Select(columns ...string) contractsorm.Query {
+	s.events = append(s.events, "select:"+joinStrings(columns))
+	return s
+}
+
+func (s *selectRecorderBuilder) Where(query any, args ...any) contractsorm.Query {
+	s.events = append(s.events, "where")
+	return s
+}
+
+func joinStrings(parts []string) string {
+	out := ""
+	for i, p := range parts {
+		if i > 0 {
+			out += ","
+		}
+		out += p
+	}
+	return out
+}
 
 func TestParseEagerLoad(t *testing.T) {
 	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q })
 
 	type expected struct {
 		relation    string
-		columns     []string
 		callbackSet bool
 	}
 
@@ -43,14 +69,9 @@ func TestParseEagerLoad(t *testing.T) {
 			},
 		},
 		{
-			name: "column pruning",
+			name: "column pruning creates select constraint callback",
 			args: []any{"Books:id,name"},
-			want: []expected{{relation: "Books", columns: []string{"id", "name"}}},
-		},
-		{
-			name: "column pruning with whitespace",
-			args: []any{"Books: id , name "},
-			want: []expected{{relation: "Books", columns: []string{"id", "name"}}},
+			want: []expected{{relation: "Books", callbackSet: true}},
 		},
 		{
 			name: "map with callback",
@@ -100,7 +121,23 @@ func TestParseEagerLoad(t *testing.T) {
 			},
 		},
 		{
-			name: "duplicate later wins",
+			name: "nested dot with select columns on leaf",
+			args: []any{"Books.Author:id,name"},
+			want: []expected{
+				{relation: "Books"},
+				{relation: "Books.Author", callbackSet: true},
+			},
+		},
+		{
+			name: "nested map syntax [attribute => array]",
+			args: []any{map[string][]string{"Books:id,user_id": {"Author:id,name"}}},
+			want: []expected{
+				{relation: "Books", callbackSet: true},
+				{relation: "Books.Author", callbackSet: true},
+			},
+		},
+		{
+			name: "duplicate combines constraint",
 			args: []any{"Books", map[string]contractsorm.RelationCallback{"Books": cb}},
 			want: []expected{{relation: "Books", callbackSet: true}},
 		},
@@ -117,11 +154,10 @@ func TestParseEagerLoad(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ParseEagerLoad(tc.args)
-			assert.NoError(t, err)
-			assert.Len(t, got, len(tc.want), "entry count")
+			require.NoError(t, err)
+			require.Len(t, got, len(tc.want), "entry count")
 			for i := 0; i < len(tc.want) && i < len(got); i++ {
 				assert.Equal(t, tc.want[i].relation, got[i].Relation, "relation[%d]", i)
-				assert.Equal(t, tc.want[i].columns, got[i].Columns, "columns[%d]", i)
 				assert.Equal(t, tc.want[i].callbackSet, got[i].Callback != nil, "callback set[%d]", i)
 			}
 		})
@@ -139,6 +175,11 @@ func TestParseEagerLoadErrors(t *testing.T) {
 		assert.True(t, errors.Is(err, errors.OrmEagerLoadEmptyRelation))
 	})
 
+	t.Run("empty relation before colon", func(t *testing.T) {
+		_, err := ParseEagerLoad([]any{":id,name"})
+		assert.True(t, errors.Is(err, errors.OrmEagerLoadEmptyRelation))
+	})
+
 	t.Run("dot path with empty segment", func(t *testing.T) {
 		_, err := ParseEagerLoad([]any{"Books..Author"})
 		assert.True(t, errors.Is(err, errors.OrmEagerLoadEmptyRelation))
@@ -152,26 +193,53 @@ func TestParseEagerLoadErrors(t *testing.T) {
 	})
 }
 
-func TestSplitRelationSelect(t *testing.T) {
-	cases := []struct {
-		raw     string
-		name    string
-		columns []string
-	}{
-		{"Books", "Books", nil},
-		{"Books:id", "Books", []string{"id"}},
-		{"Books:id,name", "Books", []string{"id", "name"}},
-		{"Books: id , name ", "Books", []string{"id", "name"}},
-		{"Books:", "Books", nil},
-		{"Books:,,", "Books", nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.raw, func(t *testing.T) {
-			name, cols := splitRelationSelect(tc.raw)
-			assert.Equal(t, tc.name, name)
-			assert.Equal(t, tc.columns, cols)
+func TestCreateSelectWithConstraint(t *testing.T) {
+	t.Run("non-BelongsToMany selects exact columns verbatim", func(t *testing.T) {
+		entries, err := ParseEagerLoad([]any{"Books:bar,baz"})
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.NotNil(t, entries[0].Callback)
+
+		rec := &selectRecorderBuilder{}
+		rel := Wrap(rec, nil, "Books", RelationInfo{Kind: KindHasMany, RelatedTable: "books"}, Hooks{})
+		got := entries[0].Callback(rel)
+		assert.Equal(t, []string{"select:bar,baz"}, rec.events)
+		_, stillHasMany := got.(contractsorm.HasManyRelation)
+		assert.True(t, stillHasMany, "wrapped relation stays wrapped after select constraint")
+	})
+
+	t.Run("BelongsToMany and MorphToMany qualify unqualified columns with related table", func(t *testing.T) {
+		entries, err := ParseEagerLoad([]any{"Roles:id,roles.name,meta->a.b"})
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+
+		for _, kind := range []Kind{KindMany2Many, KindMorphToMany} {
+			rec := &selectRecorderBuilder{}
+			rel := Wrap(rec, nil, "Roles", RelationInfo{Kind: kind, RelatedTable: "roles"}, Hooks{})
+			got := entries[0].Callback(rel)
+			assert.Equal(t, []string{"select:roles.id,roles.name,meta->a.b"}, rec.events)
+			_, stillBtm := got.(contractsorm.BelongsToManyRelation)
+			assert.True(t, stillBtm)
+		}
+	})
+
+	t.Run("combineConstraints preserves BelongsToMany wrapper across callback returning inner Builder", func(t *testing.T) {
+		entries, err := ParseEagerLoad([]any{
+			"Roles:id,name",
+			map[string]contractsorm.RelationCallback{
+				"Roles": func(q contractsorm.Query) contractsorm.Query {
+					return q.Where("active", 1)
+				},
+			},
 		})
-	}
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+
+		rec := &selectRecorderBuilder{}
+		rel := Wrap(rec, nil, "Roles", RelationInfo{Kind: KindMany2Many, RelatedTable: "roles"}, Hooks{})
+		entries[0].Callback(rel)
+		assert.Equal(t, []string{"where", "select:roles.id,roles.name"}, rec.events)
+	})
 }
 
 func TestDirectNestedEntries(t *testing.T) {
@@ -184,61 +252,38 @@ func TestDirectNestedEntries(t *testing.T) {
 	assert.Equal(t, "Reviews", got[1].Relation)
 }
 
-func TestEagerLoadEntry_RunStepsOrder(t *testing.T) {
-	t.Run("two-arg With('Posts:id,user_id', cb) runs select before callback", func(t *testing.T) {
-		var order []string
-		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
-			order = append(order, "cb")
-			return q
-		})
-		entries, err := ParseEagerLoad([]any{"Posts:id,user_id", cb})
-		assert.NoError(t, err)
-		assert.Len(t, entries, 1)
-
-		entries[0].RunSteps(
-			func(cols []string) { order = append(order, "select:"+cols[0]+","+cols[1]) },
-			func(fn contractsorm.RelationCallback) { fn(nil) },
-		)
-		assert.Equal(t, []string{"select:id,user_id", "cb"}, order)
-	})
-
+func TestCombineConstraintsOrder(t *testing.T) {
 	t.Run("['Posts' => cb, 'Posts:id,user_id'] runs later select first then earlier cb", func(t *testing.T) {
-		var order []string
+		rec := &selectRecorderBuilder{}
 		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
-			order = append(order, "cb")
+			rec.events = append(rec.events, "cb")
 			return q
 		})
 		entries, err := ParseEagerLoad([]any{
 			map[string]contractsorm.RelationCallback{"Posts": cb},
 			"Posts:id,user_id",
 		})
-		assert.NoError(t, err)
-		assert.Len(t, entries, 1)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
 
-		entries[0].RunSteps(
-			func(cols []string) { order = append(order, "select:"+cols[0]+","+cols[1]) },
-			func(fn contractsorm.RelationCallback) { fn(nil) },
-		)
-		assert.Equal(t, []string{"select:id,user_id", "cb"}, order)
+		entries[0].Callback(rec)
+		assert.Equal(t, []string{"select:id,user_id", "cb"}, rec.events)
 	})
 
 	t.Run("['Posts:id,user_id', 'Posts' => cb] runs later cb first then earlier select", func(t *testing.T) {
-		var order []string
+		rec := &selectRecorderBuilder{}
 		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
-			order = append(order, "cb")
+			rec.events = append(rec.events, "cb")
 			return q
 		})
 		entries, err := ParseEagerLoad([]any{
 			"Posts:id,user_id",
 			map[string]contractsorm.RelationCallback{"Posts": cb},
 		})
-		assert.NoError(t, err)
-		assert.Len(t, entries, 1)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
 
-		entries[0].RunSteps(
-			func(cols []string) { order = append(order, "select:"+cols[0]+","+cols[1]) },
-			func(fn contractsorm.RelationCallback) { fn(nil) },
-		)
-		assert.Equal(t, []string{"cb", "select:id,user_id"}, order)
+		entries[0].Callback(rec)
+		assert.Equal(t, []string{"cb", "select:id,user_id"}, rec.events)
 	})
 }
