@@ -20,6 +20,9 @@ func (r *OrmBuilder) CreateOrFirst(dest any, conds ...any) error {
 	if err := r.applyPendingAttributes(dest); err != nil {
 		return err
 	}
+	if err := r.applyModelDefaults(dest); err != nil {
+		return err
+	}
 
 	var find any
 	if len(conds) > 0 {

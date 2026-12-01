@@ -21,8 +21,6 @@ package integration
 //     Query.Refresh, matched on the model key or the pivot's PivotKeys); only the Eloquent
 //     Collection flavour has no Go call form.
 //   - Keyed pluck, per-model date formats, toArray()/serializeDate(), runtime key casts: PHP-only.
-//   - fillAndInsert*: no Go entry point or cannot compile. (createOrFirst is ported: Query.CreateOrFirst
-//     mirrors Builder::createOrFirst, unique-violation catch and savepoint included.)
 //   - Multi-connection tests: the harness opens one sqlite database and the query has no on(...).
 //
 // SQL cited in the comments was measured with the oracle (.claude/laravel-oracle/oracle.php
@@ -41,8 +39,10 @@ import (
 	databasedb "github.com/gradii/framework/database/db"
 	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/database/orm/morphmap"
+	databasetypes "github.com/gradii/framework/database/types"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
+	"github.com/gradii/framework/support/str"
 )
 
 // --- skip reasons --------------------------------------------------------------
@@ -55,7 +55,6 @@ const (
 	integrationSkipDateFormat        = "PHP-only assertion (no Go equivalent): per-model date formats (setDateFormat / fromDateTime) have no Go counterpart — Go models carry typed *carbon.DateTime fields"
 	integrationSkipToArray           = "PHP-only assertion (no Go equivalent): Go models have no toArray()/serializeDate() — timestamps are typed *carbon.DateTime fields, not serialized strings"
 	integrationSkipKeyCast           = "PHP-only assertion (no Go equivalent): Eloquent's runtime key casting has no Go counterpart — a Go model's key is statically typed"
-	integrationSkipFillAndInsert     = "our ORM diverges: the ORM exposes no fillAndInsert / fillAndInsertOrIgnore / fillAndInsertGetId batch-insert entry point (nor the HasUuids string sequence / JSON cast the corpus's variants rely on)"
 	integrationSkipWillFails         = "our ORM diverges: the corpus makes saveOrFail fail by assigning the string 'invalid' to the integer key — a Go model's key is statically typed (uint64), so the mid-transaction failure cannot be reproduced"
 	integrationSkipDefaultConnection = "the harness is single-connection and the ORM query exposes no on(...) connection switching or fromQuery hydration entry point — probe: the corpus's second-connection read cannot be expressed"
 )
@@ -502,6 +501,8 @@ func integrationSchema(t *testing.T, query contractsorm.Query) {
 		`create table taggables (tag_id integer not null, taggable_type varchar not null, taggable_id integer not null, taxonomy varchar null)`,
 		`create table achievements (id integer primary key autoincrement, status integer null)`,
 		`create table eloquent_test_achievement_eloquent_test_user (eloquent_test_achievement_id integer not null, eloquent_test_user_id integer not null)`,
+		`create table with_json (id integer primary key autoincrement, json text default '[]')`,
+		`create table users_having_uuids (id integer primary key autoincrement, uuid varchar not null, name varchar not null, role integer not null, role_string varchar not null)`,
 	)
 }
 
@@ -3690,18 +3691,227 @@ func TestIntegration_TouchingBiDirectionalChaperonedModelUpdatesAllRelatedTimest
 	}
 }
 
+type integrationIntBackedRole int
+
+const (
+	integrationIntRoleUser  integrationIntBackedRole = 1
+	integrationIntRoleAdmin integrationIntBackedRole = 3
+)
+
+type integrationStringBackedRole string
+
+const (
+	integrationStringRoleUser  integrationStringBackedRole = "user"
+	integrationStringRoleAdmin integrationStringBackedRole = "admin"
+)
+
+type integrationWithJSON struct {
+	databaseorm.Timestamps
+	ID   int64                 `gorm:"column:id;primaryKey;autoIncrement"`
+	JSON databasetypes.JSONMap `gorm:"column:json;type:json"`
+}
+
+func (integrationWithJSON) TableName() string    { return "with_json" }
+func (integrationWithJSON) UsesTimestamps() bool { return false }
+
+type integrationModelWithUniqueStringIds struct {
+	databaseorm.HasUuids
+	databaseorm.Timestamps
+	ID         int64                       `gorm:"column:id;primaryKey;autoIncrement"`
+	UUID       string                      `gorm:"column:uuid"`
+	Name       string                      `gorm:"column:name"`
+	Role       integrationIntBackedRole    `gorm:"column:role"`
+	RoleString integrationStringBackedRole `gorm:"column:role_string"`
+}
+
+func (integrationModelWithUniqueStringIds) TableName() string    { return "users_having_uuids" }
+func (integrationModelWithUniqueStringIds) UsesTimestamps() bool { return false }
+func (integrationModelWithUniqueStringIds) UniqueIds() []string  { return []string{"uuid"} }
+func (integrationModelWithUniqueStringIds) DefaultAttributes() map[string]any {
+	return map[string]any{
+		"role":        integrationIntRoleUser,
+		"role_string": integrationStringRoleUser,
+	}
+}
+
 func TestIntegration_CanFillAndInsert(t *testing.T) {
-	t.Skip(integrationSkipFillAndInsert)
+	query := newRelationQuery(t)
+	integrationSchema(t, query)
+
+	carbon.SetTestNow(carbon.Parse("2025-03-15T07:32:00Z"))
+	t.Cleanup(carbon.ClearTestNow)
+
+	loggedQuery, ctx := integrationWithQueryLog(t, query)
+	res, err := loggedQuery.Model(&integrationUser{}).FillAndInsert([]map[string]any{
+		{"email": "taylor@laravel.com", "birthday": nil},
+		{"email": "nuno@laravel.com", "birthday": carbon.Parse("1980-01-01")},
+		{"email": "tim@laravel.com", "birthday": "1987-11-01", "created_at": "2025-01-02T02:00:55", "updated_at": carbon.Parse("2025-02-19T11:41:13")},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), res.RowsAffected)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 1)
+	assert.Equal(t, `insert into "users" ("birthday", "created_at", "email", "updated_at") values (NULL, '2025-03-15 07:32:00', 'taylor@laravel.com', '2025-03-15 07:32:00'), ('1980-01-01 00:00:00', '2025-03-15 07:32:00', 'nuno@laravel.com', '2025-03-15 07:32:00'), ('1987-11-01 00:00:00', '2025-01-02 02:00:55', 'tim@laravel.com', '2025-02-19 11:41:13')`, logs[0].Query)
+
+	users := []integrationUser{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&integrationUser{}).OrderBy("id").Get(&users))
+	require.Len(t, users, 3)
+
+	for _, user := range users[:2] {
+		require.NotNil(t, user.CreatedAt)
+		require.NotNil(t, user.UpdatedAt)
+		assert.Equal(t, "2025-03-15 07:32:00", user.CreatedAt.ToDateTimeString())
+		assert.Equal(t, "2025-03-15 07:32:00", user.UpdatedAt.ToDateTimeString())
+	}
+
+	var tim *integrationUser
+	for i := range users {
+		if users[i].Email == "tim@laravel.com" {
+			tim = &users[i]
+			break
+		}
+	}
+	require.NotNil(t, tim)
+	require.NotNil(t, tim.CreatedAt)
+	require.NotNil(t, tim.UpdatedAt)
+	assert.Equal(t, "2025-01-02 02:00:55", tim.CreatedAt.ToDateTimeString())
+	assert.Equal(t, "2025-02-19 11:41:13", tim.UpdatedAt.ToDateTimeString())
+
+	assert.Nil(t, users[0].Birthday)
+	require.NotNil(t, users[1].Birthday)
+	assert.Equal(t, "1980-01-01", users[1].Birthday.ToDateString())
+	require.NotNil(t, users[2].Birthday)
+	assert.Equal(t, "1987-11-01", users[2].Birthday.ToDateString())
+
+	loggedQuery, ctx = integrationWithQueryLog(t, query)
+	type albumObj struct {
+		Album       string `json:"album"`
+		ReleaseDate string `json:"release_date"`
+	}
+	jsonRes, err := loggedQuery.Model(&integrationWithJSON{}).FillAndInsert([]map[string]any{
+		{"id": 1, "json": map[string]any{"album": "Keep It Like a Secret", "release_date": "1999-02-02"}},
+		{"id": 2, "json": albumObj{Album: "You In Reverse", ReleaseDate: "2006-04-11"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), jsonRes.RowsAffected)
+	require.Len(t, databasedb.GetQueryLog(ctx), 1)
+
+	testsWithJSON := []integrationWithJSON{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&integrationWithJSON{}).OrderBy("id").Get(&testsWithJSON))
+	require.Len(t, testsWithJSON, 2)
+	for _, row := range testsWithJSON {
+		assert.Contains(t, row.JSON, "album")
+	}
+	assert.Equal(t, "Keep It Like a Secret", testsWithJSON[0].JSON["album"])
+	assert.Equal(t, "You In Reverse", testsWithJSON[1].JSON["album"])
 }
 
 func TestIntegration_CanFillAndInsertWithUniqueStringIds(t *testing.T) {
-	t.Skip(integrationSkipFillAndInsert + "; the model uses HasUuids with a Str UUID sequence")
+	query := newRelationQuery(t)
+	integrationSchema(t, query)
+
+	t.Cleanup(str.CreateUuidsNormally)
+	str.CreateUuidsUsingSequence([]string{
+		"00000000-0000-7000-0000-000000000000",
+		"11111111-0000-7000-0000-000000000000",
+		"22222222-0000-7000-0000-000000000000",
+	})
+
+	res, err := cloneRelationQuery(t, query).Model(&integrationModelWithUniqueStringIds{}).FillAndInsert([]map[string]any{
+		{"name": "Taylor", "role": integrationIntRoleAdmin, "role_string": integrationStringRoleAdmin},
+		{"name": "Nuno", "role": 3, "role_string": "admin"},
+		{"name": "Dries", "uuid": "bbbb0000-0000-7000-0000-000000000000"},
+		{"name": "Chris"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), res.RowsAffected)
+
+	models := []integrationModelWithUniqueStringIds{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&integrationModelWithUniqueStringIds{}).OrderBy("id").Get(&models))
+	require.Len(t, models, 4)
+
+	byName := make(map[string]integrationModelWithUniqueStringIds, len(models))
+	for _, m := range models {
+		byName[m.Name] = m
+	}
+
+	taylor := byName["Taylor"]
+	assert.Equal(t, integrationIntRoleAdmin, taylor.Role)
+	assert.Equal(t, integrationStringRoleAdmin, taylor.RoleString)
+	assert.Equal(t, "00000000-0000-7000-0000-000000000000", taylor.UUID)
+
+	nuno := byName["Nuno"]
+	assert.Equal(t, integrationIntRoleAdmin, nuno.Role)
+	assert.Equal(t, integrationStringRoleAdmin, nuno.RoleString)
+	assert.Equal(t, "11111111-0000-7000-0000-000000000000", nuno.UUID)
+
+	dries := byName["Dries"]
+	assert.Equal(t, integrationIntRoleUser, dries.Role)
+	assert.Equal(t, integrationStringRoleUser, dries.RoleString)
+	assert.Equal(t, "bbbb0000-0000-7000-0000-000000000000", dries.UUID)
+
+	chris := byName["Chris"]
+	assert.Equal(t, integrationIntRoleUser, chris.Role)
+	assert.Equal(t, integrationStringRoleUser, chris.RoleString)
+	assert.Equal(t, "22222222-0000-7000-0000-000000000000", chris.UUID)
 }
 
 func TestIntegration_FillAndInsertOrIgnore(t *testing.T) {
-	t.Skip(integrationSkipFillAndInsert)
+	query := newRelationQuery(t)
+	integrationSchema(t, query)
+
+	t.Cleanup(str.CreateUuidsNormally)
+	str.CreateUuidsUsingSequence([]string{
+		"00000000-0000-7000-0000-000000000000",
+		"11111111-0000-7000-0000-000000000000",
+		"22222222-0000-7000-0000-000000000000",
+	})
+
+	res1, err := cloneRelationQuery(t, query).Model(&integrationModelWithUniqueStringIds{}).FillAndInsertOrIgnore([]map[string]any{
+		{"id": 1, "name": "Taylor", "role": integrationIntRoleAdmin, "role_string": integrationStringRoleAdmin},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res1.RowsAffected)
+
+	res2, err := cloneRelationQuery(t, query).Model(&integrationModelWithUniqueStringIds{}).FillAndInsertOrIgnore([]map[string]any{
+		{"id": 1, "name": "Taylor", "role": integrationIntRoleAdmin, "role_string": integrationStringRoleAdmin},
+		{"id": 2, "name": "Nuno"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res2.RowsAffected)
+
+	models := []integrationModelWithUniqueStringIds{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&integrationModelWithUniqueStringIds{}).OrderBy("id").Get(&models))
+	require.Len(t, models, 2)
+	assert.Equal(t, "Taylor", models[0].Name)
+	assert.Equal(t, "00000000-0000-7000-0000-000000000000", models[0].UUID)
+	assert.Equal(t, "Nuno", models[1].Name)
+	assert.Equal(t, "22222222-0000-7000-0000-000000000000", models[1].UUID)
+	assert.Equal(t, integrationIntRoleUser, models[1].Role)
 }
 
 func TestIntegration_FillAndInsertGetId(t *testing.T) {
-	t.Skip(integrationSkipFillAndInsert)
+	query := newRelationQuery(t)
+	integrationSchema(t, query)
+
+	t.Cleanup(str.CreateUuidsNormally)
+	str.CreateUuidsUsingSequence([]string{
+		"00000000-0000-7000-0000-000000000000",
+	})
+
+	loggedQuery, ctx := integrationWithQueryLog(t, query)
+	newID, err := loggedQuery.Model(&integrationModelWithUniqueStringIds{}).FillAndInsertGetId(map[string]any{
+		"name":        "Taylor",
+		"role":        integrationIntRoleAdmin,
+		"role_string": integrationStringRoleAdmin,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), newID)
+	require.Len(t, databasedb.GetQueryLog(ctx), 1)
+
+	var sole integrationModelWithUniqueStringIds
+	require.NoError(t, cloneRelationQuery(t, query).Model(&integrationModelWithUniqueStringIds{}).Sole(&sole))
+	assert.Equal(t, newID, sole.ID)
+	assert.Equal(t, "00000000-0000-7000-0000-000000000000", sole.UUID)
 }

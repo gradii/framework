@@ -1,12 +1,14 @@
 package polymorphic_integration
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasedb "github.com/gradii/framework/database/db"
 	databaseorm "github.com/gradii/framework/database/orm"
 )
 
@@ -70,9 +72,10 @@ type polyPost struct {
 	Title  string `gorm:"column:title"`
 	Body   string `gorm:"column:body"`
 
-	Comments []*polyComment `gorm:"-"`
-	Owner    *polyUser      `gorm:"-"`
-	Likes    []*polyLike    `gorm:"-"`
+	Comments      []*polyComment `gorm:"-"`
+	Owner         *polyUser      `gorm:"-"`
+	Likes         []*polyLike    `gorm:"-"`
+	CommentsCount int            `gorm:"-:migration"`
 }
 
 func (polyPost) TableName() string { return "posts" }
@@ -97,6 +100,7 @@ type polyComment struct {
 	Commentable any         `gorm:"-"`
 	Owner       *polyUser   `gorm:"-"`
 	Likes       []*polyLike `gorm:"-"`
+	LikesCount  int         `gorm:"-:migration"`
 }
 
 func (polyComment) TableName() string { return "comments" }
@@ -295,15 +299,90 @@ func TestPolymorphicIntegration_ItLoadsNestedRelationshipsOnDemand(t *testing.T)
 }
 
 func TestPolymorphicIntegration_ItLoadsNestedMorphRelationshipsOnDemand(t *testing.T) {
-	// Laravel: TestLike::with('likeable.owner')->get()->loadMorph('likeable', [
-	// TestComment::class => ['commentable'], TestPost::class => 'comments']); it asserts each
-	// likeable carries its owner plus the relation listed for its own morph type.
-	t.Skip("our ORM diverges: the ORM query exposes no loadMorph — relations load per model (Load / LoadMissing) or per query (With), and nothing groups them by morph type on an already-loaded collection, so get()->loadMorph(...) cannot run; probe: the nearest single call, With(\"Likeable.Commentable\", \"Likeable.Comments\") over the two-typed like set, fails with either `polymorphic type \"A title\" is not registered in the morph map; call orm.MorphMap or implement MorphClass() on the target model` (the other type's bucket row read through the first type's column layout) or `relation \"Commentable\" not found on model *polymorphic_integration.polyPost`, depending on the bucket iteration order; oracle: loadMorph runs one read per related type (select * from \"posts\" where \"posts\".\"id\" in (1) for the comment's commentable, select * from \"comments\" where \"comments\".\"commentable_id\" in (1) and \"comments\".\"commentable_type\" = ? for the post's comments)")
+	query := newRelationQuery(t)
+	polyMorphMap()
+	polySchema(t, query)
+
+	post, _, _ := polySeedData(t, query)
+
+	postLike := polyLike{}
+	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "Likes").Create(&postLike))
+
+	likes := []polyLike{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&polyLike{}).OrderBy("id", "asc").With("Likeable.Owner").Get(&likes))
+	require.Len(t, likes, 2)
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok)
+	require.NoError(t, withCtx.WithContext(ctx).LoadMorph(&likes, "Likeable", map[string]any{
+		"comment": []string{"Commentable"},
+		"post":    "Comments",
+	}))
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2)
+	assert.Equal(t, `select * from "posts" where "posts"."id" in (1)`, logs[0].Query)
+	assert.Equal(t, `select * from "comments" where "comments"."commentable_id" in (1) and "comments"."commentable_type" = 'post'`, logs[1].Query)
+
+	firstComment, ok := likes[0].Likeable.(*polyComment)
+	require.True(t, ok)
+	require.NotNil(t, firstComment.Owner)
+	assert.Equal(t, uint(1), firstComment.Owner.ID)
+	require.NotNil(t, firstComment.Commentable)
+	loadedPost, ok := firstComment.Commentable.(*polyPost)
+	require.True(t, ok)
+	assert.Equal(t, post.ID, loadedPost.ID)
+
+	secondPost, ok := likes[1].Likeable.(*polyPost)
+	require.True(t, ok)
+	require.NotNil(t, secondPost.Owner)
+	assert.Equal(t, uint(1), secondPost.Owner.ID)
+	require.Len(t, secondPost.Comments, 1)
+	assert.Equal(t, "A comment body", secondPost.Comments[0].Body)
 }
 
 func TestPolymorphicIntegration_ItLoadsNestedMorphRelationshipCountsOnDemand(t *testing.T) {
-	// Laravel: TestLike::with('likeable.owner')->get()->loadMorphCount('likeable', [
-	// TestComment::class => ['likes'], TestPost::class => 'comments']); it asserts likes_count 2 /
-	// comments_count 1 / likes_count 2 across the three likes' likeables.
-	t.Skip("our ORM diverges: the ORM query exposes no loadMorphCount and no per-collection count loading — WithCount takes relations of the queried model and cannot reach through a morphTo (probe: WithCount(\"Likeable.Likes\") fails with `relation \"Likeable\" on model polyLike has unsupported kind \"no related model\"`); oracle: Laravel reads one aggregate per morph type (select \"id\", (select count(*) from \"likes\" where \"comments\".\"id\" = \"likes\".\"likeable_id\" and \"likes\".\"likeable_type\" = ?) as \"likes_count\" from \"comments\" where \"comments\".\"id\" in (...), and the comments_count form over \"posts\"), so the per-type counts cannot be produced")
+	query := newRelationQuery(t)
+	polyMorphMap()
+	polySchema(t, query)
+
+	post, comment, _ := polySeedData(t, query)
+
+	postLike := polyLike{}
+	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "Likes").Create(&postLike))
+	commentLike := polyLike{}
+	require.NoError(t, cloneRelationQuery(t, query).Related(&comment, "Likes").Create(&commentLike))
+
+	likes := []polyLike{}
+	require.NoError(t, cloneRelationQuery(t, query).Model(&polyLike{}).OrderBy("id", "asc").With("Likeable.Owner").Get(&likes))
+	require.Len(t, likes, 3)
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok)
+	require.NoError(t, withCtx.WithContext(ctx).LoadMorphCount(&likes, "Likeable", map[string]any{
+		"comment": []string{"Likes"},
+		"post":    "Comments",
+	}))
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2)
+	assert.Equal(t, `select "id", (select count(*) from "likes" where "comments"."id" = "likes"."likeable_id" and "likes"."likeable_type" = 'comment') as "likes_count" from "comments" where "comments"."id" in (1, 1)`, logs[0].Query)
+	assert.Equal(t, `select "id", (select count(*) from "comments" where "posts"."id" = "comments"."commentable_id" and "comments"."commentable_type" = 'post') as "comments_count" from "posts" where "posts"."id" in (1)`, logs[1].Query)
+
+	like0Comment, ok := likes[0].Likeable.(*polyComment)
+	require.True(t, ok)
+	require.NotNil(t, like0Comment.Owner)
+	assert.Equal(t, 2, like0Comment.LikesCount)
+
+	like1Post, ok := likes[1].Likeable.(*polyPost)
+	require.True(t, ok)
+	require.NotNil(t, like1Post.Owner)
+	assert.Equal(t, 1, like1Post.CommentsCount)
+
+	like2Comment, ok := likes[2].Likeable.(*polyComment)
+	require.True(t, ok)
+	require.NotNil(t, like2Comment.Owner)
+	assert.Equal(t, 2, like2Comment.LikesCount)
 }

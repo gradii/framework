@@ -1646,6 +1646,193 @@ func (_c *BelongsToRelation_Exists_Call) RunAndReturn(run func() (bool, error)) 
 	return _c
 }
 
+// FillAndInsert provides a mock function with given fields: values
+func (_m *BelongsToRelation) FillAndInsert(values interface{}) (*db.Result, error) {
+	ret := _m.Called(values)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FillAndInsert")
+	}
+
+	var r0 *db.Result
+	var r1 error
+	if rf, ok := ret.Get(0).(func(interface{}) (*db.Result, error)); ok {
+		return rf(values)
+	}
+	if rf, ok := ret.Get(0).(func(interface{}) *db.Result); ok {
+		r0 = rf(values)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*db.Result)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(interface{}) error); ok {
+		r1 = rf(values)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// BelongsToRelation_FillAndInsert_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FillAndInsert'
+type BelongsToRelation_FillAndInsert_Call struct {
+	*mock.Call
+}
+
+// FillAndInsert is a helper method to define mock.On call
+//   - values interface{}
+func (_e *BelongsToRelation_Expecter) FillAndInsert(values interface{}) *BelongsToRelation_FillAndInsert_Call {
+	return &BelongsToRelation_FillAndInsert_Call{Call: _e.mock.On("FillAndInsert", values)}
+}
+
+func (_c *BelongsToRelation_FillAndInsert_Call) Run(run func(values interface{})) *BelongsToRelation_FillAndInsert_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}))
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_FillAndInsert_Call) Return(_a0 *db.Result, _a1 error) *BelongsToRelation_FillAndInsert_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *BelongsToRelation_FillAndInsert_Call) RunAndReturn(run func(interface{}) (*db.Result, error)) *BelongsToRelation_FillAndInsert_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FillAndInsertGetId provides a mock function with given fields: values, sequence
+func (_m *BelongsToRelation) FillAndInsertGetId(values interface{}, sequence ...string) (int64, error) {
+	_va := make([]interface{}, len(sequence))
+	for _i := range sequence {
+		_va[_i] = sequence[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, values)
+	_ca = append(_ca, _va...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FillAndInsertGetId")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(interface{}, ...string) (int64, error)); ok {
+		return rf(values, sequence...)
+	}
+	if rf, ok := ret.Get(0).(func(interface{}, ...string) int64); ok {
+		r0 = rf(values, sequence...)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(interface{}, ...string) error); ok {
+		r1 = rf(values, sequence...)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// BelongsToRelation_FillAndInsertGetId_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FillAndInsertGetId'
+type BelongsToRelation_FillAndInsertGetId_Call struct {
+	*mock.Call
+}
+
+// FillAndInsertGetId is a helper method to define mock.On call
+//   - values interface{}
+//   - sequence ...string
+func (_e *BelongsToRelation_Expecter) FillAndInsertGetId(values interface{}, sequence ...interface{}) *BelongsToRelation_FillAndInsertGetId_Call {
+	return &BelongsToRelation_FillAndInsertGetId_Call{Call: _e.mock.On("FillAndInsertGetId",
+		append([]interface{}{values}, sequence...)...)}
+}
+
+func (_c *BelongsToRelation_FillAndInsertGetId_Call) Run(run func(values interface{}, sequence ...string)) *BelongsToRelation_FillAndInsertGetId_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]string, len(args)-1)
+		for i, a := range args[1:] {
+			if a != nil {
+				variadicArgs[i] = a.(string)
+			}
+		}
+		run(args[0].(interface{}), variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_FillAndInsertGetId_Call) Return(_a0 int64, _a1 error) *BelongsToRelation_FillAndInsertGetId_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *BelongsToRelation_FillAndInsertGetId_Call) RunAndReturn(run func(interface{}, ...string) (int64, error)) *BelongsToRelation_FillAndInsertGetId_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FillAndInsertOrIgnore provides a mock function with given fields: values
+func (_m *BelongsToRelation) FillAndInsertOrIgnore(values interface{}) (*db.Result, error) {
+	ret := _m.Called(values)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FillAndInsertOrIgnore")
+	}
+
+	var r0 *db.Result
+	var r1 error
+	if rf, ok := ret.Get(0).(func(interface{}) (*db.Result, error)); ok {
+		return rf(values)
+	}
+	if rf, ok := ret.Get(0).(func(interface{}) *db.Result); ok {
+		r0 = rf(values)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*db.Result)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(interface{}) error); ok {
+		r1 = rf(values)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// BelongsToRelation_FillAndInsertOrIgnore_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FillAndInsertOrIgnore'
+type BelongsToRelation_FillAndInsertOrIgnore_Call struct {
+	*mock.Call
+}
+
+// FillAndInsertOrIgnore is a helper method to define mock.On call
+//   - values interface{}
+func (_e *BelongsToRelation_Expecter) FillAndInsertOrIgnore(values interface{}) *BelongsToRelation_FillAndInsertOrIgnore_Call {
+	return &BelongsToRelation_FillAndInsertOrIgnore_Call{Call: _e.mock.On("FillAndInsertOrIgnore", values)}
+}
+
+func (_c *BelongsToRelation_FillAndInsertOrIgnore_Call) Run(run func(values interface{})) *BelongsToRelation_FillAndInsertOrIgnore_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}))
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_FillAndInsertOrIgnore_Call) Return(_a0 *db.Result, _a1 error) *BelongsToRelation_FillAndInsertOrIgnore_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *BelongsToRelation_FillAndInsertOrIgnore_Call) RunAndReturn(run func(interface{}) (*db.Result, error)) *BelongsToRelation_FillAndInsertOrIgnore_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Find provides a mock function with given fields: dest, conds
 func (_m *BelongsToRelation) Find(dest interface{}, conds ...interface{}) error {
 	var _ca []interface{}
@@ -3959,6 +4146,102 @@ func (_c *BelongsToRelation_LoadMissing_Call) Return(_a0 error) *BelongsToRelati
 }
 
 func (_c *BelongsToRelation_LoadMissing_Call) RunAndReturn(run func(interface{}, string, ...interface{}) error) *BelongsToRelation_LoadMissing_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// LoadMorph provides a mock function with given fields: dest, relation, relations
+func (_m *BelongsToRelation) LoadMorph(dest interface{}, relation string, relations map[string]interface{}) error {
+	ret := _m.Called(dest, relation, relations)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LoadMorph")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(interface{}, string, map[string]interface{}) error); ok {
+		r0 = rf(dest, relation, relations)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// BelongsToRelation_LoadMorph_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LoadMorph'
+type BelongsToRelation_LoadMorph_Call struct {
+	*mock.Call
+}
+
+// LoadMorph is a helper method to define mock.On call
+//   - dest interface{}
+//   - relation string
+//   - relations map[string]interface{}
+func (_e *BelongsToRelation_Expecter) LoadMorph(dest interface{}, relation interface{}, relations interface{}) *BelongsToRelation_LoadMorph_Call {
+	return &BelongsToRelation_LoadMorph_Call{Call: _e.mock.On("LoadMorph", dest, relation, relations)}
+}
+
+func (_c *BelongsToRelation_LoadMorph_Call) Run(run func(dest interface{}, relation string, relations map[string]interface{})) *BelongsToRelation_LoadMorph_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}), args[1].(string), args[2].(map[string]interface{}))
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_LoadMorph_Call) Return(_a0 error) *BelongsToRelation_LoadMorph_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_LoadMorph_Call) RunAndReturn(run func(interface{}, string, map[string]interface{}) error) *BelongsToRelation_LoadMorph_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// LoadMorphCount provides a mock function with given fields: dest, relation, relations
+func (_m *BelongsToRelation) LoadMorphCount(dest interface{}, relation string, relations map[string]interface{}) error {
+	ret := _m.Called(dest, relation, relations)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LoadMorphCount")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(interface{}, string, map[string]interface{}) error); ok {
+		r0 = rf(dest, relation, relations)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// BelongsToRelation_LoadMorphCount_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LoadMorphCount'
+type BelongsToRelation_LoadMorphCount_Call struct {
+	*mock.Call
+}
+
+// LoadMorphCount is a helper method to define mock.On call
+//   - dest interface{}
+//   - relation string
+//   - relations map[string]interface{}
+func (_e *BelongsToRelation_Expecter) LoadMorphCount(dest interface{}, relation interface{}, relations interface{}) *BelongsToRelation_LoadMorphCount_Call {
+	return &BelongsToRelation_LoadMorphCount_Call{Call: _e.mock.On("LoadMorphCount", dest, relation, relations)}
+}
+
+func (_c *BelongsToRelation_LoadMorphCount_Call) Run(run func(dest interface{}, relation string, relations map[string]interface{})) *BelongsToRelation_LoadMorphCount_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}), args[1].(string), args[2].(map[string]interface{}))
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_LoadMorphCount_Call) Return(_a0 error) *BelongsToRelation_LoadMorphCount_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_LoadMorphCount_Call) RunAndReturn(run func(interface{}, string, map[string]interface{}) error) *BelongsToRelation_LoadMorphCount_Call {
 	_c.Call.Return(run)
 	return _c
 }

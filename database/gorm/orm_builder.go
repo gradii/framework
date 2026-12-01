@@ -1996,14 +1996,31 @@ func (r *OrmBuilder) Load(model any, relation string, args ...any) error {
 	if relation == "" {
 		return errors.OrmQueryEmptyRelation
 	}
-
-	destType := reflect.TypeOf(model)
-	if destType.Kind() != reflect.Pointer {
+	if model == nil {
 		return errors.OrmQueryModelNotPointer
 	}
 
-	if id := databaseorm.GetID(model); id == nil && !loadsWithoutParentKey(model, relation) {
-		return errors.OrmQueryEmptyId
+	rv := reflect.ValueOf(model)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return errors.OrmQueryModelNotPointer
+	}
+
+	elem := rv.Elem()
+	switch elem.Kind() {
+	case reflect.Struct:
+		if !hasParentKeyForLoad(r.ctx, model, elem) && !loadsWithoutParentKey(model, relation) {
+			return errors.OrmQueryEmptyId
+		}
+	case reflect.Slice:
+		elemType := elem.Type().Elem()
+		if elemType.Kind() == reflect.Pointer {
+			elemType = elemType.Elem()
+		}
+		if elemType.Kind() != reflect.Struct {
+			return errors.OrmQueryModelNotPointer
+		}
+	default:
+		return errors.OrmQueryModelNotPointer
 	}
 
 	// Parse the relation entries and run them on a local clone so Load never mutates the
@@ -2012,6 +2029,10 @@ func (r *OrmBuilder) Load(model any, relation string, args ...any) error {
 	if err != nil {
 		return err
 	}
+	if elem.Kind() == reflect.Slice && elem.Len() == 0 {
+		return nil
+	}
+
 	loadQuery := r.clone()
 	loadQuery.conditions.eagerLoad = nil
 	for _, entry := range entries {
@@ -2019,6 +2040,24 @@ func (r *OrmBuilder) Load(model any, relation string, args ...any) error {
 	}
 
 	return loadQuery.applyEagerLoads(model)
+}
+
+func hasParentKeyForLoad(ctx context.Context, model any, structVal reflect.Value) bool {
+	if databaseorm.GetID(model) != nil {
+		return true
+	}
+	schema, err := parseSchema(model)
+	if err != nil || len(schema.PrimaryFields) == 0 {
+		return false
+	}
+	for _, pk := range schema.PrimaryFields {
+		val, zero := pk.ValueOf(ctx, structVal)
+		if zero || emptyKeyValue(derefKeyValue(val)) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // loadsWithoutParentKey reports whether relation — the head segment, for a dotted path — is one a
@@ -2031,6 +2070,7 @@ func (r *OrmBuilder) Load(model any, relation string, args ...any) error {
 // read by the parent's key, which an empty id cannot supply.
 func loadsWithoutParentKey(model any, relation string) bool {
 	head, _, _ := strings.Cut(relation, ".")
+	head, _, _ = strings.Cut(head, ":")
 
 	desc, err := relations.ResolveRelation(model, head)
 
@@ -2038,37 +2078,112 @@ func loadsWithoutParentKey(model any, relation string) bool {
 }
 
 func (r *OrmBuilder) LoadMissing(model any, relation string, args ...any) error {
-	destType := reflect.TypeOf(model)
-	if destType.Kind() != reflect.Pointer {
+	if relation == "" {
+		return errors.OrmQueryEmptyRelation
+	}
+	if model == nil {
 		return errors.OrmQueryModelNotPointer
 	}
 
-	t := reflect.TypeOf(model).Elem()
-	v := reflect.ValueOf(model).Elem()
-	for i := 0; i < t.NumField(); i++ {
-		if !t.Field(i).IsExported() {
-			continue
-		}
-		if t.Field(i).Name == relation {
-			var id any
-			if v.Field(i).Kind() == reflect.Pointer {
-				if !v.Field(i).IsNil() {
-					id = databaseorm.GetIDByReflect(v.Field(i).Type().Elem(), v.Field(i).Elem())
-				}
-			} else if v.Field(i).Kind() == reflect.Slice {
-				if v.Field(i).Len() > 0 {
-					return nil
-				}
-			} else {
-				id = databaseorm.GetIDByReflect(v.Field(i).Type(), v.Field(i))
-			}
-			if cast.ToString(id) != "" {
-				return nil
-			}
-		}
+	rv := reflect.ValueOf(model)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return errors.OrmQueryModelNotPointer
 	}
 
-	return r.Load(model, relation, args...)
+	head, _, hasDot := strings.Cut(relation, ".")
+	headName, _, _ := strings.Cut(head, ":")
+
+	elem := rv.Elem()
+	switch elem.Kind() {
+	case reflect.Struct:
+		if !hasDot && isStructRelationLoaded(elem, headName) {
+			return nil
+		}
+		return r.Load(model, relation, args...)
+	case reflect.Slice:
+		elemType := elem.Type().Elem()
+		isPtrElem := elemType.Kind() == reflect.Pointer
+		structType := elemType
+		if isPtrElem {
+			structType = elemType.Elem()
+		}
+		if structType.Kind() != reflect.Struct {
+			return errors.OrmQueryModelNotPointer
+		}
+		if elem.Len() == 0 {
+			return r.Load(model, relation, args...)
+		}
+		if hasDot {
+			return r.Load(model, relation, args...)
+		}
+
+		ptrSliceType := reflect.SliceOf(reflect.PointerTo(structType))
+		missing := reflect.MakeSlice(ptrSliceType, 0, elem.Len())
+		for i := 0; i < elem.Len(); i++ {
+			item := elem.Index(i)
+			var structVal reflect.Value
+			var itemPtr reflect.Value
+			if isPtrElem {
+				if item.IsNil() {
+					continue
+				}
+				structVal = item.Elem()
+				itemPtr = item
+			} else {
+				structVal = item
+				itemPtr = item.Addr()
+			}
+			if !isStructRelationLoaded(structVal, headName) {
+				missing = reflect.Append(missing, itemPtr)
+			}
+		}
+		if missing.Len() == 0 {
+			return nil
+		}
+		holder := reflect.New(ptrSliceType)
+		holder.Elem().Set(missing)
+		return r.Load(holder.Interface(), relation, args...)
+	default:
+		return errors.OrmQueryModelNotPointer
+	}
+}
+
+func isStructRelationLoaded(v reflect.Value, relation string) bool {
+	field, ok := findExportedFieldByName(v, relation)
+	if !ok {
+		return false
+	}
+	switch field.Kind() {
+	case reflect.Pointer:
+		if !field.IsNil() {
+			if id := databaseorm.GetIDByReflect(field.Type().Elem(), field.Elem()); cast.ToString(id) != "" {
+				return true
+			}
+			return hasParentKeyForLoad(context.Background(), field.Interface(), field.Elem())
+		}
+		return false
+	case reflect.Slice:
+		return field.Len() > 0
+	case reflect.Interface:
+		if field.IsNil() {
+			return false
+		}
+		inner := field.Elem()
+		if inner.Kind() == reflect.Pointer {
+			if inner.IsNil() {
+				return false
+			}
+			if id := databaseorm.GetIDByReflect(inner.Type().Elem(), inner.Elem()); cast.ToString(id) != "" {
+				return true
+			}
+			return inner.Elem().Kind() == reflect.Struct
+		}
+		id := databaseorm.GetIDByReflect(inner.Type(), inner)
+		return cast.ToString(id) != "" || inner.Kind() == reflect.Struct
+	default:
+		id := databaseorm.GetIDByReflect(field.Type(), field)
+		return cast.ToString(id) != ""
+	}
 }
 
 func (r *OrmBuilder) LockForUpdate() contractsorm.Query {
@@ -2090,6 +2205,9 @@ func (r *OrmBuilder) Make(dest any, attributes ...any) error {
 	}
 
 	if err := r.applyPendingAttributes(dest); err != nil {
+		return err
+	}
+	if err := r.applyModelDefaults(dest); err != nil {
 		return err
 	}
 
@@ -3099,6 +3217,9 @@ func (r *OrmBuilder) firstOrInit(dest any, find any, attrs []any, assigns []any)
 		// (array_merge($pendingAttributes, array_merge($attributes, $values))); applying them first
 		// reproduces that precedence — every assignment below wins over a pending attribute.
 		if err := query.applyPendingAttributes(dest); err != nil {
+			return false, err
+		}
+		if err := query.applyModelDefaults(dest); err != nil {
 			return false, err
 		}
 		if err := query.assignWhereValues(dest, foldStart); err != nil {
@@ -4407,6 +4528,9 @@ func (r *OrmBuilder) create(dest any) error {
 	// attributes before the model is saved, so the values WithAttributes recorded reach the row and
 	// the saving/creating hooks see them.
 	if err := r.applyPendingAttributes(dest); err != nil {
+		return err
+	}
+	if err := r.applyModelDefaults(dest); err != nil {
 		return err
 	}
 

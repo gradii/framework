@@ -729,7 +729,7 @@ func (r *OrmBuilder) applyPendingAttributes(dest any) error {
 		return nil
 	}
 
-	schema, err := parseSchema(dest)
+	schema, err := parseSchemaWithTable(dest, r.declaredTable())
 	if err != nil {
 		return err
 	}
@@ -747,6 +747,63 @@ func (r *OrmBuilder) applyPendingAttributes(dest any) error {
 		}
 
 		if err := field.Set(r.ctx, reflect.ValueOf(dest), r.conditions.pendingAttributes[column]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// applyModelDefaults seeds DefaultAttributes() onto unset zero fields of a newly constructed model
+// (after applyPendingAttributes so WithAttributes wins over model defaults, and never on Save of an
+// already-persisted model).
+func (r *OrmBuilder) applyModelDefaults(dest any) error {
+	if dest == nil {
+		return nil
+	}
+
+	reflected := reflect.Indirect(reflect.ValueOf(dest))
+	if reflected.Kind() == reflect.Slice || reflected.Kind() == reflect.Array {
+		for index := 0; index < reflected.Len(); index++ {
+			element := reflected.Index(index)
+			if element.Kind() != reflect.Pointer {
+				element = element.Addr()
+			}
+			if err := r.applyModelDefaults(element.Interface()); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	if _, isMap := asColumnMap(dest); isMap {
+		return nil
+	}
+
+	defaults := modelDefaultAttributes(dest)
+	if len(defaults) == 0 {
+		return nil
+	}
+
+	schema, err := parseSchemaWithTable(dest, r.declaredTable())
+	if err != nil {
+		return err
+	}
+
+	for _, column := range slices.Sorted(maps.Keys(defaults)) {
+		field, ok := schema.FieldsByName[column]
+		if !ok {
+			field, ok = schema.FieldsByDBName[column]
+		}
+		if !ok {
+			continue
+		}
+		if _, zero := field.ValueOf(r.ctx, reflected); !zero || r.writesZero(schema, field.DBName) {
+			continue
+		}
+
+		if err := field.Set(r.ctx, reflect.ValueOf(dest), defaults[column]); err != nil {
 			return err
 		}
 	}
@@ -900,6 +957,7 @@ func (r *OrmBuilder) Upsert(values any, uniqueBy []string, update ...any) (*cont
 		return &contractsdb.Result{}, nil
 	}
 
+	query.addUpsertUniqueIds(records)
 	records = uniformInsertRecords(records)
 	// Eloquent's addTimestampsToUpsertValues stamps the columns onto every row only while the model
 	// uses timestamps.

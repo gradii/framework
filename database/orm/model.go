@@ -1,7 +1,10 @@
 package orm
 
 import (
+	"strings"
+
 	"github.com/gradii/framework/support/carbon"
+	"github.com/gradii/framework/support/str"
 )
 
 // Model is the base model for all models in the application.
@@ -37,3 +40,21 @@ type Timestamps struct {
 func (t Timestamps) UsesTimestamps() bool {
 	return !t.Disabled
 }
+
+// HasUuids is embedded in a model to generate version-7 UUIDs on insert — the Go form of
+// Eloquent's Concerns\HasUuids. Override UniqueIds() on the outer model to target non-primary-key
+// columns (for example `[]string{"uuid"}`).
+type HasUuids struct{}
+
+func (HasUuids) UsesUniqueIds() bool { return true }
+func (HasUuids) NewUniqueId() string { return str.Uuid7() }
+func (HasUuids) UniqueIds() []string { return nil }
+
+// HasUlids is embedded in a model to generate lowercase ULIDs on insert — the Go form of
+// Eloquent's Concerns\HasUlids. Override UniqueIds() on the outer model to target non-primary-key
+// columns.
+type HasUlids struct{}
+
+func (HasUlids) UsesUniqueIds() bool { return true }
+func (HasUlids) NewUniqueId() string { return strings.ToLower(str.Ulid()) }
+func (HasUlids) UniqueIds() []string { return nil }

@@ -298,6 +298,7 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		seenKeys map[string]struct{}
 	}
 	buckets := make(map[string]*bucket)
+	bucketOrder := make([]string, 0)
 	parentMorphKey := make([]string, len(parents))  // morph type per parent
 	parentBucketKey := make([]string, len(parents)) // dictKey of id per parent
 	for i, parent := range parents {
@@ -324,6 +325,7 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		if !exists {
 			b = &bucket{seenKeys: map[string]struct{}{}}
 			buckets[morphType] = b
+			bucketOrder = append(bucketOrder, morphType)
 		}
 		if _, dup := b.seenKeys[k]; !dup {
 			b.seenKeys[k] = struct{}{}
@@ -349,9 +351,9 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		rows []reflect.Value
 	}
 	resolved := make(map[string]resolvedBucket, len(buckets))
-	allRows := make([]reflect.Value, 0)
 
-	for morphType, b := range buckets {
+	for _, morphType := range bucketOrder {
+		b := buckets[morphType]
 		sample := morphmap.Find(morphType)
 		if sample == nil {
 			return errors.OrmMorphTypeUnknown.Args(morphType)
@@ -418,7 +420,6 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		if qerr != nil {
 			return qerr
 		}
-		allRows = append(allRows, rows...)
 
 		relatedSchema, perr := parseSchema(sample)
 		if perr != nil {
@@ -465,12 +466,16 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		}
 	}
 
-	if len(desc.MorphWith) > 0 {
-		// Per-type eager loads: each resolved type recurses with its own MorphWith list merged
-		// over the relation's nested loads — the per-type with() MorphTo::getResultsByType
-		// installs. The shared walk below hands mixed types to one sample model, so a declared
-		// per-type config takes the per-bucket walk instead.
-		for morphType, bucketResult := range resolved {
+	if len(desc.MorphWith) > 0 || len(nested) > 0 {
+		// Per-type eager loads: each resolved type recurses independently with its own MorphWith
+		// list merged over the relation's nested loads — matching MorphTo::getResultsByType.
+		// Walking per bucket ensures heterogeneous morph target structs resolve nested relations
+		// against each bucket's own model schema rather than pooling mixed types under one sample.
+		for _, morphType := range bucketOrder {
+			bucketResult, ok := resolved[morphType]
+			if !ok {
+				continue
+			}
 			entries, err := morphWithEntriesFor(desc, morphType, nested)
 			if err != nil {
 				return err
@@ -479,11 +484,9 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 				return err
 			}
 		}
-
-		return nil
 	}
 
-	return r.recurseNested(allRows, nested)
+	return nil
 }
 
 // morphWithEntriesFor merges a type's MorphWith list into the relation's own nested eager loads —

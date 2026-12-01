@@ -159,6 +159,18 @@ type Query interface {
 	Exec(sql string, values ...any) (*db.Result, error)
 	// Exists returns true if matching records exist; otherwise, it returns false.
 	Exists() (bool, error)
+	// FillAndInsert enriches each row with the model's default attributes, pending attributes
+	// (WithAttributes), unique string IDs (HasUuids / HasUlids), field type conversions, and
+	// automatic timestamps, then executes a single batch INSERT statement without firing model
+	// events, mirroring Eloquent's Builder::fillAndInsert.
+	FillAndInsert(values any) (*db.Result, error)
+	// FillAndInsertOrIgnore is FillAndInsert compiled with INSERT OR IGNORE / INSERT IGNORE /
+	// ON CONFLICT DO NOTHING, returning the number of inserted rows in Result.RowsAffected,
+	// mirroring Eloquent's Builder::fillAndInsertOrIgnore.
+	FillAndInsertOrIgnore(values any) (*db.Result, error)
+	// FillAndInsertGetId enriches a single row through the FillAndInsert pipeline and inserts it,
+	// returning the generated integer primary key, mirroring Eloquent's Builder::fillAndInsertGetId.
+	FillAndInsertGetId(values any, sequence ...string) (int64, error)
 	// Find finds records that match given conditions.
 	Find(dest any, conds ...any) error
 	// FindOr finds the first record matching the given id, or runs the callback when there is none.
@@ -267,6 +279,18 @@ type Query interface {
 	// LoadMissing loads a relationship for the model that is not already loaded.
 	// args follow the same shapes as Load.
 	LoadMissing(dest any, relation string, args ...any) error
+	// LoadMorph eager-loads per-type relationships onto the already-loaded polymorphic relation
+	// named by relation on dest (*Model, *[]Model, *[]*Model, or []*Model), mirroring Eloquent's
+	// Model::loadMorph and Collection::loadMorph. relations maps a morph alias (or table / Go type
+	// name) to any relation spec accepted by With (string, []string, []any, or callback map).
+	LoadMorph(dest any, relation string, relations map[string]any) error
+	// LoadMorphCount loads per-type relationship counts onto the already-loaded polymorphic
+	// relation named by relation on dest (*Model, *[]Model, *[]*Model, or []*Model), mirroring
+	// Eloquent's Model::loadMorphCount and Collection::loadMorphCount. relations maps a morph alias
+	// (or table / Go type name) to a count spec (string, []string, RelationCount, []RelationCount,
+	// []any, or callback map), populating the matching <rel>_count (or custom alias) fields in
+	// place without overwriting already-loaded attributes or relations.
+	LoadMorphCount(dest any, relation string, relations map[string]any) error
 	// LockForUpdate locks the selected rows in the table for updating.
 	LockForUpdate() Query
 	// Make builds an unsaved model instance carrying the query's pending attributes (recorded by
@@ -659,6 +683,28 @@ type ModelWithConnection interface {
 type ModelWithTimestamps interface {
 	// UsesTimestamps reports whether the model stamps its automatic timestamps.
 	UsesTimestamps() bool
+}
+
+// ModelWithUniqueIds is implemented by a model that generates unique string identifiers (UUIDs,
+// ULIDs, or custom IDs) on insert — the Go form of Eloquent's Concerns\HasUniqueIds. Models
+// embedding databaseorm.HasUuids or databaseorm.HasUlids satisfy this interface automatically;
+// UniqueIds returning nil/empty defaults to the model's primary key column (HasUniqueStringIds'
+// [$this->getKeyName()]), and a model method overriding UniqueIds() names custom column(s) instead.
+type ModelWithUniqueIds interface {
+	// UsesUniqueIds reports whether the model generates unique identifiers for UniqueIds().
+	UsesUniqueIds() bool
+	// NewUniqueId generates a fresh unique identifier string.
+	NewUniqueId() string
+	// UniqueIds returns the column or field names receiving generated IDs; nil/empty defaults to
+	// the model's sole primary key column.
+	UniqueIds() []string
+}
+
+// ModelWithDefaultAttributes is implemented by a model that declares default attribute values —
+// the Go form of Eloquent's protected $attributes = [...] on Model. Fresh instances built by Make,
+// FirstOrNew, and FillAndInsert seed these defaults underneath WithAttributes and caller values.
+type ModelWithDefaultAttributes interface {
+	DefaultAttributes() map[string]any
 }
 
 // PivotKeyed is implemented by a pivot struct that names the pivot-table columns identifying one

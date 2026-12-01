@@ -115,6 +115,10 @@ func (r *OrmBuilder) structRecord(value any) (map[string]any, error) {
 		return nil, err
 	}
 
+	if err := r.applyStructUniqueIds(reflected, schema, value); err != nil {
+		return nil, err
+	}
+
 	// Eloquent stamps the automatic timestamps only while the model uses timestamps (performInsert's
 	// updateTimestamps gate); a WithoutTimestamps scope or the model's own flag leaves the columns to
 	// the caller. With the stamping withheld, an unset automatic column is dropped from the record —

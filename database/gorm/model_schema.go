@@ -3,6 +3,8 @@ package gorm
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/gradii/framework/database/internal/annotation"
 	"github.com/gradii/framework/database/internal/reflectx"
 	"github.com/gradii/framework/database/internal/scan"
+	"github.com/gradii/framework/database/types"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/str"
 )
@@ -254,6 +257,13 @@ func (f *schemaField) Set(_ context.Context, value reflect.Value, source any) er
 	if timestampPointer(target.Type()) {
 		return assignTimestampPointer(target, source)
 	}
+	if source != nil && (base == reflect.TypeFor[types.JSONMap]() || base == reflect.TypeFor[types.JSON]()) {
+		coerced, err := coerceJSONFieldSource(base, source)
+		if err != nil {
+			return err
+		}
+		source = coerced
+	}
 	if reflect.PointerTo(base).Implements(reflect.TypeFor[sql.Scanner]()) || base.ConvertibleTo(reflect.TypeFor[time.Time]()) {
 		return scan.Assign(target, source)
 	}
@@ -302,4 +312,25 @@ func (f *schemaField) Set(_ context.Context, value reflect.Value, source any) er
 	}
 
 	return errors.OrmFieldTypeMismatch.Args(sourceType.String(), f.Name, target.Type().String())
+}
+
+// coerceJSONFieldSource marshals in-memory Go maps, slices, or structs assigned to a types.JSONMap
+// or types.JSON model field (for example via Make or FillAndInsert) into JSON bytes while leaving
+// existing JSON/JSONMap values, strings, []byte, and driver.Valuer sources untouched so types.JSON
+// and types.JSONMap retain their strict SQL Scanner contracts.
+func coerceJSONFieldSource(base reflect.Type, source any) (any, error) {
+	switch source.(type) {
+	case nil, string, []byte, types.JSON, *types.JSON, types.JSONMap, *types.JSONMap, driver.Valuer:
+		return source, nil
+	}
+	if reflect.TypeOf(source) == base {
+		return source, nil
+	}
+
+	encoded, err := json.Marshal(source)
+	if err != nil {
+		return nil, err
+	}
+
+	return encoded, nil
 }
