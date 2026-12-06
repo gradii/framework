@@ -291,8 +291,9 @@ func TestEloquentBuilderPort_FirstOrNewAssignFindConditionRegressions(t *testing
 }
 
 func TestEloquentBuilderPort_CallScopeWithContextAndOnCloneSafety(t *testing.T) {
+	type ctxKey struct{}
 	t.Run("scope returning WithContext derivative groups at originalWhereCount and leaves no leaked tracker", func(t *testing.T) {
-		ctx := context.WithValue(context.Background(), struct{}{}, "v")
+		ctx := context.WithValue(context.Background(), ctxKey{}, "v")
 		q := newRelQueryWith(t, &relUser{}).
 			Where("a", 1).
 			OrWhere("b", 2).

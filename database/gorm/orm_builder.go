@@ -3096,7 +3096,7 @@ func (r *OrmBuilder) assignFindCondition(dest any, find any) error {
 	if pair, ok := find.([]any); ok && len(pair) == 2 {
 		if col, ok := pair[0].(string); ok {
 			val := pair[1]
-			if !(isSlice(val) && !isByteSlice(val)) && !containsPlaceholder(col) && !querybuilder.IsExpression(val) {
+			if (!isSlice(val) || isByteSlice(val)) && !containsPlaceholder(col) && !querybuilder.IsExpression(val) {
 				return r.assignColumn(dest, col, val)
 			}
 		}

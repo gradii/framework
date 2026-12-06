@@ -903,7 +903,6 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 	// onto the outer query before the With() callback runs.
 	if eg != nil {
 		child.prependEagerConstraintValue(eg)
-		eg = nil
 	}
 
 	if entry.Callback != nil {
