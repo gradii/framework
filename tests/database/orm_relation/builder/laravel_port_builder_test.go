@@ -26,7 +26,7 @@
 // equivalent Go chain compiled against the harness) and the test is skipped with the concrete
 // divergence — never weakened. The recurring divergences:
 //
-//   - no onDelete, onClone, Pipe on the Go builder;
+//   - no Pipe on the Go builder;
 //   - an update with no where/key is refused (OrmMissingWhereClause) where Laravel compiles a
 //     full-table update.
 package builder
@@ -41,8 +41,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	contractsdb "github.com/gradii/framework/contracts/database/db"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	databasedb "github.com/gradii/framework/database/db"
+	databasegorm "github.com/gradii/framework/database/gorm"
+	"github.com/gradii/framework/database/gorm/relations"
 	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/database/orm/morphmap"
 	databasequery "github.com/gradii/framework/database/query"
@@ -55,8 +58,6 @@ const (
 	builderSkipPHPOnlyMacro = "PHP-only assertion (no Go equivalent): the macro system is PHP runtime method dispatch (Builder::macro / $builder->macro and the BadMethodCallException fallthrough); a compiled Go builder has no macro registry to define or look up"
 
 	builderSkipPHPOnlyPluckMutator = "PHP-only assertion (no Go equivalent): the test asserts pluck() applies the model's get mutators / casts / date formatting to the plucked values; a Go model has no attribute-accessor layer, so the pluck result is always the column as stored"
-
-	builderSkipPHPOnlyEagerIntrospection = "PHP-only assertion (no Go equivalent): the test asserts getEagerLoads() introspection and mocked eagerLoadRelation calls; the Go With/Without pipeline is behavior-tested by the eager ports above"
 
 	builderSkipPHPOnlyQueryPassThru = "PHP-only assertion (no Go equivalent): $builder->foobar() / insert() / raw() pass through PHP __call to the base query builder; Go has no dynamic method dispatch and the base builder is reached through typed methods"
 
@@ -73,10 +74,6 @@ const (
 	builderSkipPHPOnlyWithCasts = "PHP-only assertion (no Go equivalent): mergeCasts is PHP cast declaration on the model; Go models carry concrete field types and there is no cast registry to merge into"
 
 	builderSkipPHPOnlyPassthruCase = "PHP-only assertion (no Go equivalent): PHP method dispatch is case-insensitive and the $passthru lowercase-naming convention is PHP-internal (no Go method can assert its own dispatch casing)"
-
-	builderSkipNoOnDelete = "our ORM diverges: no onDelete override registry on the Go builder — Delete always runs the compiled delete path"
-
-	builderSkipNoOnClone = "our ORM diverges: no onClone callback registry — Clone() copies the query's conditions but no callback observes the copy (probe: only the query itself is cloned)"
 
 	builderSkipNoPipe = "our ORM diverges: the Go builder has no Pipe — a caller passes the query to a plain Go function"
 
@@ -1943,18 +1940,80 @@ func TestBuilder_MissingStaticMacrosThrowsProperException(t *testing.T) {
 	t.Skip(builderSkipPHPOnlyMacro)
 }
 
-// --- skips: eager introspection --------------------------------------------------
+// --- ports: eager introspection --------------------------------------------------
 
 func TestBuilder_EagerLoadRelationsCanBeFlushed(t *testing.T) {
-	// Laravel: setEagerLoads(['foo'])/getEagerLoads() round-trip and withoutEagerLoads() empties the
-	// list.
-	t.Skip(builderSkipPHPOnlyEagerIntrospection)
+	base := newRelationQuery(t)
+	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+
+	ob.SetEagerLoads([]relations.EagerLoadEntry{{Relation: "foo"}})
+	assert.Equal(t, []relations.EagerLoadEntry{{Relation: "foo"}}, ob.GetEagerLoads())
+
+	ob.WithoutEagerLoads()
+	assert.Empty(t, ob.GetEagerLoads())
 }
 
 func TestBuilder_EagerLoadParsingSetsProperRelationships(t *testing.T) {
-	// Laravel: with(['orders', 'orders.lines']) parses into eager-load entries (both closure-shaped),
-	// including the nested-with prefix handling.
-	t.Skip(builderSkipPHPOnlyEagerIntrospection)
+	base := newRelationQuery(t)
+
+	extractNames := func(entries []relations.EagerLoadEntry) []string {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Relation
+		}
+		return names
+	}
+
+	b1 := cloneRelationQuery(t, base).With([]string{"orders", "orders.lines"}).(*databasegorm.OrmBuilder)
+	assert.Equal(t, []string{"orders", "orders.lines"}, extractNames(b1.GetEagerLoads()))
+
+	b2 := cloneRelationQuery(t, base).With("orders", "orders.lines").(*databasegorm.OrmBuilder)
+	assert.Equal(t, []string{"orders", "orders.lines"}, extractNames(b2.GetEagerLoads()))
+
+	b3 := cloneRelationQuery(t, base).With([]string{"orders.lines"}).(*databasegorm.OrmBuilder)
+	assert.Equal(t, []string{"orders", "orders.lines"}, extractNames(b3.GetEagerLoads()))
+
+	calledOrders := false
+	b4 := cloneRelationQuery(t, base).With(map[string]any{
+		"orders": func(q contractsorm.Query) contractsorm.Query {
+			calledOrders = true
+			return q
+		},
+	}).(*databasegorm.OrmBuilder)
+	eagers4 := b4.GetEagerLoads()
+	require.Len(t, eagers4, 1)
+	require.NotNil(t, eagers4[0].Callback)
+	eagers4[0].Callback(cloneRelationQuery(t, base))
+	assert.True(t, calledOrders)
+
+	calledLines := 0
+	b5 := cloneRelationQuery(t, base).With(map[string]any{
+		"orders.lines": func(q contractsorm.Query) contractsorm.Query {
+			calledLines++
+			return q
+		},
+	}).(*databasegorm.OrmBuilder)
+	eagers5 := b5.GetEagerLoads()
+	require.Len(t, eagers5, 2)
+	assert.Equal(t, "orders", eagers5[0].Relation)
+	assert.Nil(t, eagers5[0].Callback)
+	assert.Equal(t, "orders.lines", eagers5[1].Relation)
+	require.NotNil(t, eagers5[1].Callback)
+	eagers5[1].Callback(cloneRelationQuery(t, base))
+	assert.Equal(t, 1, calledLines)
+
+	b6 := cloneRelationQuery(t, base).With("orders.lines", func(q contractsorm.Query) contractsorm.Query {
+		calledLines++
+		return q
+	}).(*databasegorm.OrmBuilder)
+	eagers6 := b6.GetEagerLoads()
+	require.Len(t, eagers6, 2)
+	assert.Equal(t, "orders", eagers6[0].Relation)
+	assert.Nil(t, eagers6[0].Callback)
+	assert.Equal(t, "orders.lines", eagers6[1].Relation)
+	require.NotNil(t, eagers6[1].Callback)
+	eagers6[1].Callback(cloneRelationQuery(t, base))
+	assert.Equal(t, 2, calledLines)
 }
 
 // --- skips: query passthru / qualify ---------------------------------------------
@@ -2296,9 +2355,19 @@ func TestBuilder_OrWhereAttachedTo(t *testing.T) {
 }
 
 func TestBuilder_DeleteOverride(t *testing.T) {
-	// Laravel: onDelete($callback) replaces the delete behavior; delete() returns the callback's
-	// result.
-	t.Skip(builderSkipNoOnDelete)
+	base := newRelationQuery(t)
+	ob := cloneRelationQuery(t, base).Table("users").Where("id", 1).(*databasegorm.OrmBuilder)
+
+	var seen contractsorm.Query
+	ob.OnDelete(func(q contractsorm.Query) (*contractsdb.Result, error) {
+		seen = q
+		return &contractsdb.Result{RowsAffected: 42}, nil
+	})
+
+	res, err := ob.Delete()
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), res.RowsAffected)
+	assert.Same(t, ob, seen)
 }
 
 // --- ports: withCount family -----------------------------------------------------
@@ -3467,9 +3536,24 @@ func TestBuilder_WithCastsMethod(t *testing.T) {
 }
 
 func TestBuilder_CloneModelMakesAFreshCopyOfTheModel(t *testing.T) {
-	// Laravel: clone() copies the model too and fires the onClone callback once with the cloned
-	// builder.
-	t.Skip(builderSkipNoOnClone)
+	base := newRelationQuery(t)
+	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	ob.SetModel(&builderStub{}).Select("*").Table("users")
+
+	onCloneCallbackCalledCount := 0
+	var onCloneQuery contractsorm.Query
+	ob.OnClone(func(q contractsorm.Query) {
+		onCloneCallbackCalledCount++
+		onCloneQuery = q
+	})
+
+	cloned := ob.Clone().Where("email", "foo")
+
+	assert.NotSame(t, ob, cloned)
+	assert.Equal(t, `select * from "users"`, ob.ToSql().Get(&[]builderUser{}))
+	assert.Equal(t, `select * from "users" where "email" = ?`, cloned.ToSql().Get(&[]builderUser{}))
+	assert.Equal(t, 1, onCloneCallbackCalledCount)
+	assert.Same(t, cloned, onCloneQuery)
 }
 
 func TestBuilder_PassthruMethodsCallsAreNotCaseSensitive(t *testing.T) {

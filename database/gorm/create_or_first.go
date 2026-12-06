@@ -56,7 +56,7 @@ func (r *OrmBuilder) createWithUniqueRetry(dest any, find any) (bool, error) {
 		return false, err
 	}
 
-	query := r.clone()
+	query := r.cloneInternal()
 	if find != nil {
 		folded, foldErr := query.foldFindConditionFor(dest, find)
 		if foldErr != nil {

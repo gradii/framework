@@ -700,7 +700,7 @@ func (r *OrmBuilder) orderedForChunk() *OrmBuilder {
 
 	column := r.qualifiedPrimaryKeyColumn()
 	if column == "" {
-		return r.clone().withError(errors.QueryOrderRequired).(*OrmBuilder)
+		return r.cloneInternal().withError(errors.QueryOrderRequired).(*OrmBuilder)
 	}
 
 	r.query.OrderByRaw(r.queryGrammar.Wrap(column)+" asc", nil)
@@ -941,7 +941,7 @@ func newElementPage(dest any) (reflect.Value, reflect.Value, error) {
 }
 
 func (r *OrmBuilder) Cursor() chan contractsdb.Row {
-	scoped := r.cloneOwned().bindConnection().applyScopes()
+	scoped := r.cloneInternal().bindConnection().applyScopes()
 
 	cursorChan := make(chan contractsdb.Row)
 	go func() {
@@ -1128,7 +1128,7 @@ func (r *OrmBuilder) execFindWith(origModel, dest any, statement string, binding
 	if err := r.retrievedWith(origModel, dest); err != nil {
 		return err
 	}
-	if count == 0 {
+	if count == 0 && !isSlice(dest) {
 		return nil
 	}
 
@@ -1933,7 +1933,7 @@ func (r *OrmBuilder) Load(model any, relation string, args ...any) error {
 		return nil
 	}
 
-	loadQuery := r.clone()
+	loadQuery := r.cloneInternal()
 	loadQuery.eagerLoad = nil
 	for _, entry := range entries {
 		loadQuery.eagerLoad = relations.MergeEagerLoadEntry(loadQuery.eagerLoad, entry)
@@ -3670,7 +3670,7 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contra
 			return sub
 		}
 		if nested != child {
-			nested = nested.clone()
+			nested = nested.cloneInternal()
 		}
 
 		if r.model == nil && nested.model != nil {
@@ -4036,7 +4036,7 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 		return r.withError(errors.QuerySubqueryTypeInvalid)
 	}
 	if nested != child {
-		nested = nested.clone()
+		nested = nested.cloneInternal()
 	}
 
 	if r.model == nil && nested.model != nil {
@@ -4095,7 +4095,7 @@ func (r *OrmBuilder) addWhere(where contractsdriver.Where) contractsorm.Query {
 func (r *OrmBuilder) bindConnection() *OrmBuilder {
 	query, err := r.refreshConnection()
 	if err != nil {
-		return r.clone().withError(err).(*OrmBuilder)
+		return r.cloneInternal().withError(err).(*OrmBuilder)
 	}
 
 	return query
@@ -4366,14 +4366,14 @@ func (r *OrmBuilder) OnDelete(callback func(contractsorm.Query) (*contractsdb.Re
 	r.onDelete = func(query *OrmBuilder, origModel, dest any) (*contractsdb.Result, error) {
 		target := query
 		if query.query != nil && (dest != nil || origModel != nil) {
-			cloned := query.clone()
+			cloned := query.cloneInternal()
 			if cloned.applyDeleteKeyWhere(cloned.query, origModel, dest) {
 				target = cloned
 			} else if query.owned {
 				target = cloned
 			}
 		} else if query.owned {
-			target = query.clone()
+			target = query.cloneInternal()
 		}
 
 		return callback(target)
@@ -4651,6 +4651,32 @@ func (r *OrmBuilder) notifyInternalDerive(derived *OrmBuilder) {
 			entry.fn(derived)
 		}
 	}
+}
+
+// cloneInternal performs an internal defensive copy-on-write without invoking user-registered
+// OnClone callbacks (matching Eloquent paths that mutate or inspect a query in PHP without calling
+// `clone $this`, while preserving Go's receiver immutability and callScope lineage tracking).
+func (r *OrmBuilder) cloneInternal() *OrmBuilder {
+	query := *r
+	query.owned = false
+	query.cloneSlicesFrom(r)
+	if r.query != nil {
+		query.query = r.query.Clone()
+	}
+	r.notifyInternalDerive(&query)
+
+	return &query
+}
+
+func (r *OrmBuilder) cloneInternalOwned() *OrmBuilder {
+	if r.owned {
+		return r
+	}
+
+	query := r.cloneInternal()
+	query.owned = true
+
+	return query
 }
 
 func (r *OrmBuilder) cloneOwned() *OrmBuilder {

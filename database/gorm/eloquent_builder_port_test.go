@@ -427,3 +427,341 @@ func TestEloquentBuilderPort_RawSQLAggregatesAndPaginationCount(t *testing.T) {
 	assert.Len(t, users, 2)
 	assert.Equal(t, `select count(*) as aggregate from (SELECT id, name FROM rel_users WHERE active = ?) as "aggregate_table"`, rec.at(t, 1).sql)
 }
+
+type ebpMorphLogo struct {
+	ID           uint   `gorm:"column:id;primaryKey"`
+	LogoableID   uint   `gorm:"column:logoable_id"`
+	LogoableType string `gorm:"column:logoable_type"`
+	Featured     bool   `gorm:"column:featured"`
+	Status       int    `gorm:"column:status"`
+}
+
+func (ebpMorphLogo) TableName() string { return "ebp_morph_logos" }
+
+type ebpThroughMid struct {
+	ID       uint `gorm:"column:id;primaryKey"`
+	ParentID uint `gorm:"column:parent_id"`
+}
+
+func (ebpThroughMid) TableName() string { return "ebp_through_mids" }
+
+type ebpThroughLeaf struct {
+	ID       uint `gorm:"column:id;primaryKey"`
+	MidID    uint `gorm:"column:mid_id"`
+	Featured bool `gorm:"column:featured"`
+	Status   int  `gorm:"column:status"`
+}
+
+func (ebpThroughLeaf) TableName() string { return "ebp_through_leaves" }
+
+type ebpFullParent struct {
+	ID                uint            `gorm:"column:id;primaryKey"`
+	Name              string          `gorm:"column:name"`
+	Logo              *ebpMorphLogo   `gorm:"-"`
+	LatestLogo        *ebpMorphLogo   `gorm:"-"`
+	FirstLeaf         *ebpThroughLeaf `gorm:"-"`
+	LatestThroughLeaf *ebpThroughLeaf `gorm:"-"`
+	InvChildren       []*ebpInvChild  `gorm:"-"`
+}
+
+func (ebpFullParent) TableName() string { return "ebp_full_parents" }
+
+func (ebpFullParent) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Logo": contractsorm.MorphOne{
+			Related: &ebpMorphLogo{},
+			Name:    "logoable",
+		},
+		"LatestLogo": contractsorm.MorphOne{
+			Related: &ebpMorphLogo{},
+			Name:    "logoable",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.(*OrmBuilder).Clone().LatestOfMany()
+			},
+		},
+		"FirstLeaf": contractsorm.HasOneThrough{
+			Related:        &ebpThroughLeaf{},
+			Through:        &ebpThroughMid{},
+			FirstKey:       "parent_id",
+			SecondKey:      "mid_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+		},
+		"LatestThroughLeaf": contractsorm.HasOneThrough{
+			Related:        &ebpThroughLeaf{},
+			Through:        &ebpThroughMid{},
+			FirstKey:       "parent_id",
+			SecondKey:      "mid_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.(*OrmBuilder).Clone().LatestOfMany()
+			},
+		},
+		"InvChildren": contractsorm.HasMany{
+			Related:    &ebpInvChild{},
+			ForeignKey: "parent_id",
+			LocalKey:   "id",
+			Inverse:    "Parent",
+		},
+	}
+}
+
+type ebpInvChild struct {
+	ID       uint           `gorm:"column:id;primaryKey"`
+	ParentID uint           `gorm:"column:parent_id"`
+	Tag      string         `gorm:"column:tag"`
+	Parent   *ebpFullParent `gorm:"-"`
+}
+
+func (ebpInvChild) TableName() string { return "ebp_inv_children" }
+
+func (ebpInvChild) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Parent": contractsorm.BelongsTo{
+			Related:    &ebpFullParent{},
+			ForeignKey: "parent_id",
+			OwnerKey:   "id",
+		},
+	}
+}
+
+func TestEloquentBuilderPort_EagerMorphOneAndHasOneThroughCallbackGrouping(t *testing.T) {
+	t.Run("plain MorphOne With callback OrWhere plus Scopes groups with leading IN and morph_type", func(t *testing.T) {
+		q, rec := newRecordingRelQuery(t, &ebpFullParent{})
+		rec.returnRows(`from "ebp_full_parents"`, []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
+
+		var parents []ebpFullParent
+		err := q.With("Logo", func(cq contractsorm.Query) contractsorm.Query {
+			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query) contractsorm.Query {
+				return sq.Where("status", 1)
+			})
+		}).Get(&parents)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, rec.count(), 2)
+		assert.Equal(t,
+			`select * from "ebp_morph_logos" where ("ebp_morph_logos"."logoable_id" in (?, ?) and "ebp_morph_logos"."logoable_type" = ? or "featured" = ?) and "status" = ?`,
+			rec.at(t, 1).sql,
+		)
+		assert.Equal(t, driverBindings([]any{uint(1), uint(2), "ebp_full_parents", true, 1}), rec.at(t, 1).args)
+	})
+
+	t.Run("OfMany MorphOne OnQuery returning cloned builder places IN and morph_type inside aggregate", func(t *testing.T) {
+		q, rec := newRecordingRelQuery(t, &ebpFullParent{})
+		rec.returnRows(`from "ebp_full_parents"`, []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
+
+		var parents []ebpFullParent
+		require.NoError(t, q.With("LatestLogo").Get(&parents))
+		require.GreaterOrEqual(t, rec.count(), 2)
+		assert.Equal(t,
+			`select "ebp_morph_logos".* from "ebp_morph_logos" inner join (select MAX("ebp_morph_logos"."id") as "id_aggregate", "ebp_morph_logos"."logoable_id", "ebp_morph_logos"."logoable_type" from "ebp_morph_logos" where "ebp_morph_logos"."logoable_id" in (1, 2) and "ebp_morph_logos"."logoable_type" = ? group by "ebp_morph_logos"."logoable_id", "ebp_morph_logos"."logoable_type") as "latest_logo" on "latest_logo"."id_aggregate" = "ebp_morph_logos"."id" and "latest_logo"."logoable_type" = "ebp_morph_logos"."logoable_type" and "latest_logo"."logoable_id" = "ebp_morph_logos"."logoable_id"`,
+			rec.at(t, 1).sql,
+		)
+	})
+
+	t.Run("plain HasOneThrough With callback OrWhere plus Scopes groups with leading through IN", func(t *testing.T) {
+		q, rec := newRecordingRelQuery(t, &ebpFullParent{})
+		rec.returnRows(`from "ebp_full_parents"`, []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
+
+		var parents []ebpFullParent
+		err := q.With("FirstLeaf", func(cq contractsorm.Query) contractsorm.Query {
+			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query) contractsorm.Query {
+				return sq.Where("status", 1)
+			})
+		}).Get(&parents)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, rec.count(), 2)
+		assert.Equal(t,
+			`select "ebp_through_leaves".*, "ebp_through_mids"."parent_id" as "laravel_through_key" from "ebp_through_leaves" inner join "ebp_through_mids" on "ebp_through_mids"."id" = "ebp_through_leaves"."mid_id" where ("ebp_through_mids"."parent_id" in (?, ?) or "featured" = ?) and "status" = ?`,
+			rec.at(t, 1).sql,
+		)
+	})
+
+	t.Run("OfMany HasOneThrough OnQuery returning cloned builder places through IN inside aggregate", func(t *testing.T) {
+		q, rec := newRecordingRelQuery(t, &ebpFullParent{})
+		rec.returnRows(`from "ebp_full_parents"`, []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
+
+		var parents []ebpFullParent
+		require.NoError(t, q.With("LatestThroughLeaf").Get(&parents))
+		require.GreaterOrEqual(t, rec.count(), 2)
+		assert.Equal(t,
+			`select "ebp_through_leaves".*, "ebp_through_mids"."parent_id" as "laravel_through_key" from "ebp_through_leaves" inner join "ebp_through_mids" on "ebp_through_mids"."id" = "ebp_through_leaves"."mid_id" inner join (select MAX("ebp_through_leaves"."id") as "id_aggregate", "ebp_through_mids"."parent_id" from "ebp_through_leaves" inner join "ebp_through_mids" on "ebp_through_mids"."id" = "ebp_through_leaves"."mid_id" where "ebp_through_mids"."parent_id" in (1, 2) group by "ebp_through_mids"."parent_id") as "latest_through_leaf" on "latest_through_leaf"."id_aggregate" = "ebp_through_leaves"."id" and "latest_through_leaf"."parent_id" = "ebp_through_mids"."parent_id"`,
+			rec.at(t, 1).sql,
+		)
+	})
+}
+
+func TestEloquentBuilderPort_AfterQueryAllReadTerminalsAndEmptySlice(t *testing.T) {
+	t.Run("Get empty slice invokes AfterQuery while First miss does not", func(t *testing.T) {
+		q, _ := newRecordingRelQuery(t, &relUser{})
+		getCalls := 0
+		q.AfterQuery(func(dest any) error {
+			getCalls++
+			users, ok := dest.(*[]relUser)
+			require.True(t, ok)
+			assert.Empty(t, *users)
+			return nil
+		})
+
+		var empty []relUser
+		require.NoError(t, q.Clone().Get(&empty))
+		assert.Equal(t, 1, getCalls, "Builder::get() runs applyAfterQueryCallbacks even on empty collection")
+
+		firstQ, _ := newRecordingRelQuery(t, &relUser{})
+		firstCalls := 0
+		firstQ.AfterQuery(func(any) error {
+			firstCalls++
+			return nil
+		})
+		var miss relUser
+		require.NoError(t, firstQ.First(&miss))
+		assert.Zero(t, firstCalls, "First on 0 rows must not invoke AfterQuery on unfound struct")
+	})
+
+	t.Run("First found, Get with columns, FindMany, FindOr, FindOrFail, Sole, CursorPaginate", func(t *testing.T) {
+		q, rec := newRecordingRelQuery(t, &relUser{})
+		rec.returnRows(`from "rel_users"`, []string{"id", "name"}, []driver.Value{int64(7), "taylor"})
+
+		q.AfterQuery(func(dest any) error {
+			switch v := dest.(type) {
+			case *relUser:
+				v.Name += "_aq"
+			case *[]relUser:
+				for i := range *v {
+					(*v)[i].Name += "_aq"
+				}
+			}
+			return nil
+		})
+
+		var uFirst relUser
+		require.NoError(t, q.Clone().First(&uFirst))
+		assert.Equal(t, "taylor_aq", uFirst.Name)
+
+		var uCols []relUser
+		require.NoError(t, q.Clone().Get(&uCols, "id", "name"))
+		require.Len(t, uCols, 1)
+		assert.Equal(t, "taylor_aq", uCols[0].Name)
+
+		var uMany []relUser
+		require.NoError(t, q.Clone().FindMany(&uMany, []any{uint(7)}))
+		require.Len(t, uMany, 1)
+		assert.Equal(t, "taylor_aq", uMany[0].Name)
+
+		var uFindOr relUser
+		require.NoError(t, q.Clone().FindOr(&uFindOr, uint(7), func() error { return nil }))
+		assert.Equal(t, "taylor_aq", uFindOr.Name)
+
+		var uFindOrFail relUser
+		require.NoError(t, q.Clone().FindOrFail(&uFindOrFail, uint(7)))
+		assert.Equal(t, "taylor_aq", uFindOrFail.Name)
+
+		var uSole relUser
+		require.NoError(t, q.Clone().Sole(&uSole))
+		assert.Equal(t, "taylor_aq", uSole.Name)
+
+		var uCursor []relUser
+		_, err := q.Clone().OrderBy("id").CursorPaginate(10, "", &uCursor)
+		require.NoError(t, err)
+		require.Len(t, uCursor, 1)
+		assert.Equal(t, "taylor_aq", uCursor[0].Name)
+	})
+
+	t.Run("ApplyScope dynamically registering AfterQuery and coexistence with WithoutChaperone", func(t *testing.T) {
+		q, rec := newRecordingRelQuery(t, &ebpFullParent{})
+		rec.returnRows(`from "ebp_inv_children"`, []string{"id", "parent_id", "tag"},
+			[]driver.Value{int64(11), int64(5), "raw"},
+		)
+
+		parent := &ebpFullParent{ID: 5, Name: "owner"}
+		rel := q.Related(parent, "InvChildren").(contractsorm.HasManyRelation).WithoutChaperone()
+		ob, ok := ormBuilderOf(rel)
+		require.True(t, ok)
+
+		ob.ApplyScope("stamp", func(sq contractsorm.Query) contractsorm.Query {
+			sq.(*OrmBuilder).AfterQuery(func(dest any) error {
+				rows, ok := dest.(*[]ebpInvChild)
+				require.True(t, ok)
+				for i := range *rows {
+					(*rows)[i].Tag += "_scoped"
+				}
+				return nil
+			})
+			return sq
+		})
+
+		var children []ebpInvChild
+		require.NoError(t, rel.Get(&children))
+		require.Len(t, children, 1)
+		assert.Nil(t, children[0].Parent, "WithoutChaperone must suppress inverse write-back")
+		assert.Equal(t, "raw_scoped", children[0].Tag, "user/scope AfterQuery must still run")
+	})
+}
+
+func TestEloquentBuilderPort_EdgeBranches(t *testing.T) {
+	t.Run("assignFindCondition two-element pair handles value, nil, byte slice, and skips raw/expression", func(t *testing.T) {
+		q, _ := newRecordingRelQuery(t, &ebpRichDest{})
+		q.WithAttributes(map[string]any{"nickname": "guest"})
+
+		var d1 ebpRichDest
+		require.NoError(t, q.Clone().FirstOrNew(&d1, []any{"nickname", nil}))
+		assert.Nil(t, d1.Nickname)
+
+		var d2 ebpRichDest
+		require.NoError(t, q.Clone().FirstOrNew(&d2, []any{"token", []byte{1, 2, 3}}))
+		assert.Equal(t, []byte{1, 2, 3}, d2.Token)
+
+		var d3 ebpRichDest
+		require.NoError(t, q.Clone().FirstOrNew(&d3, []any{"name = ?", "ignored"}))
+		assert.Empty(t, d3.Name)
+
+		var d4 ebpRichDest
+		require.NoError(t, q.Clone().FirstOrNew(&d4, []any{"name", querybuilder.Raw("'expr'")}))
+		assert.Empty(t, d4.Name)
+	})
+
+	t.Run("OnClone passes exact cloned pointer and WithContext does not trigger user OnClone", func(t *testing.T) {
+		q := newRelQueryWith(t, &relUser{})
+		called := 0
+		var seenClone contractsorm.Query
+		q.OnClone(func(c contractsorm.Query) {
+			called++
+			seenClone = c
+		})
+
+		cloned := q.Clone()
+		assert.Equal(t, 1, called)
+		assert.Same(t, cloned, seenClone)
+
+		assert.Equal(t, `select * from "rel_users"`, q.ToSql().Get(&[]relUser{}))
+		assert.Equal(t, `select * from "rel_users"`, cloned.ToSql().Get(&[]relUser{}))
+		assert.Equal(t, 1, called, "ToSql preview must not fire user OnClone callbacks")
+
+		_ = q.WithContext(context.Background())
+		_ = q.Scopes(func(sq contractsorm.Query) contractsorm.Query {
+			return sq.(*OrmBuilder).WithContext(context.Background()).Where("name", "x")
+		})
+		assert.Equal(t, 1, called, "WithContext and internal callScope COW must not fire user OnClone callbacks")
+	})
+
+	t.Run("WithAggregate leaves outer Columns untouched when callback compilation fails", func(t *testing.T) {
+		q := newRelQueryWith(t, &relUser{})
+		got := q.WithCount(contractsorm.RelationCount{
+			Name: "Books",
+			Callback: func(sq contractsorm.Query) contractsorm.Query {
+				return sq.WhereIn("id", nil)
+			},
+		}).(*OrmBuilder)
+
+		assert.ErrorIs(t, got.err(), errors.QueryNilValueListNotAllowed)
+		assert.Empty(t, got.GetQuery().State().Columns, "outer Columns must stay empty when WithCount fails")
+
+		q2 := newRelQueryWith(t, &relUser{})
+		got2 := q2.WithMax("Books", "id", func(sq contractsorm.Query) contractsorm.Query {
+			return sq.WhereIn("id", nil)
+		}).(*OrmBuilder)
+
+		assert.ErrorIs(t, got2.err(), errors.QueryNilValueListNotAllowed)
+		assert.Empty(t, got2.GetQuery().State().Columns, "outer Columns must stay empty when WithMax fails")
+	})
+}

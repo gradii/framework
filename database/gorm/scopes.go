@@ -285,7 +285,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 		if next == query {
 			next.owned = wasOwned
 		} else if !next.owned {
-			next = next.cloneOwned()
+			next = next.cloneInternalOwned()
 		}
 		query = next
 		if query.err() != nil {
@@ -294,7 +294,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 	}
 
 	if !query.owned {
-		query = query.cloneOwned()
+		query = query.cloneInternalOwned()
 	}
 	query.scopesApplied = true
 
@@ -355,7 +355,7 @@ func (r *OrmBuilder) callScope(apply func(contractsorm.Query) contractsorm.Query
 	if _, isDerived := derived[scoped]; !isDerived {
 		// Scope returned an unrelated external builder: clone it so the caller's external handle
 		// stays untouched, and group its entire where list as one slice.
-		query := scoped.cloneOwned()
+		query := scoped.cloneInternalOwned()
 		if len(query.query.State().Wheres) > 0 {
 			query.addNewWheresWithinGroup(0)
 		}
@@ -366,7 +366,7 @@ func (r *OrmBuilder) callScope(apply func(contractsorm.Query) contractsorm.Query
 	query := scoped
 	if len(query.query.State().Wheres) > originalWhereCount {
 		if query != r && !query.owned {
-			query = query.cloneOwned()
+			query = query.cloneInternalOwned()
 		}
 		query.addNewWheresWithinGroup(originalWhereCount)
 	}

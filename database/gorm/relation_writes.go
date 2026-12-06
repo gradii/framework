@@ -222,7 +222,7 @@ func (r *OrmBuilder) SaveManyRelationWithPivot(parent any, relation string, chil
 // directly would change the receiver, and the relation object's own builder must stay loud for the
 // calls that follow the quiet one.
 func (r *OrmBuilder) quietSession() *OrmBuilder {
-	quiet := r.clone()
+	quiet := r.cloneInternal()
 	quiet.withoutEvents = true
 
 	return quiet

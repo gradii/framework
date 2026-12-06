@@ -23,7 +23,7 @@ type ToSql struct {
 func NewToSql(query *OrmBuilder, log log.Log, raw bool) *ToSql {
 	return &ToSql{
 		log:   log,
-		query: query.clone(),
+		query: query.cloneInternal(),
 		raw:   raw,
 	}
 }
@@ -84,7 +84,7 @@ func (r *ToSql) Find(dest any, conds ...any) string {
 	if len(conds) == 0 {
 		query = r.query.forTarget(dest)
 	} else {
-		query = r.query.forTarget(dest).cloneOwned()
+		query = r.query.forTarget(dest).cloneInternal()
 		query = query.withFindConditionsFor(dest, conds)
 		if isScalarFindKey(conds) {
 			query.query.Limit(1)
@@ -97,7 +97,7 @@ func (r *ToSql) Find(dest any, conds ...any) string {
 }
 
 func (r *ToSql) First(dest any) string {
-	query := r.query.forTarget(dest).cloneOwned()
+	query := r.query.forTarget(dest).cloneInternal()
 	query.query.Limit(1)
 	query = query.applyScopes()
 

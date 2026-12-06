@@ -1806,7 +1806,7 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 			if !ok || returned == nil || returned.query == nil {
 				returned = q.(*OrmBuilder)
 			} else if returned != q.(*OrmBuilder) && !returned.owned {
-				returned = returned.cloneOwned()
+				returned = returned.cloneInternalOwned()
 			}
 			if err := returned.err(); err != nil {
 				scopeErr = err
