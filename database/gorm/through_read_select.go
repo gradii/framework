@@ -44,16 +44,8 @@ func (r *OrmBuilder) withoutThroughReadSelect() *OrmBuilder {
 	if cfg == nil || cfg.suppressSelect {
 		return r
 	}
-	if r.owned {
-		cfgCopy := *cfg
-		cfgCopy.suppressSelect = true
-		r.relation.through = &cfgCopy
-
-		return r
-	}
 
 	shallow := *r
-	shallow.owned = false
 	relCopy := *r.relation
 	cfgCopy := *cfg
 	cfgCopy.suppressSelect = true

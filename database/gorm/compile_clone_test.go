@@ -15,8 +15,7 @@ func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 		q := compiledQuery(t, nil).Table("rel_users").Where("id", 1).(*OrmBuilder)
 
 		scoped := q.applyScopes()
-		assert.Same(t, q, scoped, "unscoped withScopesApplied must return receiver directly")
-		assert.False(t, scoped.owned)
+		assert.Same(t, q, scoped, "unscoped applyScopes must return receiver directly")
 
 		builder, restore, err := scoped.compileBuilder(compileModeSelect, false)
 		require.NoError(t, err)
@@ -56,7 +55,6 @@ func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 
 		withD := q.forTarget(&relUser{})
 		assert.Same(t, q.query, withD.query)
-		assert.False(t, withD.owned)
 		assert.Nil(t, q.model)
 
 		sql, bindings, err := withD.compileSelect()
@@ -78,14 +76,14 @@ func TestCompileBuilder_SingleCloneOnScopedQuery(t *testing.T) {
 	scoped := q.applyScopes()
 	require.NotSame(t, q, scoped, "mounted scope must clone once")
 	require.NotSame(t, q.query, scoped.query)
-	assert.True(t, scoped.owned)
 
 	builder, restore, err := scoped.compileBuilder(compileModeSelect, false)
 	require.NoError(t, err)
-	assert.Same(t, scoped.query, builder, "compileBuilder on owned scoped copy must not clone a second time")
-	assert.Nil(t, restore)
+	assert.Same(t, scoped.query, builder, "compileBuilder on scoped copy must not clone a second time")
+	require.NotNil(t, restore)
 
 	sql, bindings := builder.ToSelectSQL()
+	restore()
 	assert.Equal(t, `select * from "rel_users" where "id" = ? and "active" = ?`, sql)
 	assert.Equal(t, []any{1, true}, bindings)
 
@@ -100,7 +98,7 @@ func TestCompileBuilder_SingleCloneOnScopedQuery(t *testing.T) {
 	assert.Equal(t, bindings, bindings2)
 }
 
-func TestWithScopesApplied_ClearsOwnedInsideUserScopeCallback(t *testing.T) {
+func TestApplyScopes_NestedAggregateInsideUserScopeCallback(t *testing.T) {
 	var nestedCountSQL string
 	var nestedExistsSQL string
 
@@ -108,7 +106,6 @@ func TestWithScopesApplied_ClearsOwnedInsideUserScopeCallback(t *testing.T) {
 		Where("tenant_id", 7).
 		ApplyScope("nested", func(inner contractsorm.Query) contractsorm.Query {
 			innerBuilder := inner.(*OrmBuilder)
-			assert.False(t, innerBuilder.owned, "owned must be cleared while user scope runs")
 
 			var err error
 			nestedCountSQL, _, err = innerBuilder.compileAggregate("count", countColumns(innerBuilder))

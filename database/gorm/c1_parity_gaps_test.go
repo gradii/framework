@@ -830,7 +830,7 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 		}
 	})
 
-	t.Run("error propagation from inside Join callback when outer builder is not owned", func(t *testing.T) {
+	t.Run("error propagation from inside Join callback on outer builder", func(t *testing.T) {
 		var nilOrmBuilder *OrmBuilder
 
 		cases := []struct {
@@ -929,10 +929,8 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				base := newRelQueryWith(t, &c1User{})
-				require.False(t, base.owned, "outer builder starts un-owned")
 
 				q := tc.build(base)
-				require.False(t, q.owned, "outer builder stays un-owned after Join")
 
 				_, _, err := q.compileSelect()
 				require.Error(t, err)

@@ -165,7 +165,6 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 		query = query.With(relation).(*OrmBuilder)
 	}
 	query.query.Limit(1)
-	query.owned = true
 
 	return query, schema, keys, true, nil
 }

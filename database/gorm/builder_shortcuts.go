@@ -275,35 +275,29 @@ func (r *OrmBuilder) Value(column string, dest any) error {
 }
 
 // compileOnceWithColumns compiles a select with columns installed only when r carries no explicit
-// select list — mirroring Laravel's Query\Builder::onceWithColumns (is_null($this->columns)).
-// When r is not owned, the original select list and select bindings are restored immediately after
-// compilation so the receiver is never mutated and zero clones occur on unscoped queries.
+// select list — mirroring Laravel's Query\Builder::get($columns) ($original = $this->columns).
+// The original select list and select bindings are restored immediately after compilation so the
+// receiver is never mutated and zero clones occur on unscoped queries.
 func (r *OrmBuilder) compileOnceWithColumns(columns []any) (string, []any, error) {
 	query := r
 	var restore func()
 
 	if query.query.Selects() == nil {
-		if query.owned {
-			query.query.SetSelects(columns)
-			_ = query.query.SetBindings(nil, "select")
-			query.query.ClearRawSQL()
-		} else {
-			state := query.query.State()
-			prevCols := state.Columns
-			prevSelectBindings := state.Bindings["select"]
-			prevRawSet := state.RawSQLSet
-			prevRawSQL := state.RawSQL
-			prevRawBindings := state.RawBindings
-			query.query.SetSelects(columns)
-			_ = query.query.SetBindings(nil, "select")
-			query.query.ClearRawSQL()
-			restore = func() {
-				query.query.SetSelects(prevCols)
-				state.Bindings["select"] = prevSelectBindings
-				state.RawSQLSet = prevRawSet
-				state.RawSQL = prevRawSQL
-				state.RawBindings = prevRawBindings
-			}
+		state := query.query.State()
+		prevCols := state.Columns
+		prevSelectBindings := state.Bindings["select"]
+		prevRawSet := state.RawSQLSet
+		prevRawSQL := state.RawSQL
+		prevRawBindings := state.RawBindings
+		query.query.SetSelects(columns)
+		_ = query.query.SetBindings(nil, "select")
+		query.query.ClearRawSQL()
+		restore = func() {
+			query.query.SetSelects(prevCols)
+			state.Bindings["select"] = prevSelectBindings
+			state.RawSQLSet = prevRawSet
+			state.RawSQL = prevRawSQL
+			state.RawBindings = prevRawBindings
 		}
 	}
 
@@ -343,10 +337,7 @@ func (r *OrmBuilder) compileSingleColumnFirst(column string) (*OrmBuilder, strin
 	// single-column select and relation select-rewrite suppression never leak onto r.
 	r.query.Limit(1)
 
-	scoped := r.withoutThroughReadSelect().withoutPivotReadSelect().bindConnection().applyScopes()
-	if scoped.owned {
-		scoped = scoped.bindConnection()
-	}
+	scoped := r.withoutThroughReadSelect().withoutPivotReadSelect().bindConnection().applyScopes().bindConnection()
 
 	statement, bindings, err := scoped.compileOnceWithColumns([]any{column})
 
@@ -425,10 +416,7 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 	// pluck('email') compiles `select name from "users"` and yields [null,null]; scope
 	// select('name') + pluck('email') compiles `select "name" from "users"` and yields [null,null];
 	// a keyed pluck('email','id') keeps the same scope-written list and folds {"":null}).
-	query := r.bindConnection().applyScopes()
-	if query.owned {
-		query = query.bindConnection()
-	}
+	query := r.bindConnection().applyScopes().bindConnection()
 
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Pointer || destValue.IsNil() {
@@ -855,7 +843,6 @@ func (r *OrmBuilder) step(column, operator string, args []any) (*contractsdb.Res
 	// branch the step shares with Update does; the shallow copy keeps the caller's query as it was.
 	stepped := *r
 	stepped.withoutTouch = true
-	stepped.owned = false
 
 	return stepped.Update(stepped.stepValues(column, operator, args))
 }

@@ -131,10 +131,7 @@ func (r *ToSql) Get(dest any) string {
 }
 
 func (r *ToSql) Pluck(column string, dest any) string {
-	query := r.query.forTarget(dest).applyScopes()
-	if query.owned {
-		query = query.bindConnection()
-	}
+	query := r.query.forTarget(dest).applyScopes().bindConnection()
 
 	query = query.withoutThroughReadSelect().withoutPivotReadSelect()
 

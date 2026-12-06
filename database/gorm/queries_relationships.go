@@ -1714,7 +1714,6 @@ func (r *OrmBuilder) applySubquerySoftDelete(builder *querybuilder.Builder, tabl
 
 	subWrap := r.fresh()
 	subWrap.query = builder
-	subWrap.owned = true
 	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
 		q.(*OrmBuilder).query.WhereNull(table+"."+column, core.BooleanAnd, false)
 		return q
@@ -1737,7 +1736,6 @@ func (r *OrmBuilder) applySubqueryThroughSoftDelete(builder *querybuilder.Builde
 
 	subWrap := r.fresh()
 	subWrap.query = builder
-	subWrap.owned = true
 	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
 		q.(*OrmBuilder).query.WhereNull(table+"."+column, core.BooleanAnd, false)
 		return q
@@ -1799,14 +1797,13 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 		}
 
 		var scopeErr error
-		subQuery.owned = false
 		subQuery = subQuery.callScope(func(q contractsorm.Query) contractsorm.Query {
 			raw := mounted.scope(q)
 			returned, ok := ormBuilderOf(raw)
 			if !ok || returned == nil || returned.query == nil {
 				returned = q.(*OrmBuilder)
-			} else if returned != q.(*OrmBuilder) && !returned.owned {
-				returned = returned.cloneInternalOwned()
+			} else if returned != q.(*OrmBuilder) {
+				returned = returned.cloneInternal()
 			}
 			if err := returned.err(); err != nil {
 				scopeErr = err
@@ -1821,7 +1818,6 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 			}
 			return returned
 		})
-		subQuery.owned = true
 		if scopeErr != nil {
 			return nil, subqueryScopeRemovals{}, scopeErr
 		}
@@ -1899,7 +1895,6 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 
 	subWrap := r.fresh()
 	subWrap.query = builder
-	subWrap.owned = true
 	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
 		appendRelationScopeClauses(q.(*OrmBuilder).query, scoped.query)
 		return q

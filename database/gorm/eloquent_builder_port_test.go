@@ -327,20 +327,18 @@ func TestEloquentBuilderPort_CallScopeWithContextAndOnCloneSafety(t *testing.T) 
 	})
 }
 
-func TestEloquentBuilderPort_OnDeleteDecoupledFromTrashedAndUnownedInCallback(t *testing.T) {
+func TestEloquentBuilderPort_OnDeleteDecoupledFromTrashedAndSafeInCallback(t *testing.T) {
 	q, rec := newRecordingRelQuery(t, &softDeleteUser{})
 	rec.returnRows(`select count(*)`, []string{"aggregate"}, []driver.Value{int64(3)})
 
 	var (
 		interceptCalls int
-		wasOwned       bool
 		selectSQL      string
 		selectBindings []any
 	)
 	q.OnDelete(func(delQuery contractsorm.Query) (*contractsdb.Result, error) {
 		interceptCalls++
 		ob := delQuery.(*OrmBuilder)
-		wasOwned = ob.owned
 		_, err := ob.Count()
 		if err != nil {
 			return nil, err
@@ -352,12 +350,11 @@ func TestEloquentBuilderPort_OnDeleteDecoupledFromTrashedAndUnownedInCallback(t 
 		return &contractsdb.Result{RowsAffected: 1}, nil
 	})
 
-	// Dual-key Model(&u1).Delete(&u2) with unowned builder inside callback.
+	// Dual-key Model(&u1).Delete(&u2) with Count() + compileSelect() inside callback.
 	res, err := q.Clone().(*OrmBuilder).SetModel(&softDeleteUser{ID: 10}).Delete(&softDeleteUser{ID: 20})
 	require.NoError(t, err)
 	assert.Equal(t, 1, interceptCalls)
 	assert.Equal(t, int64(1), res.RowsAffected)
-	assert.False(t, wasOwned, "OnDelete callback must receive an unowned builder")
 	assert.Equal(t, `select * from "soft_users" where "id" = ? and "id" = ? and "soft_users"."deleted_at" is null`, selectSQL)
 	assert.Equal(t, []any{uint(20), uint(10)}, selectBindings)
 

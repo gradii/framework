@@ -20,14 +20,8 @@ func (r *OrmBuilder) withoutPivotReadSelect() *OrmBuilder {
 	if r.pivotRead() == nil {
 		return r
 	}
-	if r.owned {
-		r.relation.pivot = nil
-
-		return r
-	}
 
 	shallow := *r
-	shallow.owned = false
 	relCopy := *r.relation
 	relCopy.pivot = nil
 	shallow.relation = &relCopy

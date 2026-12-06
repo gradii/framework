@@ -116,10 +116,10 @@ func (r *OrmBuilder) compileAggregate(function string, columns []any) (string, [
 		}
 	}
 
-	// Mirror Builder::aggregate() in place on the single owned clone: with neither unions nor
-	// havings, drop the select list and its bindings so a subselect binding cannot outnumber the
-	// placeholders left in the SQL; with unions or havings, keep the full select list (including
-	// aliases referenced by HAVING) inside the derived table and count(*) over temp_table.
+	// Mirror Builder::aggregate() on the cloned query builder: with neither unions nor havings,
+	// drop the select list and its bindings so a subselect binding cannot outnumber the placeholders
+	// left in the SQL; with unions or havings, keep the full select list (including aliases
+	// referenced by HAVING) inside the derived table and count(*) over temp_table.
 	if !hasDerivedTable {
 		builder.SetSelects(nil)
 		if _, ok := builder.State().Bindings["select"]; ok {
@@ -193,10 +193,7 @@ func (r *OrmBuilder) compileForceDeleteWith(origModel, dest any) (string, []any,
 		return "", nil, err
 	}
 
-	builder := r.query
-	if !r.owned {
-		builder = r.query.Clone()
-	}
+	builder := r.query.Clone()
 
 	if err := r.applyTable(builder); err != nil {
 		return "", nil, err
@@ -320,11 +317,10 @@ func (r *OrmBuilder) compileMutatesBuilder(builder *querybuilder.Builder, isSele
 
 // compileBuilder prepares a querybuilder.Builder ready to render the current statement:
 //   - If scopes, soft-delete, or deferred wheres are pending, it delegates once through
-//     applyScopes() (which produces a single owned copy).
-//   - If r is already owned, it mutates r.query directly with zero additional clones.
-//   - If r is not owned and no compile-time clause rewrites are needed (and forceClone is false),
-//     it runs on r.query directly with zero clones, restoring From via the returned cleanup hook
-//     when applyTable had to populate it from the model schema.
+//     applyScopes() (which clones the builder once, matching Eloquent\Builder::applyScopes).
+//   - If no compile-time clause rewrites are needed (and forceClone is false), it runs on r.query
+//     directly with zero extra clones, restoring From via the returned cleanup hook when applyTable
+//     had to populate it from the model schema.
 //   - Otherwise it clones r.query once and applies all compile-time rewrites on that copy.
 func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybuilder.Builder, func(), error) {
 	if err := r.err(); err != nil {
@@ -344,28 +340,26 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 	needsRelSelect := mode == compileModeSelect && r.needsSelectRewrite()
 	needsGrammarClone := r.compileMutatesBuilder(r.query, mode != compileModeWrite)
 
-	builder := r.query
-	if !r.owned {
-		if forceClone || needsDeferred || needsRelSelect || needsGrammarClone {
-			builder = r.query.Clone()
-		} else {
-			addedFrom := false
-			if builder.State().From == nil && r.parentModel() != nil {
-				if err := r.applyTable(builder); err != nil {
-					return nil, nil, err
-				}
-				addedFrom = true
+	if !forceClone && !needsDeferred && !needsRelSelect && !needsGrammarClone {
+		builder := r.query
+		addedFrom := false
+		if builder.State().From == nil && r.parentModel() != nil {
+			if err := r.applyTable(builder); err != nil {
+				return nil, nil, err
 			}
-			restore := func() {
-				if addedFrom {
-					builder.State().From = nil
-				}
-				builder.ClearError()
-			}
-
-			return builder, restore, nil
+			addedFrom = true
 		}
+		restore := func() {
+			if addedFrom {
+				builder.State().From = nil
+			}
+			builder.ClearError()
+		}
+
+		return builder, restore, nil
 	}
+
+	builder := r.query.Clone()
 
 	if err := r.applyTable(builder); err != nil {
 		return nil, nil, err

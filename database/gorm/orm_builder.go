@@ -72,11 +72,6 @@ type OrmBuilder struct {
 	withoutTouch      bool
 	existenceAlias    string
 	relation          *relationState
-
-	// owned marks an internal private copy created exclusively to compile and execute a single
-	// statement (cloneOwned / refreshConnection), so downstream compile steps can mutate its
-	// query builder in place without cloning again.
-	owned bool
 }
 
 func NewOrmBuilder(
@@ -441,7 +436,7 @@ func (r *OrmBuilder) chunkById(size uint64, dest any, callback func(page int) er
 			return nil
 		}
 
-		pageQuery := r.cloneOwned()
+		pageQuery := r.clone()
 		if hasSkip && skip > 0 && page > 1 {
 			pageQuery.query.Offset(0)
 		}
@@ -638,7 +633,7 @@ func (r *OrmBuilder) lazyById(size uint64, dest any, callback func(index int) er
 	seen := 0
 
 	for {
-		pageQuery := r.cloneOwned()
+		pageQuery := r.clone()
 		if descending {
 			pageQuery.query.ForPageBeforeId(int(size), lastID, keyColumn)
 		} else {
@@ -1571,19 +1566,13 @@ func (r *OrmBuilder) Get(dest any, columns ...any) error {
 	var restoreCols func()
 	if !hasSelectColumns(query) {
 		cols := columnsToStrings(columns)
-		if query.owned {
-			for _, col := range cols {
-				query.query.AddSelect(col)
-			}
-		} else {
-			prevCols := query.query.State().Columns
-			query.query.State().Columns = nil
-			for _, col := range cols {
-				query.query.AddSelect(col)
-			}
-			restoreCols = func() {
-				query.query.State().Columns = prevCols
-			}
+		prevCols := query.query.State().Columns
+		query.query.State().Columns = nil
+		for _, col := range cols {
+			query.query.AddSelect(col)
+		}
+		restoreCols = func() {
+			query.query.State().Columns = prevCols
 		}
 	}
 
@@ -2736,7 +2725,6 @@ func (r *OrmBuilder) Save(dest any) error {
 func (r *OrmBuilder) SaveQuietly(value any) error {
 	quiet := *r
 	quiet.withoutEvents = true
-	quiet.owned = false
 
 	return quiet.Save(value)
 }
@@ -2816,7 +2804,6 @@ func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.Query {
 
 func (r *OrmBuilder) WithContext(ctx context.Context) contractsorm.Query {
 	query := *r
-	query.owned = false
 	query.ctx = ctx
 	query.cloneSlicesFrom(r)
 	query.components = r.components.WithContext(ctx)
@@ -3585,12 +3572,6 @@ func (r *OrmBuilder) compileSubqueryBuilder() (*querybuilder.Builder, error) {
 		return compiled, nil
 	}
 
-	if target == r && target.owned {
-		shallow := *target
-		shallow.owned = false
-		target = &shallow
-	}
-
 	compiled, _, err := target.compileBuilder(compileModeRawSelect, true)
 	if err != nil {
 		return nil, err
@@ -4269,14 +4250,9 @@ func (r *OrmBuilder) forTarget(dest any) *OrmBuilder {
 	target := r
 	if target.model == nil && dest != nil {
 		if m, err := modelToStruct(dest); err == nil && m != nil {
-			if target.owned {
-				target.model = m
-			} else {
-				shallow := *target
-				shallow.model = m
-				shallow.owned = false
-				target = &shallow
-			}
+			shallow := *target
+			shallow.model = m
+			target = &shallow
 		}
 	}
 
@@ -4369,11 +4345,7 @@ func (r *OrmBuilder) OnDelete(callback func(contractsorm.Query) (*contractsdb.Re
 			cloned := query.cloneInternal()
 			if cloned.applyDeleteKeyWhere(cloned.query, origModel, dest) {
 				target = cloned
-			} else if query.owned {
-				target = cloned
 			}
-		} else if query.owned {
-			target = query.cloneInternal()
 		}
 
 		return callback(target)
@@ -4522,7 +4494,6 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 	}
 
 	rebound := *query
-	rebound.owned = true
 	rebound.copyStateFrom(r)
 	rebound.query = r.query.RebindGrammar(rebound.queryGrammar, rebound.components.Processor, rebound.dbConfig.Driver)
 	r.notifyInternalDerive(&rebound)
@@ -4631,7 +4602,6 @@ func (r *OrmBuilder) Clone() contractsorm.Query {
 
 func (r *OrmBuilder) clone() *OrmBuilder {
 	query := *r
-	query.owned = false
 	query.cloneSlicesFrom(r)
 	if r.query != nil {
 		query.query = r.query.Clone()
@@ -4658,7 +4628,6 @@ func (r *OrmBuilder) notifyInternalDerive(derived *OrmBuilder) {
 // `clone $this`, while preserving Go's receiver immutability and callScope lineage tracking).
 func (r *OrmBuilder) cloneInternal() *OrmBuilder {
 	query := *r
-	query.owned = false
 	query.cloneSlicesFrom(r)
 	if r.query != nil {
 		query.query = r.query.Clone()
@@ -4666,28 +4635,6 @@ func (r *OrmBuilder) cloneInternal() *OrmBuilder {
 	r.notifyInternalDerive(&query)
 
 	return &query
-}
-
-func (r *OrmBuilder) cloneInternalOwned() *OrmBuilder {
-	if r.owned {
-		return r
-	}
-
-	query := r.cloneInternal()
-	query.owned = true
-
-	return query
-}
-
-func (r *OrmBuilder) cloneOwned() *OrmBuilder {
-	if r.owned {
-		return r
-	}
-
-	query := r.clone()
-	query.owned = true
-
-	return query
 }
 
 func (r *OrmBuilder) updatingWith(origModel, dest any) (any, error) {
