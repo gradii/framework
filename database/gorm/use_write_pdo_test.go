@@ -43,7 +43,8 @@ func TestSelectWithLockUsesWritePdo(t *testing.T) {
 
 	query := newDialectQuery(context.Background(), config,
 		contractsdatabase.Config{Driver: "mysql", Connection: "lock_write_pdo"},
-		conn.Writer(), nil, nil, nil, nil, &Conditions{model: &getColumnsUser{}}, nil, mysqlTestComponents())
+		conn.Writer(), nil, nil, nil, nil, nil, mysqlTestComponents())
+	query.model = &getColumnsUser{}
 
 	// A plain get() reads through the replica, so the reader pool is the one exercised.
 	var plain []getColumnsUser

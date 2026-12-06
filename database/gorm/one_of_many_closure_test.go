@@ -101,7 +101,7 @@ func ofmcRead(t *testing.T, relation string) (string, []any) {
 	built, ok := ormBuilderOf(q.Related(&ofmcUser{ID: 1}, relation))
 	require.True(t, ok)
 
-	statement, bindings, err := built.dest(&[]ofmcPost{}).compileSelect()
+	statement, bindings, err := built.forTarget(&[]ofmcPost{}).compileSelect()
 	require.NoError(t, err)
 
 	return statement, bindings
@@ -155,7 +155,7 @@ func TestOfManyClosure_RelationReadCompilesTwice(t *testing.T) {
 	q := newRelQueryWith(t, &ofmcPost{})
 	built, ok := ormBuilderOf(q.Related(&ofmcUser{ID: 1}, "S7"))
 	require.True(t, ok)
-	built = built.dest(&[]ofmcPost{})
+	built = built.forTarget(&[]ofmcPost{})
 
 	first, firstBindings, err := built.compileSelect()
 	require.NoError(t, err)
@@ -232,13 +232,13 @@ func ofmcEager(t *testing.T, relation string) (string, []any) {
 	}
 
 	q := newRelQueryWith(t, &ofmcUser{})
-	child := q.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+desc.References[0].ForeignColumn, []any{uint(1), uint(2)})
+	child := q.eagerOneChild(desc.RelatedTable, desc.RelatedTable+"."+desc.References[0].ForeignColumn, []any{uint(1), uint(2)}, "", "")
 	child = child.Model(&ofmcPost{}).(*OrmBuilder)
 	if scoped, ok := desc.OnQuery(child).(*OrmBuilder); ok {
 		child = scoped
 	}
 
-	join, args, err := q.oneOfManyJoin(child, desc, child.conditions.oneOfMany, nil, false)
+	join, args, err := q.oneOfManyJoin(child, desc, child.oneOfMany(), nil, false)
 	require.NoError(t, err)
 	child.query.JoinRaw(join, args, "inner")
 	child.query.SelectRaw(q.ident(desc.RelatedTable, "*"), nil)
@@ -295,6 +295,6 @@ func TestOfManyClosure_ClosureErrorSurfaces(t *testing.T) {
 		References: []referenceKey{{PrimaryTable: "u", PrimaryColumn: "id", ForeignTable: "p", ForeignColumn: "u_id"}},
 	}
 
-	_, _, err := q.oneOfManyJoin(child, desc, child.conditions.oneOfMany, nil, false)
+	_, _, err := q.oneOfManyJoin(child, desc, child.oneOfMany(), nil, false)
 	assert.Error(t, err)
 }

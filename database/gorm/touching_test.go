@@ -79,7 +79,7 @@ func TestTouchColumns_OrientsTheKeyPairPerKind(t *testing.T) {
 }
 
 func TestTouchRelationUpdate_CompilesTheOwnerTouchStatement(t *testing.T) {
-	query := compiledQuery(t, &touchingUnitPost{}, Conditions{})
+	query := compiledQuery(t, &touchingUnitPost{})
 
 	desc, err := relations.ResolveRelation(&touchingUnitPost{}, "User")
 	require.NoError(t, err)
@@ -92,7 +92,7 @@ func TestTouchRelationUpdate_CompilesTheOwnerTouchStatement(t *testing.T) {
 	// rendered the BelongsTo shape as `update "users" set "updated_at" = ? where "users"."id" = ?`
 	// — the qualified owner key BelongsTo::addConstraints installs.
 	stamp := time.Now()
-	statement, bindings, err := update.compileUpdateScoped(map[string]any{"updated_at": stamp}, false)
+	statement, bindings, err := update.compileUpdateScoped(map[string]any{"updated_at": stamp}, update.model, nil, false)
 	require.NoError(t, err)
 
 	assert.Equal(t, `update "touching_users" set "updated_at" = ? where "touching_users"."id" = ?`, statement)
@@ -107,7 +107,7 @@ func TestTouchRelationUpdate_CompilesTheOwnerTouchStatement(t *testing.T) {
 	hasManyUpdate, err := query.touchRelationUpdate(hasMany, "user_id", 1)
 	require.NoError(t, err)
 
-	statement, bindings, err = hasManyUpdate.compileUpdateScoped(map[string]any{"updated_at": stamp}, false)
+	statement, bindings, err = hasManyUpdate.compileUpdateScoped(map[string]any{"updated_at": stamp}, hasManyUpdate.model, nil, false)
 	require.NoError(t, err)
 
 	assert.Equal(t, `update "touching_posts" set "updated_at" = ? where "touching_posts"."user_id" = ? and "touching_posts"."user_id" is not null`, statement)
@@ -133,7 +133,7 @@ func (touchingNullableOwnerPost) Relations() map[string]contractsorm.Relation {
 func TestTouchOwners_SkipsBelongsToWithNullOwnerKey(t *testing.T) {
 	// A null owner key means neither the stamp nor the load runs; the compiled query has no
 	// connection, so any statement attempt would fail this test.
-	query := compiledQuery(t, &touchingNullableOwnerPost{}, Conditions{})
+	query := compiledQuery(t, &touchingNullableOwnerPost{})
 
 	require.NoError(t, query.touchOwners(&touchingNullableOwnerPost{ID: 1}))
 }
@@ -142,7 +142,7 @@ func TestTouchOwners_SkipsBelongsToWithZeroValueOwnerKey(t *testing.T) {
 	// A value-typed foreign key cannot hold NULL; its zero is the Go reading of the unset key, so
 	// it stands in for Eloquent's null and neither the stamp nor the load runs. The compiled query
 	// has no connection, so any statement attempt would fail this test.
-	query := compiledQuery(t, &touchingUnitPost{}, Conditions{})
+	query := compiledQuery(t, &touchingUnitPost{})
 
 	require.NoError(t, query.touchOwners(&touchingUnitPost{ID: 1}))
 }
@@ -151,7 +151,7 @@ func TestTouchOwners_QualifiesTheBelongsToOwnerKeyOnLoad(t *testing.T) {
 	// The walk's lazy load is an ordinary relation read; the belongsTo constraint compiles with
 	// the qualified owner key, oracle (illuminate/database v12.55.1, sqlite, `$post->user()->toSql()`):
 	// `select * from "users" where "users"."id" = ?`.
-	query := compiledQuery(t, &touchingUnitPost{}, Conditions{})
+	query := compiledQuery(t, &touchingUnitPost{})
 
 	built, ok := ormBuilderOf(query.Related(&touchingUnitPost{ID: 1, UserID: 7}, "User"))
 	require.True(t, ok)
@@ -164,7 +164,7 @@ func TestTouchOwners_QualifiesTheBelongsToOwnerKeyOnLoad(t *testing.T) {
 func TestTouchOwners_LeavesModelsWithoutTouchingRelationsAlone(t *testing.T) {
 	// The user declares only a plain HasMany, so the walk must stop before any statement; the
 	// compiled query has no connection, so any statement attempt would fail this test.
-	query := compiledQuery(t, &touchingUnitUser{}, Conditions{})
+	query := compiledQuery(t, &touchingUnitUser{})
 
 	require.NoError(t, query.touchOwners(&touchingUnitUser{ID: 1, Name: "Taylor"}))
 }

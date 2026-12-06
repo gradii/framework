@@ -46,7 +46,7 @@ func (nonSoftDeleteUser) TableName() string { return "plain_users" }
 func softDeleteSQL(t *testing.T, q *OrmBuilder, dest any) string {
 	t.Helper()
 
-	statement, _, err := q.dest(dest).compileSelect()
+	statement, _, err := q.forTarget(dest).compileSelect()
 	require.NoError(t, err)
 
 	return statement
@@ -298,7 +298,7 @@ func TestSoftDeletePredicate_WithoutTrashedMatrix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			statement, bindings, err := tc.build().dest(&softDeleteUser{}).compileSelect()
+			statement, bindings, err := tc.build().forTarget(&softDeleteUser{}).compileSelect()
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantSQL, statement)
 			if len(tc.wantArgs) == 0 {
@@ -336,7 +336,7 @@ func TestSoftDeletePredicate_WithoutTrashedDeleteAndNonSoftDelete(t *testing.T) 
 	t.Run("non-soft-delete model treats WithoutTrashed as no-op and rejects unguarded delete", func(t *testing.T) {
 		q := newRelQueryWith(t, &nonSoftDeleteUser{}).WithoutTrashed().(*OrmBuilder)
 
-		statement, bindings, err := q.dest(&nonSoftDeleteUser{}).compileSelect()
+		statement, bindings, err := q.forTarget(&nonSoftDeleteUser{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "plain_users"`, statement)
 		assert.Empty(t, bindings)

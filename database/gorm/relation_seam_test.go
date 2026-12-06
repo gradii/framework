@@ -181,22 +181,22 @@ func TestSeam_Ident_IsIdent(t *testing.T) {
 
 func TestSeam_NewQueryAndWriteSession_SessionSemantics(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
-	q.conditions.withoutEvents = true
+	q.withoutEvents = true
 
 	fresh, ok := q.NewQuery().(*OrmBuilder)
 	require.True(t, ok)
 	assert.NotSame(t, q, fresh)
-	assert.Nil(t, fresh.conditions.model, "fresh carries no state of its own")
-	assert.False(t, fresh.conditions.withoutEvents, "fresh drops the quiet flag — the plain fresh() the associate / createOrFirst persists through")
+	assert.Nil(t, fresh.model, "fresh carries no state of its own")
+	assert.False(t, fresh.withoutEvents, "fresh drops the quiet flag — the plain fresh() the associate / createOrFirst persists through")
 
 	session, ok := q.WriteSession().(*OrmBuilder)
 	require.True(t, ok)
 	assert.NotSame(t, q, session)
-	assert.Nil(t, session.conditions.model)
-	assert.True(t, session.conditions.withoutEvents, "the write session keeps the caller's event suppression")
+	assert.Nil(t, session.model)
+	assert.True(t, session.withoutEvents, "the write session keeps the caller's event suppression")
 
 	legacy := q.relationWriteSession()
-	assert.Equal(t, legacy.conditions.withoutEvents, session.conditions.withoutEvents)
+	assert.Equal(t, legacy.withoutEvents, session.withoutEvents)
 }
 
 func TestSeam_WithSavepoint_OutsideATransactionRunsTheScopeDirectly(t *testing.T) {
@@ -220,7 +220,7 @@ func TestSeam_InverseWriteBackName_IsInverseWriteBackName(t *testing.T) {
 	assert.Equal(t, "Owner", q.InverseWriteBackName("Owner"), "no state: the declared name")
 	assert.Equal(t, q.inverseWriteBackName(declared), q.InverseWriteBackName("Owner"))
 
-	q.inverseChaperone = &inverseChaperoneState{relation: "User"}
+	q.ensureRelationState().inverse = &inverseChaperoneState{relation: "User"}
 	assert.Equal(t, "User", q.InverseWriteBackName("Owner"), "live state wins")
 	assert.Equal(t, q.inverseWriteBackName(declared), q.InverseWriteBackName("Owner"))
 

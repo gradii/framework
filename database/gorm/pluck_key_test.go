@@ -342,7 +342,7 @@ func scopedRecorderQuery(t *testing.T, model any, name string, scope func(contra
 func scopedCompiledQuery(t *testing.T, model any, name string, scope func(contractsorm.Query) contractsorm.Query) *OrmBuilder {
 	t.Helper()
 
-	return compiledQuery(t, model, Conditions{}).ApplyScope(name, scope).(*OrmBuilder)
+	return compiledQuery(t, model).ApplyScope(name, scope).(*OrmBuilder)
 }
 
 // pluckScopeRawUser is pluckUser behind a mounted selectRaw('name') scope (pluckSelectRawScope).

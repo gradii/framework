@@ -29,7 +29,7 @@ func NewToSql(query *OrmBuilder, log log.Log, raw bool) *ToSql {
 }
 
 func (r *ToSql) Count() string {
-	query := r.query.buildConditions()
+	query := r.query.bindConnection()
 
 	statement, bindings, err := query.compileAggregate("count", nil)
 
@@ -37,11 +37,7 @@ func (r *ToSql) Count() string {
 }
 
 func (r *ToSql) Create(value any) string {
-	// The value names the table and carries the primary key, exactly as it does when Create runs, so
-	// the model has to be resolved before the statement is compiled. Without it the insert renders
-	// "insert into <nil>", and the auto-increment column cannot be recognised either, so a zero key
-	// stays in the column list.
-	query := r.query.withDest(value).buildConditions()
+	query := r.query.forTarget(value)
 
 	records, err := query.insertRecords(value)
 	if err != nil {
@@ -54,28 +50,31 @@ func (r *ToSql) Create(value any) string {
 }
 
 func (r *ToSql) Delete(dests ...any) string {
-	var query *OrmBuilder
+	var (
+		origModel = r.query.model
+		dest      any
+		query     *OrmBuilder
+	)
 
 	if len(dests) > 0 {
-		query = r.query.withDest(dests[0]).buildConditions()
+		dest = dests[0]
+		query = r.query.forTarget(dest)
 	} else {
-		query = r.query.buildConditions()
+		query = r.query.bindConnection()
 	}
 
-	// A soft-delete model is not removed: the statement the ORM runs is the update that stamps the
-	// deleted_at column, built from the same assignments the executing path builds.
 	if column, ok := query.softDeleteColumn(); ok {
 		assignments, err := query.updateAssignments(map[string]any{column: query.softDeleteValue()})
 		if err != nil {
 			return r.render("", nil, err)
 		}
 
-		statement, bindings, err := query.compileSoftDeleteUpdate(assignments)
+		statement, bindings, err := query.compileSoftDeleteUpdateWith(assignments, origModel, dest)
 
 		return r.render(statement, bindings, err)
 	}
 
-	statement, bindings, err := query.compileDelete()
+	statement, bindings, err := query.compileDeleteWith(origModel, dest)
 
 	return r.render(statement, bindings, err)
 }
@@ -83,10 +82,10 @@ func (r *ToSql) Delete(dests ...any) string {
 func (r *ToSql) Find(dest any, conds ...any) string {
 	var query *OrmBuilder
 	if len(conds) == 0 {
-		query = r.query.withDest(dest).buildConditions()
+		query = r.query.forTarget(dest)
 	} else {
-		query = r.query.withDest(dest).buildConditions().cloneOwned()
-		query = query.withFindConditions(conds)
+		query = r.query.forTarget(dest).cloneOwned()
+		query = query.withFindConditionsFor(dest, conds)
 		if isScalarFindKey(conds) {
 			query.query.Limit(1)
 		}
@@ -98,9 +97,9 @@ func (r *ToSql) Find(dest any, conds ...any) string {
 }
 
 func (r *ToSql) First(dest any) string {
-	query := r.query.withDest(dest).buildConditions().cloneOwned()
+	query := r.query.forTarget(dest).cloneOwned()
 	query.query.Limit(1)
-	query = query.withScopesApplied()
+	query = query.applyScopes()
 
 	statement, bindings, err := query.compileSelect()
 
@@ -108,15 +107,20 @@ func (r *ToSql) First(dest any) string {
 }
 
 func (r *ToSql) ForceDelete(dests ...any) string {
-	var query *OrmBuilder
+	var (
+		origModel = r.query.model
+		dest      any
+		query     *OrmBuilder
+	)
 
 	if len(dests) > 0 {
-		query = r.query.withDest(dests[0]).buildConditions()
+		dest = dests[0]
+		query = r.query.forTarget(dest)
 	} else {
-		query = r.query.buildConditions()
+		query = r.query.bindConnection()
 	}
 
-	statement, bindings, err := query.compileForceDelete()
+	statement, bindings, err := query.compileForceDeleteWith(origModel, dest)
 
 	return r.render(statement, bindings, err)
 }
@@ -127,22 +131,11 @@ func (r *ToSql) Get(dest any) string {
 }
 
 func (r *ToSql) Pluck(column string, dest any) string {
-	// dest names the model the plucked column belongs to, exactly as it does when the ORM runs
-	// Pluck through the model: without it the select compiles with no FROM clause.
-	//
-	// The mounted scopes are folded in before the onceWithColumns decision, the way pluck() reads
-	// through toBase() (applyScopes()->getQuery()): a scope's select()/selectRaw() is already in
-	// the columns when the decision runs, so the preview reports `select name from "users"` for a
-	// selectRaw('name') scope and `select "name" from "users"` for a select('name') scope (oracle,
-	// illuminate/database v12.55.1, executed against sqlite).
-	query := r.query.withDest(dest).buildConditions().withScopesApplied()
+	query := r.query.forTarget(dest).applyScopes()
 	if query.owned {
-		query = query.buildConditions()
+		query = query.bindConnection()
 	}
 
-	// pluck() is forwarded to the Eloquent builder in Laravel, which writes its own select list —
-	// or keeps the caller's — so neither relation read's aliases are appended (the oracle measures
-	// `select "email" from "users" inner join "friends" ...` for a many-to-many read).
 	query = query.withoutThroughReadSelect().withoutPivotReadSelect()
 
 	statement, bindings, err := query.compileOnceWithColumns([]any{column})
@@ -151,10 +144,9 @@ func (r *ToSql) Pluck(column string, dest any) string {
 }
 
 func (r *ToSql) Save(dest any) string {
+	origModel := r.query.model
 	if databaseorm.GetID(dest) == nil {
-		// Same resolution as Create: the insert branch of Save needs the model to name the table and
-		// to recognise the auto-increment column.
-		query := r.query.withDest(dest).buildConditions()
+		query := r.query.forTarget(dest)
 
 		records, err := query.insertRecords(dest)
 		if err != nil {
@@ -166,9 +158,7 @@ func (r *ToSql) Save(dest any) string {
 		return r.render(statement, bindings, err)
 	}
 
-	// A model that carries a key is updated by that key, with the columns Save writes (see
-	// saveAssignments): the statement Save runs.
-	query := r.query.withDest(dest).buildConditions()
+	query := r.query.forTarget(dest)
 
 	assignments, err := query.saveAssignments(dest)
 	if err != nil {
@@ -179,15 +169,13 @@ func (r *ToSql) Save(dest any) string {
 		return ""
 	}
 
-	statement, bindings, err := query.compileUpdateScoped(assignments, true)
+	statement, bindings, err := query.compileUpdateScoped(assignments, origModel, dest, true)
 
 	return r.render(statement, bindings, err)
 }
 
 func (r *ToSql) Sum(column string, dest any) string {
-	// dest names the model the summed column belongs to, exactly as it does when the ORM runs Sum
-	// through the model: without it the aggregate compiles with no FROM clause.
-	query := r.query.withDest(dest).buildConditions()
+	query := r.query.forTarget(dest)
 
 	statement, bindings, err := query.compileAggregate("sum", []any{column})
 
@@ -199,7 +187,7 @@ func (r *ToSql) Update(column any, value ...any) string {
 		return ""
 	}
 
-	query := r.query.buildConditions()
+	query := r.query.bindConnection()
 
 	values := column
 	if name, ok := column.(string); ok && len(value) > 0 {
@@ -211,7 +199,7 @@ func (r *ToSql) Update(column any, value ...any) string {
 		return r.render("", nil, err)
 	}
 
-	statement, bindings, err := query.compileUpdateScoped(assignments, false)
+	statement, bindings, err := query.compileUpdateScoped(assignments, query.model, nil, false)
 
 	return r.render(statement, bindings, err)
 }

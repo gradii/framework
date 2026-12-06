@@ -142,7 +142,6 @@ func newPivotTestBuilder(t *testing.T, affected int64) (*databasegorm.OrmBuilder
 		nil,
 		nil,
 		nil,
-		&databasegorm.Conditions{},
 		nil,
 		components,
 	)

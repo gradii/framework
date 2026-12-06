@@ -25,7 +25,7 @@ func (insertKeyEntity) TableName() string { return "insert_key_entities" }
 // only when the key attribute is set, so an unset key is left for the database to fill in. The old
 // path dropped the column only for integer keys, so a string key went out as an empty string.
 func TestInsertRecordsOmitsAnUnsetStringPrimaryKey(t *testing.T) {
-	query := compiledQuery(t, &insertKeyEntity{}, Conditions{})
+	query := compiledQuery(t, &insertKeyEntity{})
 
 	records, err := query.insertRecords(&insertKeyEntity{Name: "unset-key"})
 	assert.NoError(t, err)
@@ -38,7 +38,7 @@ func TestInsertRecordsOmitsAnUnsetStringPrimaryKey(t *testing.T) {
 
 // A key the developer did assign stays in the row, whatever its type.
 func TestInsertRecordsKeepsASetStringPrimaryKey(t *testing.T) {
-	query := compiledQuery(t, &insertKeyEntity{}, Conditions{})
+	query := compiledQuery(t, &insertKeyEntity{})
 
 	records, err := query.insertRecords(&insertKeyEntity{ID: "01AN4Z07BY79KA1307SR9X4MV3", Name: "set-key"})
 	assert.NoError(t, err)
@@ -85,7 +85,8 @@ func newPostgresKeyQuery(t *testing.T, model any) (*OrmBuilder, *recordingSQLDri
 	sqlDB := sql.OpenDB(recordingConnector{driver: recordDriver})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: model}
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "PostgreSQL"}, sqlDB, nil, nil, nil, nil, nil)
+	q.model = model
 
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "PostgreSQL"}, sqlDB, nil, nil, nil, nil, &conditions, nil), recordDriver
+	return q, recordDriver
 }

@@ -36,7 +36,7 @@ const defaultEagerLoadChunkSize = 1000
 // left in place, mirroring Eloquent's eagerLoadRelations, so reusing a query still eager-loads its
 // relations on subsequent reads.
 func (r *OrmBuilder) applyEagerLoads(dest any) error {
-	if len(r.conditions.eagerLoad) == 0 {
+	if len(r.eagerLoad) == 0 {
 		return nil
 	}
 	parents, err := collectEagerParents(dest)
@@ -46,7 +46,7 @@ func (r *OrmBuilder) applyEagerLoads(dest any) error {
 	if len(parents) == 0 {
 		return nil
 	}
-	return r.runEagerLoads(parents, r.conditions.eagerLoad)
+	return r.runEagerLoads(parents, r.eagerLoad)
 }
 
 // runEagerLoads iterates the eager-load entries and dispatches each top-level relation to its
@@ -127,7 +127,12 @@ func (r *OrmBuilder) loadHasOneOrMany(parents []reflect.Value, parentModel any, 
 	// The column is named without quotes: the compiler quotes each segment itself, and a name that
 	// arrived already quoted would be quoted a second time.
 	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
-		return r.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.ForeignColumn, chunk)
+		col := desc.RelatedTable + "." + ref.ForeignColumn
+		if !isMany {
+			return r.eagerOneChild(desc.RelatedTable, col, chunk, "", "")
+		}
+
+		return r.relatedChild(desc.RelatedTable, col, chunk)
 	})
 	if err != nil {
 		return err
@@ -243,8 +248,14 @@ func (r *OrmBuilder) loadMorph(parents []reflect.Value, parentModel any, desc *r
 	// shaped like. Both columns are named without quotes: the compiler quotes each segment itself,
 	// and a name that arrived already quoted would be quoted a second time.
 	rows, err := r.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
-		return r.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.ForeignColumn, chunk).
-			Where(desc.RelatedTable+"."+desc.MorphTypeColumn, desc.MorphValue).(*OrmBuilder)
+		fkCol := desc.RelatedTable + "." + ref.ForeignColumn
+		morphCol := desc.RelatedTable + "." + desc.MorphTypeColumn
+		if !isMany {
+			return r.eagerOneChild(desc.RelatedTable, fkCol, chunk, morphCol, desc.MorphValue)
+		}
+
+		return r.relatedChild(desc.RelatedTable, fkCol, chunk).
+			Where(morphCol, desc.MorphValue).(*OrmBuilder)
 	})
 	if err != nil {
 		return err
@@ -396,7 +407,7 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 						child = scoped
 					}
 				}
-				if constrain != nil && child.conditions.err == nil && (child.query == nil || child.query.Error() == nil) {
+				if constrain != nil && child.err() == nil {
 					if scoped, ok := ormBuilderOf(constrain(child)); ok {
 						child = scoped
 					}
@@ -407,7 +418,7 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		}
 		rows, qerr := r.runChunkedRelatedQueryCompiledWithPost(b.keys, bucketDesc, entry, parentModel, func(chunk []any) *OrmBuilder {
 			child := r.relatedChild(relatedTable, relatedTable+"."+ownerKey, chunk)
-			child.conditions.model = bucketDesc.RelatedModel
+			child.model = bucketDesc.RelatedModel
 			switch {
 			case desc.MorphOnlyTrashed:
 				child = child.OnlyTrashed().(*OrmBuilder)
@@ -616,7 +627,7 @@ func (r *OrmBuilder) many2ManyJoinFragment(desc *relationDescriptor) string {
 func (r *OrmBuilder) many2ManyEagerChild(desc *relationDescriptor, chunk []any, plan *pivotHydrationPlan, isMorph bool) *OrmBuilder {
 	child := r.relatedChild(desc.RelatedTable, desc.PivotTable+"."+desc.PivotParentRef.ForeignColumn, chunk)
 	child.query.JoinRaw(r.many2ManyJoinFragment(desc), nil, "inner")
-	child.conditions.pivotRead = &pivotReadConfig{
+	child.ensureRelationState().pivot = &pivotReadConfig{
 		relatedTable:    desc.RelatedTable,
 		relatedKey:      desc.PivotRelatedRef.PrimaryColumn,
 		pivotTable:      desc.PivotTable,
@@ -660,12 +671,6 @@ func (r *OrmBuilder) runChunkedMany2ManyQueryCompiled(keys []any, desc *relation
 // model's declared Pivot field — and collected with the parent key the pivot parent key's alias
 // carries.
 func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any) ([]reflect.Value, []string, error) {
-	child = child.flushWheres()
-
-	// Bind the related model before running OnQuery and the caller's callback — mirroring Laravel's
-	// Relation::noConstraints starting from $related->newQuery() — so model-dependent methods like
-	// WithCount / WhereKey work inside eager callbacks while SoftDeletingScope still evaluates at
-	// compile time and honours any RemoveScope / WithTrashed the callbacks record.
 	if desc.RelatedModel != nil {
 		child = child.Model(desc.RelatedModel).(*OrmBuilder)
 	}
@@ -767,15 +772,20 @@ func (r *OrmBuilder) loadThrough(parents []reflect.Value, parentModel any, desc 
 	// so explicit Select / `:columns` need not carry `desc.SecondKey` and soft-deleted or
 	// callback-filtered through rows cannot leak across parents.
 	buildRelatedChild := func(chunk []any) *OrmBuilder {
-		child := r.relatedChild(desc.RelatedTable, desc.ThroughTable+"."+desc.FirstKey, chunk)
-		child.query.JoinRaw(r.throughJoinFragment(desc), nil, "inner")
-		child.conditions.throughRead = &throughReadConfig{
-			relatedTable: desc.RelatedTable,
-			throughTable: desc.ThroughTable,
-			firstKey:     desc.FirstKey,
+		col := desc.ThroughTable + "." + desc.FirstKey
+		var child *OrmBuilder
+		if !isMany {
+			child = r.eagerOneChild(desc.RelatedTable, col, chunk, "", "")
+		} else {
+			child = r.relatedChild(desc.RelatedTable, col, chunk)
 		}
-		child.conditions.throughSoftDeleteTable = desc.ThroughTable
-		child.conditions.throughSoftDeleteColumn = throughSoftDeleteColumn(desc)
+		child.query.JoinRaw(r.throughJoinFragment(desc), nil, "inner")
+		child.ensureRelationState().through = &throughReadConfig{
+			relatedTable:     desc.RelatedTable,
+			throughTable:     desc.ThroughTable,
+			firstKey:         desc.FirstKey,
+			softDeleteColumn: throughSoftDeleteColumn(desc),
+		}
 
 		return child
 	}
@@ -854,7 +864,7 @@ func throughKeyFromRow(row map[string]any) any {
 }
 
 func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) (*OrmBuilder, string, []any, error) {
-	child = child.flushWheres()
+	eg := child.takeEagerConstraint()
 
 	if desc.RelatedModel != nil {
 		child = child.Model(desc.RelatedModel).(*OrmBuilder)
@@ -867,7 +877,11 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 	}
 
 	joined := false
-	if cfg := child.conditions.oneOfMany; cfg != nil {
+	if cfg := child.oneOfMany(); cfg != nil {
+		if eg != nil {
+			child.ensureRelationState().eager = eg
+			eg = nil
+		}
 		join, args, err := r.oneOfManyJoin(child, desc, cfg, nil, false)
 		if err != nil {
 			return nil, "", nil, err
@@ -881,13 +895,24 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 		child.query.SelectRaw(r.ident(desc.RelatedTable, "*"), nil)
 	}
 
+	// Mirror Eloquent's Builder::eagerLoadRelation():
+	//   $relation = $this->getRelation($name);
+	//   $relation->addEagerConstraints($models);
+	//   $constraints($relation);
+	// When the relation definition is not one-of-many, addEagerConstraints writes the IN filter
+	// onto the outer query before the With() callback runs.
+	if eg != nil {
+		child.prependEagerConstraintValue(eg)
+		eg = nil
+	}
+
 	if entry.Callback != nil {
 		if scoped, ok := ormBuilderOf(entry.Callback(r.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
 			child = scoped
 		}
 	}
 	if !joined {
-		if cfg := child.conditions.oneOfMany; cfg != nil {
+		if cfg := child.oneOfMany(); cfg != nil {
 			join, args, err := r.oneOfManyJoin(child, desc, cfg, nil, false)
 			if err != nil {
 				return nil, "", nil, err
@@ -1134,9 +1159,7 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 
 	columns := oneOfManyEffectiveColumns(desc, cfg)
 
-	// The eager loader's parent-key in-list (and a morph relation's type filter) was written when
-	// the child was built; pop it so the innermost subquery re-states it.
-	eagerKeys, eagerMorph := builder.takeEagerOneOfManyConstraints(desc)
+	eager := builder.takeEagerConstraint()
 
 	// Build the levels innermost first; every level is aliased with the relation name, the way
 	// Laravel's ofMany chains them.
@@ -1242,20 +1265,13 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 		copyOneOfManyClosureClauses(sub, constrained)
 
 		if i == 0 {
-			if eagerKeys != nil {
-				// Eloquent's addEagerConstraints writes the parent-key in-list into the aggregate
-				// subquery (getRelationQuery is the subquery for a one-of-many relation).
-				// Relation::whereInMethod inlines the keys through whereIntegerInRaw only when the
-				// parent key is an integer; a string-keyed parent (UUID) keeps its bindings, so the
-				// subquery reads `in (?, ?)` with the keys bound (oracle, sqlite). A morph relation's
-				// type filter follows the in-list (oracle: `where "logos"."logoable_id" in (1, 2)
-				// and "logos"."logoable_type" = ?`).
-				if allIntegerKeys(eagerKeys) {
-					sub.WhereIntegerInRaw(inListCol, eagerKeys, core.BooleanAnd, false)
+			if eager != nil {
+				if allIntegerKeys(eager.keys) {
+					sub.WhereIntegerInRaw(inListCol, eager.keys, core.BooleanAnd, false)
 				} else {
-					sub.WhereIn(inListCol, eagerKeys, core.BooleanAnd, false)
+					sub.WhereIn(inListCol, eager.keys, core.BooleanAnd, false)
 				}
-				if eagerMorph {
+				if eager.morphColumn != "" {
 					sub.WhereRaw(r.ident(desc.RelatedTable, desc.MorphTypeColumn)+" = ?", []any{desc.MorphValue}, core.BooleanAnd)
 				}
 			}
@@ -1303,13 +1319,8 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 		// /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s2: `where ("title" = ? or "title" = ? and "p"."u_id" = ? and
 		// "p"."u_id" is not null) and "p"."deleted_at" is null`).
 		if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
-			r.applySubqueryScopeGrouped(sub, func() {
-				r.applySubquerySoftDelete(sub, desc.RelatedTable, desc.RelatedModel, removals)
-			})
+			r.applySubquerySoftDelete(sub, desc.RelatedTable, desc.RelatedModel, removals)
 		}
-		// Keep cfg.removals's SoftDeletableHasManyThrough out of applySubqueryMountedScopes's
-		// initial removal set unless the closure itself removed it, so a pre-OfMany removal does not
-		// leak through updatedRemovals into level i > 0 when mounted scopes are present.
 		scopeRemovals := removals
 		if !constrainedRemovals.removes(contractsorm.SoftDeletableHasManyThrough) {
 			scopeRemovals.names = dropScopeName(scopeRemovals.names, contractsorm.SoftDeletableHasManyThrough)
@@ -1319,16 +1330,6 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 			return "", nil, err
 		}
 
-		// A soft-deletable through model's predicate reaches every aggregate level too, after the
-		// related model's: each level performs the through join, so the through table is filtered
-		// there the way performJoin's named scope filters the relation read (oracle,
-		// /tmp/r10/through_softdelete_probe.php N9/N10 - the through predicate sits in the
-		// aggregate subquery and on the outer query).
-		//
-		// Only a level above the innermost answers to the closure's removal of that scope:
-		// addOneOfManySubQueryConstraints registers it there before the closure runs, while the
-		// innermost level's addConstraints registers it again after the closure, so it stays
-		// (oracle, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/review_through_probe.php t3, t4).
 		var throughRemovals subqueryScopeRemovals
 		if i > 0 {
 			throughRemovals = constrainedRemovals
@@ -1337,9 +1338,7 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 			}
 		}
 		if !mountsScopeName(mountedScopes, contractsorm.SoftDeletableHasManyThrough) {
-			r.applySubqueryScopeGrouped(sub, func() {
-				r.applySubqueryThroughSoftDelete(sub, desc.ThroughTable, desc.ThroughModel, throughRemovals)
-			})
+			r.applySubqueryThroughSoftDelete(sub, desc.ThroughTable, desc.ThroughModel, throughRemovals)
 		}
 
 		levelSQL, levelArgs = sub.ToSelectSQL()
@@ -1356,17 +1355,6 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 	on = append(on, outerJoinTail...)
 
 	return fmt.Sprintf("(%s) as %s on %s", levelSQL, r.tableRef(alias), strings.Join(on, " and ")), levelArgs, nil
-}
-
-// applySubqueryScopeGrouped runs apply - one scope's predicate written onto a subquery - the way
-// Eloquent's callScope does: when it added wheres, the wheres before them and the ones it added are
-// each wrapped in one nested group if they carry an "or" connector (addNewWheresWithinGroupIn).
-func (r *OrmBuilder) applySubqueryScopeGrouped(sub *querybuilder.Builder, apply func()) {
-	originalWhereCount := len(sub.State().Wheres)
-	apply()
-	if len(sub.State().Wheres) > originalWhereCount {
-		addNewWheresWithinGroupIn(sub, originalWhereCount)
-	}
 }
 
 // oneOfManyEffectiveColumns is the configuration's columns with the related model's key appended
@@ -1548,7 +1536,7 @@ func (r *OrmBuilder) oneOfManyConstraintQuery(desc *relationDescriptor, cfg *one
 	// subquery's columns already seeded, so calls that inspect the model or existing select list -
 	// whereKey, whereKeyNot, withCount, withExists - resolve directly against that state.
 	constrained := r.fresh()
-	constrained.conditions.model = desc.RelatedModel
+	constrained.model = desc.RelatedModel
 	if seedSelect != "" {
 		constrained.query.SelectRaw(seedSelect, nil)
 	}
@@ -1561,15 +1549,7 @@ func (r *OrmBuilder) oneOfManyConstraintQuery(desc *relationDescriptor, cfg *one
 		}
 	}
 
-	constrained = constrained.flushWheres()
-	if constrained.conditions.err != nil {
-		return nil, constrained.conditions.err
-	}
-	// The query builder records what it rejects - an illegal operator and value pair, a having
-	// against null - on itself rather than on the ORM conditions; Laravel throws for those when the
-	// closure runs, so every path that reads the relation fails (oracle,
-	// /Users/dog/.claude/jobs/013c27a0/tmp/ofm/regression_select_probe.php builder_error).
-	if err := constrained.query.Error(); err != nil {
+	if err := constrained.err(); err != nil {
 		return nil, err
 	}
 	if err := finishSubqueryScope(constrained, desc.RelatedTable, desc.RelatedModel); err != nil {
@@ -1579,64 +1559,37 @@ func (r *OrmBuilder) oneOfManyConstraintQuery(desc *relationDescriptor, cfg *one
 	return constrained, nil
 }
 
-// takeEagerOneOfManyConstraints pops the constraints the eager loader wrote when it built the child
-// — the parent-key in-list, and the morph-type filter that follows it for a morph relation — and
-// returns them, so the join can re-state them inside the innermost aggregate subquery the way
-// Laravel's addEagerConstraints writes through getRelationQuery. Only the loader's own leading
-// clauses are touched: the in-list must be the child's first where clause and name the column the
-// relation constrains — the related foreign key, or the through key for a through relation — and
-// every value must bind one-to-one (a subquery value list is left alone).
-func (b *OrmBuilder) takeEagerOneOfManyConstraints(desc *relationDescriptor) (keys []any, morphType bool) {
-	var inListColumn string
-	switch desc.Kind {
-	case relKindHasOne, relKindMorphOne:
-		if len(desc.References) == 0 {
-			return nil, false
-		}
-		inListColumn = desc.RelatedTable + "." + desc.References[0].ForeignColumn
-	case relKindHasOneThrough:
-		inListColumn = desc.ThroughTable + "." + desc.FirstKey
-	default:
-		return nil, false
+// eagerOneChild builds a child query for a partial-capable relation kind (HasOne / MorphOne /
+// HasOneThrough) storing the chunked parent-key IN (and optional morph type) constraint in
+// relationState.eager so oneOfManyJoin consumes it into the innermost aggregate subquery while
+// plain eager loads prepend it onto the outer query.
+func (r *OrmBuilder) eagerOneChild(table, column string, values []any, morphColumn, morphValue string) *OrmBuilder {
+	child := r.fresh()
+	child.query.From(table, "")
+	child.ensureRelationState().eager = &eagerWhereInConstraint{
+		column:      column,
+		keys:        append([]any(nil), values...),
+		morphColumn: morphColumn,
+		morphValue:  morphValue,
 	}
 
-	state := b.query.State()
-	if len(state.Wheres) == 0 {
-		return nil, false
+	return child
+}
+
+func (r *OrmBuilder) prependEagerConstraintValue(eg *eagerWhereInConstraint) {
+	if eg == nil || r == nil || r.query == nil {
+		return
 	}
 
-	first := state.Wheres[0]
-	if first.Type != core.WhereInType || fmt.Sprint(first.Column) != inListColumn {
-		return nil, false
+	lead := r.query.ForSubQuery()
+	lead.WhereIn(eg.column, eg.keys, core.BooleanAnd, false)
+	if eg.morphColumn != "" {
+		lead.Where(eg.morphColumn, eg.morphValue)
 	}
 
-	bound := querybuilder.CleanBindings(first.Values)
-	if len(bound) != len(first.Values) {
-		// An expression in the list does not bind one-to-one; leave the child as it was built.
-		return nil, false
-	}
-
-	keys = append([]any(nil), first.Values...)
-	state.Wheres = state.Wheres[1:]
-	if len(state.Bindings["where"]) >= len(bound) {
-		state.Bindings["where"] = state.Bindings["where"][len(bound):]
-	} else {
-		state.Bindings["where"] = nil
-	}
-
-	if desc.Kind == relKindMorphOne && len(state.Wheres) > 0 {
-		next := state.Wheres[0]
-		if next.Type == core.WhereBasic && fmt.Sprint(next.Column) == desc.RelatedTable+"."+desc.MorphTypeColumn &&
-			fmt.Sprint(next.Value) == desc.MorphValue {
-			state.Wheres = state.Wheres[1:]
-			if len(state.Bindings["where"]) > 0 {
-				state.Bindings["where"] = state.Bindings["where"][1:]
-			}
-			morphType = true
-		}
-	}
-
-	return keys, morphType
+	state := r.query.State()
+	state.Wheres = append(append([]core.Where(nil), lead.State().Wheres...), state.Wheres...)
+	state.Bindings["where"] = append(append([]any(nil), lead.State().Bindings["where"]...), state.Bindings["where"]...)
 }
 
 // allIntegerKeys reports whether every eager key is an integer kind — the Go stand-in for the

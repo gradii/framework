@@ -232,6 +232,9 @@ func (b *Builder) RawBindings(typ string) []any { return b.State().Bindings[typ]
 // which is Arr::flatten($this->bindings): a binding that is itself a list (for example a whereIn
 // value list built from nested single-element arrays) is flattened into individual bindings.
 func (b *Builder) GetBindings() []any {
+	if b.State().RawSQLSet {
+		return cloneSlice(b.State().RawBindings)
+	}
 	var out []any
 	for _, t := range BindingTypes {
 		out = append(out, flatten(b.State().Bindings[t], 0)...)
@@ -351,6 +354,7 @@ func (b *Builder) Clone() *Builder {
 	c.State().Orders = cloneSlice(b.State().Orders)
 	c.State().Unions = cloneSlice(b.State().Unions)
 	c.State().UnionOrders = cloneSlice(b.State().UnionOrders)
+	c.State().RawBindings = cloneSlice(b.State().RawBindings)
 	c.beforeQueryCallbacks = cloneSlice(b.beforeQueryCallbacks)
 	c.afterQueryCallbacks = cloneSlice(b.afterQueryCallbacks)
 	c.insertUsingColumns = cloneSlice(b.insertUsingColumns)

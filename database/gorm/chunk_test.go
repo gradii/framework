@@ -144,9 +144,10 @@ func newChunkQueryFor(t *testing.T, model any) (*OrmBuilder, *chunkStubDriver) {
 	sqlDB := sql.OpenDB(chunkStubConnector{driver: stub})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: model}
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "mysql"}, sqlDB, nil, nil, nil, nil, nil, mysqlTestComponents())
+	q.model = model
 
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "mysql"}, sqlDB, nil, nil, nil, nil, &conditions, nil, mysqlTestComponents()), stub
+	return q, stub
 }
 
 // --- tests -----------------------------------------------------------------------------------
@@ -446,9 +447,8 @@ func newChunkScopedQuery(t *testing.T) (*OrmBuilder, *chunkStubDriver) {
 	sqlDB := sql.OpenDB(chunkStubConnector{driver: stub})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: &chunkScopedUser{}}
-
-	query := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "mysql"}, sqlDB, nil, nil, nil, nil, &conditions, nil, mysqlTestComponents())
+	query := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "mysql"}, sqlDB, nil, nil, nil, nil, nil, mysqlTestComponents())
+	query.model = &chunkScopedUser{}
 
 	return query.ApplyScope("PlainEmail", func(query contractsorm.Query) contractsorm.Query {
 		return query.Where("email", "plain")

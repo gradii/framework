@@ -97,14 +97,14 @@ func runScrCases(t *testing.T, cases []scrCase) {
 // removing the user scope by name leaves the plain read (G6).
 func TestScopeComposition_OnlyTrashedInsideAGlobalScope(t *testing.T) {
 	trashedScope := func() *OrmBuilder {
-		return compiledQuery(t, &scrSrUserTrashedScope{}, Conditions{}).
+		return compiledQuery(t, &scrSrUserTrashedScope{}).
 			ApplyScope("trashedOnly", scrTrashedOnlyScope).(*OrmBuilder)
 	}
 
 	runScrCases(t, []scrCase{
 		{"G1 scope calls onlyTrashed", trashedScope().Where("email", "a"), `select * from "sr_users" where "email" = ? and "sr_users"."deleted_at" is null and "sr_users"."deleted_at" is not null`, []any{"a"}},
-		{"G2 onlyTrashed between the scope's own wheres", compiledQuery(t, &scrSrUserTrashedMidScope{}, Conditions{}).ApplyScope("activeTrashed", scrActiveTrashedScope).(*OrmBuilder).Where("email", "a").OrWhere("email", "b"), `select * from "sr_users" where ("email" = ? or "email" = ?) and "sr_users"."deleted_at" is null and "active" = ? and "sr_users"."deleted_at" is not null and "id" = ?`, []any{"a", "b", 1, 9}},
-		{"G3 onlyTrashed inside the scope's or-group", compiledQuery(t, &scrSrUserTrashedOrScope{}, Conditions{}).ApplyScope("orTrashed", scrOrTrashedScope).(*OrmBuilder).Where("email", "a"), `select * from "sr_users" where "email" = ? and "sr_users"."deleted_at" is null and ("active" = ? or "active" = ? and "sr_users"."deleted_at" is not null)`, []any{"a", 1, 2}},
+		{"G2 onlyTrashed between the scope's own wheres", compiledQuery(t, &scrSrUserTrashedMidScope{}).ApplyScope("activeTrashed", scrActiveTrashedScope).(*OrmBuilder).Where("email", "a").OrWhere("email", "b"), `select * from "sr_users" where ("email" = ? or "email" = ?) and "sr_users"."deleted_at" is null and "active" = ? and "sr_users"."deleted_at" is not null and "id" = ?`, []any{"a", "b", 1, 9}},
+		{"G3 onlyTrashed inside the scope's or-group", compiledQuery(t, &scrSrUserTrashedOrScope{}).ApplyScope("orTrashed", scrOrTrashedScope).(*OrmBuilder).Where("email", "a"), `select * from "sr_users" where "email" = ? and "sr_users"."deleted_at" is null and ("active" = ? or "active" = ? and "sr_users"."deleted_at" is not null)`, []any{"a", 1, 2}},
 		{"G4 caller onlyTrashed and scope onlyTrashed", trashedScope().OnlyTrashed().Where("email", "a"), `select * from "sr_users" where "sr_users"."deleted_at" is not null and "email" = ? and "sr_users"."deleted_at" is not null`, []any{"a"}},
 		{"G5 caller withTrashed and scope onlyTrashed", trashedScope().WithTrashed().Where("email", "a"), `select * from "sr_users" where "email" = ? and "sr_users"."deleted_at" is not null`, []any{"a"}},
 		{"G6 the scope removed by name", trashedScope().RemoveScope("trashedOnly").Where("email", "a"), `select * from "sr_users" where "email" = ? and "sr_users"."deleted_at" is null`, []any{"a"}},
@@ -116,7 +116,7 @@ func TestScopeComposition_OnlyTrashedInsideAGlobalScope(t *testing.T) {
 // nested group at its call position - with or, not, a scoping callback, a nested closure and an
 // onlyTrashed beside it - and the bindings keep that order.
 func TestScopeComposition_WhereHasInsideAWhereClosure(t *testing.T) {
-	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}, Conditions{}) }
+	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}) }
 
 	runScrCases(t, []scrCase{
 		{"W1 closure whereHas", sd().Where("id", 1).Where(func(q contractsorm.Query) contractsorm.Query {
@@ -166,9 +166,9 @@ func TestScopeComposition_WhereHasInsideAWhereClosure(t *testing.T) {
 // Query().Where(...).Get(&users) has - so the deferred existence clause and onlyTrashed predicate are
 // rendered then, against the destination's model (oracle W2, W12, W13).
 func TestScopeComposition_WhereClosureGroupWithTheModelFromTheDestination(t *testing.T) {
-	destOnly := func() *OrmBuilder { return compiledQuery(t, nil, Conditions{}) }
+	destOnly := func() *OrmBuilder { return compiledQuery(t, nil) }
 	compile := func(q contractsorm.Query, dest any) (string, []any) {
-		statement, bindings, err := q.(*OrmBuilder).dest(dest).compileSelect()
+		statement, bindings, err := q.(*OrmBuilder).forTarget(dest).compileSelect()
 		require.NoError(t, err)
 
 		return statement, bindings
@@ -203,7 +203,7 @@ func TestScopeComposition_WhereClosureGroupWithTheModelFromTheDestination(t *tes
 // "is null" is written for the removed scope. The relation's own default query (OnQuery) behaves
 // the same way among its own wheres, which follow the caller's closure (O6, O8).
 func TestScopeComposition_OnlyTrashedIsPositionalInsideASubquery(t *testing.T) {
-	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}, Conditions{}) }
+	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}) }
 	owner := func() *OrmBuilder { return newRelQueryWith(t, &scrOfManyOwner{}) }
 
 	runScrCases(t, []scrCase{
@@ -603,7 +603,7 @@ func TestScopeComposition_EagerThroughReadLeavesTheThroughUserScopesOut(t *testi
 // (illuminate/database v12.55.1, real sqlite):
 // /Users/dog/.claude/jobs/013c27a0/tmp/r15b-verify-probes/inherit.php -> inherit.out.
 func TestScopeComposition_WhereClosureDoesNotInheritTheParentExistenceClauses(t *testing.T) {
-	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}, Conditions{}) }
+	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}) }
 	owner := func() *OrmBuilder { return newRelQueryWith(t, &relDeepOwner{}) }
 	posts := `exists (select * from "sd_posts" where "sd_users"."id" = "sd_posts"."sd_user_id" and "sd_posts"."deleted_at" is null)`
 
@@ -694,7 +694,7 @@ func (scrTrashedScopeUser) Relations() map[string]contractsorm.Relation {
 // /Users/dog/.claude/jobs/013c27a0/tmp/r15b-verify-probes/paths.php -> paths.out (E1-E4) and
 // related_scope.php -> related_scope.out (E5-E10); the of-many rows use the port's join alias.
 func TestScopeComposition_RelatedScopeCallingOnlyTrashedInsideASubquery(t *testing.T) {
-	user := func() *OrmBuilder { return compiledQuery(t, &scrTrashedScopeUser{}, Conditions{}) }
+	user := func() *OrmBuilder { return compiledQuery(t, &scrTrashedScopeUser{}) }
 	correlate := `"sd_users"."id" = "sd_posts"."sd_user_id"`
 
 	runScrCases(t, []scrCase{

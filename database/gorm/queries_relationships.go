@@ -248,7 +248,7 @@ func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) co
 // ("foo as foo_bar"): the rename becomes the select alias verbatim, otherwise the alias is the
 // Str::snake derivation Laravel computes from name, function and column.
 func (r *OrmBuilder) WithAggregate(relation string, column any, fn string, args ...any) contractsorm.Query {
-	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
+	if r.err() != nil {
 		return r
 	}
 	if relation == "" {
@@ -259,7 +259,7 @@ func (r *OrmBuilder) WithAggregate(relation string, column any, fn string, args 
 }
 
 func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, fn string, args []any) contractsorm.Query {
-	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
+	if r.err() != nil {
 		return r
 	}
 	if !validAggregateFn(fn) {
@@ -309,10 +309,21 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 	var (
 		existsSQL      string
 		existsBindings []any
+		subSQL         string
+		subBindings    []any
 	)
 	if fn == "exists" {
 		existsSQL, existsBindings = inner.ToSelectSQL()
 		if err := inner.Error(); err != nil {
+			return r.withError(err)
+		}
+	} else {
+		var subErr error
+		subSQL, subBindings, subErr = eff.query.CreateSub(inner)
+		if subErr != nil {
+			return r.withError(subErr)
+		}
+		if err := eff.err(); err != nil {
 			return r.withError(err)
 		}
 	}
@@ -325,21 +336,8 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 
 	if fn == "exists" {
 		r.query.SelectRaw(existsSelectExpression(eff.dbConfig.Driver, existsSQL, eff.ident(alias)), existsBindings)
-	} else if eff != r {
-		prevSelectLen := len(eff.query.Selects())
-		prevBindingLen := len(eff.query.State().Bindings["select"])
-		eff.query.SelectSub(inner, alias)
-		if err := eff.err(); err != nil {
-			return r.withError(err)
-		}
-		for _, col := range eff.query.Selects()[prevSelectLen:] {
-			r.query.SelectRaw(core.ExpressionValue(col), nil)
-		}
-		if added := eff.query.State().Bindings["select"][prevBindingLen:]; len(added) > 0 {
-			_ = r.query.AddBinding(added, "select")
-		}
 	} else {
-		r.query.SelectSub(inner, alias)
+		r.query.SelectRaw("("+subSQL+") as "+eff.query.Grammar().Wrap(alias), subBindings)
 	}
 	if err := r.query.Error(); err != nil {
 		return r.withError(err)
@@ -370,7 +368,7 @@ type withCountEntry struct {
 // callback, while a later bare name preserves an existing callback. Empty relation names are
 // forwarded to ResolveRelation and rejected, matching Laravel's withCount([”, ...]).
 func (r *OrmBuilder) WithCount(relations ...any) contractsorm.Query {
-	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
+	if r.err() != nil {
 		return r
 	}
 
@@ -413,7 +411,7 @@ func (r *OrmBuilder) WithCount(relations ...any) contractsorm.Query {
 
 	current := r
 	for _, entry := range entries {
-		if current.conditions.err != nil || (current.query != nil && current.query.Error() != nil) {
+		if current.err() != nil {
 			return current
 		}
 		if entry.invalid {
@@ -459,14 +457,14 @@ func (r *OrmBuilder) WithAvg(relation string, column any, args ...any) contracts
 // bool, so a `bool` dest field is the one that reads it on every driver; an integer field cannot
 // take PostgreSQL's boolean.
 func (r *OrmBuilder) WithExists(relations ...string) contractsorm.Query {
-	if r.conditions.err != nil || (r.query != nil && r.query.Error() != nil) {
+	if r.err() != nil {
 		return r
 	}
 
 	seen := make(map[aggregateRelationKey]struct{}, len(relations))
 	current := r
 	for _, rel := range relations {
-		if current.conditions.err != nil || (current.query != nil && current.query.Error() != nil) {
+		if current.err() != nil {
 			return current
 		}
 		name, parsedAlias := parseAggregateRelationName(rel)
@@ -498,41 +496,34 @@ func (r *OrmBuilder) With(args ...any) contractsorm.Query {
 	if err != nil {
 		return r.withError(err)
 	}
-	conditions := r.conditions
 	for _, e := range entries {
-		conditions.eagerLoad = relations.MergeEagerLoadEntry(conditions.eagerLoad, e)
+		r.eagerLoad = relations.MergeEagerLoadEntry(r.eagerLoad, e)
 	}
-	return r.setConditions(conditions)
+	return r
 }
 
-// Without removes the named relations from the eager-load list. Mirrors fedaco's
-// without(). Names must match exactly (including dot-paths, e.g. "Books.Author").
 func (r *OrmBuilder) Without(relations ...string) contractsorm.Query {
-	if len(relations) == 0 || len(r.conditions.eagerLoad) == 0 {
+	if len(relations) == 0 || len(r.eagerLoad) == 0 {
 		return r
 	}
 	drop := make(map[string]struct{}, len(relations))
 	for _, n := range relations {
 		drop[n] = struct{}{}
 	}
-	conditions := r.conditions
-	filtered := make([]eagerLoadEntry, 0, len(conditions.eagerLoad))
-	for _, e := range conditions.eagerLoad {
+	filtered := make([]eagerLoadEntry, 0, len(r.eagerLoad))
+	for _, e := range r.eagerLoad {
 		if _, omit := drop[e.Relation]; omit {
 			continue
 		}
 		filtered = append(filtered, e)
 	}
-	conditions.eagerLoad = filtered
-	return r.setConditions(conditions)
+	r.eagerLoad = filtered
+	return r
 }
 
-// WithOnly clears the eager-load list, then adds the given relations. Mirrors fedaco's
-// withOnly(). Useful when a default-scoped query has eager loads you want to override.
 func (r *OrmBuilder) WithOnly(args ...any) contractsorm.Query {
-	conditions := r.conditions
-	conditions.eagerLoad = nil
-	return r.setConditions(conditions).With(args...)
+	r.eagerLoad = nil
+	return r.With(args...)
 }
 
 // ---------------------------------------------------------------------------
@@ -552,7 +543,6 @@ func (r *OrmBuilder) queueRelationExistence(relation string, args []any, conjunc
 	// Laravel appends the exists clause to the builder's wheres at call time, so the clause sits
 	// between the wheres written before and after the call. The clause itself is rendered at compile
 	// time, when the parent model is known, so the call writes a deferred entry at its position.
-	r = r.flushWheres()
 	r.deferWhere(existenceBoolean(conjunction), &deferredWhere{relation: relationExistence{
 		relation: relation,
 		operator: op,
@@ -588,7 +578,6 @@ func (r *OrmBuilder) queueMorphExistence(relation string, types []any, args []an
 
 	// As queueRelationExistence: the morph clause is appended to the statement's wheres at call time
 	// in Laravel, so the call writes a deferred entry at its position.
-	r = r.flushWheres()
 	r.deferWhere(existenceBoolean(conjunction), &deferredWhere{relation: relationExistence{
 		relation:      relation,
 		operator:      op,
@@ -795,11 +784,7 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 		if returned, ok := applyOnPivotQueryToQuery(r.queryGrammar, scoped, desc).(*OrmBuilder); ok && returned != nil {
 			scoped = returned
 		}
-		scoped = scoped.flushWheres()
-		if scoped.conditions.err != nil {
-			return nil, "", scoped.conditions.err
-		}
-		if err := scoped.query.Error(); err != nil {
+		if err := scoped.err(); err != nil {
 			return nil, "", err
 		}
 		appendWhereClauses(builder, scoped.query)
@@ -888,7 +873,7 @@ func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, m
 // so withExists('foo') reads `exists(select * from ...)`.
 func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, column any, fn string, cb contractsorm.RelationCallback) (*querybuilder.Builder, error) {
 	parentFrom, parentQualifier := desc.ParentTable, desc.ParentTable
-	if alias := r.conditions.existenceAlias; alias != "" {
+	if alias := r.existenceAlias; alias != "" {
 		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
 	} else if from := r.aggregateFromTable(r.parentModel()); from != "" {
 		parentFrom = from
@@ -982,7 +967,7 @@ type deferredWhereScope struct {
 // deferredWhereScope is the scope a query's own where list renders against: its model (or the
 // destination's), and the self-join alias of the existence level its builder scopes.
 func (r *OrmBuilder) deferredWhereScope() deferredWhereScope {
-	return deferredWhereScope{parent: r.parentModel(), existenceAlias: r.conditions.existenceAlias}
+	return deferredWhereScope{parent: r.parentModel(), existenceAlias: r.existenceAlias}
 }
 
 // resolveDeferredWheres renders every deferred entry in builder's where list - nested groups
@@ -1690,50 +1675,29 @@ func (r *OrmBuilder) relatedChild(table string, column string, values []any) *Or
 // where its call wrote, a deferred entry rendered at the call's position by finishSubqueryScope,
 // not a scope.
 type subqueryScopeRemovals struct {
-	names          []string
-	withTrashed    bool
-	withoutTrashed bool
-	onlyTrashed    bool
+	names []string
 }
 
-// removes reports whether the named scope was removed via RemoveScope.
 func (s subqueryScopeRemovals) removes(name string) bool {
 	return slices.Contains(s.names, name)
 }
 
-// scopeRemovalsOf collects the removal state a relation callback or OnQuery left on its scoped
-// builder. A nil builder (no callback, no default query) removes nothing.
 func scopeRemovalsOf(scoped *OrmBuilder) subqueryScopeRemovals {
 	if scoped == nil {
 		return subqueryScopeRemovals{}
 	}
 
 	return subqueryScopeRemovals{
-		names:          append([]string(nil), scoped.conditions.removedScopes...),
-		withTrashed:    scoped.conditions.withTrashed,
-		withoutTrashed: scoped.conditions.withoutTrashed,
-		onlyTrashed:    scoped.conditions.onlyTrashed,
+		names: append([]string(nil), scoped.removedScopes...),
 	}
 }
 
-// merge folds other's removals into s - the closure's and the relation default's sets both apply to
-// one subquery builder in Laravel, so a name from either removes the scope and a trashed flag from
-// either governs the soft-delete predicate.
 func (s subqueryScopeRemovals) merge(other subqueryScopeRemovals) subqueryScopeRemovals {
 	s.names = append(s.names, other.names...)
-	s.withTrashed = s.withTrashed || other.withTrashed
-	s.withoutTrashed = s.withoutTrashed || other.withoutTrashed
-	s.onlyTrashed = s.onlyTrashed || other.onlyTrashed
 
 	return s
 }
 
-// applySubquerySoftDelete adds the related model's "not soft deleted" predicate inside an existence
-// subquery. Laravel applies the related model's SoftDeletingScope to the subquery, and the compiled
-// relation read (applySoftDelete) already filters deleted rows, so without this an existence check
-// would match a parent whose only related rows are soft-deleted. Only the framework's own soft-delete
-// type is handled: a related model still declaring gorm.DeletedAt is left to GORM, exactly as on every
-// other compiled path.
 func (r *OrmBuilder) applySubquerySoftDelete(builder *querybuilder.Builder, table string, model any, removals subqueryScopeRemovals) {
 	if !usesFrameworkSoftDeleteModel(model) {
 		return
@@ -1744,31 +1708,19 @@ func (r *OrmBuilder) applySubquerySoftDelete(builder *querybuilder.Builder, tabl
 		return
 	}
 
-	// The built-in soft-delete predicate is governed by WithTrashed() / WithoutTrashed() /
-	// OnlyTrashed() and RemoveScope(SoftDeletingScope) on the relation's default query or the
-	// caller's closure, just as applySoftDelete governs the main-path predicate: each of them drops
-	// it. WithoutTrashed / OnlyTrashed mirror Laravel's macros, which remove the scope and write
-	// their whereNull / whereNotNull where called; finishSubqueryScope rendered those predicates
-	// among the closure's / relation's own wheres, so nothing is written for them here.
-	if removals.onlyTrashed || removals.withoutTrashed || removals.withTrashed || removals.removes(contractsorm.SoftDeletingScope) {
+	if removals.removes(contractsorm.SoftDeletingScope) {
 		return
 	}
 
-	// A structured where, so the grammar compiles Laravel's lowercase "is null" through
-	// compileWhereNull instead of rendering a raw fragment's own casing.
-	builder.WhereNull(table+"."+column, core.BooleanAnd, false)
+	subWrap := r.fresh()
+	subWrap.query = builder
+	subWrap.owned = true
+	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
+		q.(*OrmBuilder).query.WhereNull(table+"."+column, core.BooleanAnd, false)
+		return q
+	})
 }
 
-// applySubqueryThroughSoftDelete adds a soft-deletable through model's "not soft deleted" predicate
-// inside an existence subquery. Laravel registers it as the named "SoftDeletableHasManyThrough"
-// global scope (HasOneOrManyThrough::performJoin), so - exactly as on the main path
-// (applyThroughSoftDelete) - removing that name via RemoveScope / WithTrashedParents drops
-// it, while a withTrashed()/onlyTrashed() or a SoftDeletingScope removal leaves it in place: those
-// target the related model's scope alone. Oracle (illuminate/database v12.55.1, real sqlite,
-// /tmp/g13b_v/probeC.php): the whereHas body carries `... and "tc_posts"."deleted_at" is null and
-// "tc_users"."deleted_at" is null`; withoutGlobalScopes() drops both, a
-// withoutGlobalScope('SoftDeletableHasManyThrough') drops only the through predicate, and
-// withTrashed()/withoutGlobalScope(SoftDeletingScope) keep it.
 func (r *OrmBuilder) applySubqueryThroughSoftDelete(builder *querybuilder.Builder, table string, model any, removals subqueryScopeRemovals) {
 	if !usesFrameworkSoftDeleteModel(model) {
 		return
@@ -1783,32 +1735,27 @@ func (r *OrmBuilder) applySubqueryThroughSoftDelete(builder *querybuilder.Builde
 		return
 	}
 
-	builder.WhereNull(table+"."+column, core.BooleanAnd, false)
+	subWrap := r.fresh()
+	subWrap.query = builder
+	subWrap.owned = true
+	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
+		q.(*OrmBuilder).query.WhereNull(table+"."+column, core.BooleanAnd, false)
+		return q
+	})
 }
 
-// mergeSubqueryScopes combines the builder-local scopes and removals recorded on a relation's
-// default query (OnQuery) and the caller's existence/aggregate callback for one subquery layer.
-// OnQuery runs first, so the callback's RemoveScope drops a scope OnQuery mounted, and the
-// callback's ApplyScope replaces or appends to OnQuery's mounts and clears any earlier removal of
-// that name.
 func mergeSubqueryScopes(relationScoped, callbackScoped *OrmBuilder) ([]mountedScope, subqueryScopeRemovals) {
 	var baseScopes []mountedScope
 	if relationScoped != nil {
-		baseScopes = relationScoped.conditions.scopes
+		baseScopes = relationScoped.scopes
 	}
 
 	return mergeMountedScopes(baseScopes, scopeRemovalsOf(relationScoped), callbackScoped)
 }
 
-// mergeMountedScopes folds an overlay builder's removals and mounted scopes on top of a snapshotted
-// base scope list and removal set, returning fresh slices so callers can safely reuse the base
-// across multiple aggregate levels.
 func mergeMountedScopes(baseScopes []mountedScope, baseRemovals subqueryScopeRemovals, overlay *OrmBuilder) ([]mountedScope, subqueryScopeRemovals) {
 	removals := subqueryScopeRemovals{
-		names:          append([]string(nil), baseRemovals.names...),
-		withTrashed:    baseRemovals.withTrashed,
-		withoutTrashed: baseRemovals.withoutTrashed,
-		onlyTrashed:    baseRemovals.onlyTrashed,
+		names: append([]string(nil), baseRemovals.names...),
 	}
 	scopes := append([]mountedScope(nil), baseScopes...)
 	if overlay != nil {
@@ -1817,7 +1764,7 @@ func mergeMountedScopes(baseScopes []mountedScope, baseRemovals subqueryScopeRem
 		for _, name := range cbRemovals.names {
 			scopes = removeMountedScope(scopes, name)
 		}
-		for _, mounted := range overlay.conditions.scopes {
+		for _, mounted := range overlay.scopes {
 			if mounted.remounted {
 				scopes = removeMountedScope(scopes, mounted.name)
 			}
@@ -1829,11 +1776,6 @@ func mergeMountedScopes(baseScopes []mountedScope, baseRemovals subqueryScopeRem
 	return scopes, removals
 }
 
-// applySubqueryMountedScopes runs the builder-local scopes mounted on this subquery layer directly
-// against builder, in mount order, after the built-in soft-delete predicate. Each scope runs on an
-// OrmBuilder wrapping builder with relatedModel and selfAlias so its wheres, deferred OnlyTrashed /
-// WhereHas entries, and boolean regrouping (addNewWheresWithinGroup) all operate on the full
-// subquery builder with no incremental where-slice copying.
 func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, table string, relatedModel any, selfAlias string, scopes []mountedScope, removals subqueryScopeRemovals) (*querybuilder.Builder, subqueryScopeRemovals, error) {
 	if len(scopes) == 0 {
 		return builder, removals, nil
@@ -1845,70 +1787,51 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 
 	subQuery := r.fresh()
 	subQuery.query = builder
-	subQuery.conditions.model = relatedModel
-	subQuery.conditions.existenceAlias = selfAlias
-	subQuery.conditions.scopes = append([]mountedScope(nil), scopes...)
-	subQuery.conditions.removedScopes = append([]string(nil), removals.names...)
-	subQuery.conditions.withTrashed = removals.withTrashed
-	subQuery.conditions.withoutTrashed = removals.withoutTrashed
-	subQuery.conditions.onlyTrashed = removals.onlyTrashed
-	subQuery.conditions.scopesApplied = true
-	subQuery.conditions.softDeleteScopeApplied = true
+	subQuery.model = relatedModel
+	subQuery.existenceAlias = selfAlias
+	subQuery.scopes = append([]mountedScope(nil), scopes...)
+	subQuery.removedScopes = append([]string(nil), removals.names...)
+	subQuery.scopesApplied = true
 
 	for _, mounted := range scopes {
 		if subQuery.scopeRemoved(mounted.name) {
 			continue
 		}
 
-		originalWhereCount := len(subQuery.query.State().Wheres)
-
-		token := new(byte)
-		subQuery.scopeLineage = token
+		var scopeErr error
 		subQuery.owned = false
-		raw := mounted.scope(subQuery)
-		subQuery.owned = true
-
-		baseWhereCount := originalWhereCount
-		if returned, ok := ormBuilderOf(raw); ok && returned != nil && returned.query != nil {
-			if returned == subQuery || returned.scopeLineage == token {
-				returned.scopeLineage = nil
-			} else {
-				baseWhereCount = 0
-			}
-			subQuery.scopeLineage = nil
-			if !returned.owned {
+		subQuery = subQuery.callScope(func(q contractsorm.Query) contractsorm.Query {
+			raw := mounted.scope(q)
+			returned, ok := ormBuilderOf(raw)
+			if !ok || returned == nil || returned.query == nil {
+				returned = q.(*OrmBuilder)
+			} else if returned != q.(*OrmBuilder) && !returned.owned {
 				returned = returned.cloneOwned()
 			}
-			subQuery = returned
-		} else {
-			subQuery.scopeLineage = nil
+			if err := returned.err(); err != nil {
+				scopeErr = err
+				return returned
+			}
+			if err := returned.resolveDeferredWheres(returned.query, deferredWhereScope{
+				parent:         relatedModel,
+				trashedTable:   table,
+				existenceAlias: selfAlias,
+			}); err != nil {
+				scopeErr = err
+			}
+			return returned
+		})
+		subQuery.owned = true
+		if scopeErr != nil {
+			return nil, subqueryScopeRemovals{}, scopeErr
 		}
-
-		subQuery = subQuery.flushWheres()
-		if subQuery.conditions.err != nil {
-			return nil, subqueryScopeRemovals{}, subQuery.conditions.err
-		}
-		if err := subQuery.query.Error(); err != nil {
+		if err := subQuery.err(); err != nil {
 			return nil, subqueryScopeRemovals{}, err
-		}
-		if err := subQuery.resolveDeferredWheres(subQuery.query, deferredWhereScope{
-			parent:         relatedModel,
-			trashedTable:   table,
-			existenceAlias: selfAlias,
-		}); err != nil {
-			return nil, subqueryScopeRemovals{}, err
-		}
-
-		if len(subQuery.query.State().Wheres) > baseWhereCount {
-			subQuery.addNewWheresWithinGroup(baseWhereCount)
 		}
 	}
 
 	updatedRemovals := subqueryScopeRemovals{
-		names:          append([]string(nil), subQuery.conditions.removedScopes...),
-		withTrashed:    subQuery.conditions.withTrashed,
-		withoutTrashed: subQuery.conditions.withoutTrashed,
-		onlyTrashed:    subQuery.conditions.onlyTrashed,
+		names: append([]string(nil), subQuery.removedScopes...),
 	}
 
 	return subQuery.query, updatedRemovals, nil
@@ -1952,104 +1875,70 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 		return nil, nil
 	}
 
-	originalWhereCount := len(builder.State().Wheres)
-
 	scoped := r.fresh()
 	if seedSelect != "" {
 		setSubquerySelect(scoped.query, seedSelect)
 	} else {
 		scoped.query.Select("*")
 	}
-	scoped.conditions.model = model
-	scoped.conditions.existenceAlias = selfAlias
+	scoped.model = model
+	scoped.existenceAlias = selfAlias
 	if returned, ok := ormBuilderOf(callback(scoped)); ok && returned != nil {
 		scoped = returned
 	}
 
-	scoped = scoped.flushWheres()
-	if scoped.conditions.err != nil {
-		return nil, scoped.conditions.err
-	}
-	if err := scoped.query.Error(); err != nil {
+	if err := scoped.err(); err != nil {
 		return nil, err
 	}
-	if scoped.conditions.existenceAlias == "" {
-		scoped.conditions.existenceAlias = selfAlias
+	if scoped.existenceAlias == "" {
+		scoped.existenceAlias = selfAlias
 	}
 	if err := finishSubqueryScope(scoped, table, model); err != nil {
 		return nil, err
 	}
 
-	appendRelationScopeClauses(builder, scoped.query)
-
-	if len(builder.State().Wheres) > originalWhereCount {
-		addNewWheresWithinGroupIn(builder, originalWhereCount)
-	}
+	subWrap := r.fresh()
+	subWrap.query = builder
+	subWrap.owned = true
+	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
+		appendRelationScopeClauses(q.(*OrmBuilder).query, scoped.query)
+		return q
+	})
 
 	return scoped, nil
 }
 
-// applyOneOfManyRelationScope applies a relation's default scope to an existence subquery. A plain
-// scope contributes its where clauses, as before. A one-of-many relation instead joins the
-// aggregate subquery Laravel's ofMany builds — with the relation's of-many closure constraints
-// inside it — so the existence check is evaluated against the one-of-many rows, the way
-// HasOne::getRelationExistenceQuery merges the join before the exists runs.
-// relationScopeQuery resolves a relation's default scope without applying it: the returned query
-// holds the where clauses the caller appends after its own callback, and the join string (with its
-// bindings) is the one-of-many JOIN Laravel's ofMany installs, which the caller applies at join
-// position. The split mirrors Laravel: HasOne::getRelationExistenceQuery merges the of-many join
-// into the existence query, while mergeConstraintsFrom appends the relation's own wheres after the
-// caller's closure has run.
-//
-// table and model name the related side, as for applyRelationScope: an onlyTrashed the relation's
-// default query called writes the related model's "is not null" among its wheres at its call
-// position (Laravel's macro writes it on the relation query, and mergeConstraintsFrom carries it
-// with the relation's other wheres). Every condition the relation query carries stays on the
-// existence query, before or after OfMany; only the closures OfMany was given constrain the
-// aggregate subquery (oracle, illuminate/database v12.55.1, real sqlite, /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s7
-// WHEREHAS).
 func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, model any, selfAlias string, forbiddenAliases ...string) (*OrmBuilder, string, []any, error) {
 	if desc.OnQuery == nil {
 		return nil, "", nil, nil
 	}
 
 	scoped := r.fresh()
-	scoped.conditions.model = model
-	scoped.conditions.existenceAlias = selfAlias
+	scoped.model = model
+	scoped.existenceAlias = selfAlias
 	if returned, ok := desc.OnQuery(scoped).(*OrmBuilder); ok && returned != nil {
 		scoped = returned
 	}
 
-	if scoped.conditions.err != nil {
-		return nil, "", nil, scoped.conditions.err
-	}
-	if err := scoped.query.Error(); err != nil {
+	if err := scoped.err(); err != nil {
 		return nil, "", nil, err
 	}
-	if scoped.conditions.existenceAlias == "" {
-		scoped.conditions.existenceAlias = selfAlias
+	if scoped.existenceAlias == "" {
+		scoped.existenceAlias = selfAlias
 	}
 
-	if scoped.conditions.oneOfMany != nil {
+	if cfg := scoped.oneOfMany(); cfg != nil {
 		forbidden := make([]string, 0, len(forbiddenAliases)+1)
 		if table != "" {
 			forbidden = append(forbidden, table)
 		}
 		forbidden = append(forbidden, forbiddenAliases...)
-		join, args, err := r.oneOfManyJoin(scoped, desc, scoped.conditions.oneOfMany, nil, false, forbidden...)
+		join, args, err := r.oneOfManyJoin(scoped, desc, cfg, nil, false, forbidden...)
 		if err != nil {
-			// A failing ofMany closure must fail the statement: falling through would run the plain
-			// existence check over every related row.
 			return nil, "", nil, err
 		}
 		if join != "" {
-			// The relation query's own conditions stay on the existence query; the closures OfMany
-			// was given constrain the aggregate subquery the join builder rendered.
-			scoped = scoped.flushWheres()
-			if scoped.conditions.err != nil {
-				return nil, "", nil, scoped.conditions.err
-			}
-			if err := scoped.query.Error(); err != nil {
+			if err := scoped.err(); err != nil {
 				return nil, "", nil, err
 			}
 			if err := finishSubqueryScope(scoped, table, model); err != nil {
@@ -2060,11 +1949,7 @@ func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, 
 		}
 	}
 
-	scoped = scoped.flushWheres()
-	if scoped.conditions.err != nil {
-		return nil, "", nil, scoped.conditions.err
-	}
-	if err := scoped.query.Error(); err != nil {
+	if err := scoped.err(); err != nil {
 		return nil, "", nil, err
 	}
 	if err := finishSubqueryScope(scoped, table, model); err != nil {
@@ -2074,35 +1959,11 @@ func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, 
 	return scoped, "", nil, nil
 }
 
-// finishSubqueryScope renders what a relation scope or caller closure deferred on its own builder,
-// against the related side the subquery reads: each onlyTrashed predicate, existence clause and
-// where-closure group's entries, in place at its call position (resolveDeferredWheres, with the
-// related model as their parent and table as the onlyTrashed qualifier). Laravel wrote all of them
-// onto the subquery builder at call time - a whereHas inside a whereHas
-// callback correlates its own exists to the related table - so they lead the related model's
-// deferred scopes, which follow in the subquery. Oracle (illuminate/database v12.55.1, real sqlite,
-// /Users/dog/.claude/jobs/013c27a0/tmp/r15b-probes/oracle_sub.php S1-S5): whereHas('mids', fn => whereHas('leaves')) compiles `exists
-// (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and
-// exists (select * from "rel_deep_leaves" where "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" and
-// "rel_deep_leaves"."deleted_at" is null) and "rel_deep_mids"."deleted_at" is null and "active" =
-// ?)`, and a where closure's onlyTrashed there writes `("id" = ? and "rel_deep_mids"."deleted_at" is
-// not null)` while the subquery keeps its own "is null" - the closure's builder is the one whose
-// scope the macro removed.
-//
-// The scoped builder is a fresh query with no model of its own, so the related side is named
-// explicitly: table is the qualifier the subquery reads the related model under (the self-join alias
-// when the level aliased itself, as Laravel's getQualifiedDeletedAtColumn does after
-// getRelationExistenceQueryForSelfRelation renamed the model's table), model the related model, and
-// each onlyTrashed call writes its own predicate (oracle, illuminate/database v12.55.1, real sqlite,
-// /Users/dog/.claude/jobs/013c27a0/tmp/r15b-probes/oracle.php X1, X4, X5, X6, O6, O8:
-// whereHas('posts', fn => where('id', 1)->onlyTrashed()->where('id', 2)) compiles `exists (select *
-// from "sd_posts" where "sd_users"."id" = "sd_posts"."sd_user_id" and "id" = ? and
-// "sd_posts"."deleted_at" is not null and "id" = ?)`).
 func finishSubqueryScope(scoped *OrmBuilder, table string, model any) error {
 	return scoped.resolveDeferredWheres(scoped.query, deferredWhereScope{
 		parent:         model,
 		trashedTable:   table,
-		existenceAlias: scoped.conditions.existenceAlias,
+		existenceAlias: scoped.existenceAlias,
 	})
 }
 
@@ -2158,16 +2019,19 @@ func appendWhereClauses(dst, src *querybuilder.Builder) {
 }
 
 func (r *OrmBuilder) parentModel() any {
-	if r.conditions.model != nil {
-		return r.conditions.model
+	return r.model
+}
+
+func (r *OrmBuilder) resolveModel(dest any) any {
+	if r.model != nil {
+		return r.model
 	}
-	if r.conditions.dest != nil {
-		if m, err := modelToStruct(r.conditions.dest); err == nil && m != nil {
+	if dest != nil {
+		if m, err := modelToStruct(dest); err == nil && m != nil {
 			return m
 		}
 	}
-	// The statement's model is not consulted: it is only ever set from conditions.model, which the
-	// branches above already read.
+
 	return nil
 }
 

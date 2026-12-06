@@ -99,7 +99,6 @@ func newKeyedRelationTestBuilder(t *testing.T) (*databasegorm.OrmBuilder, *state
 		nil,
 		nil,
 		nil,
-		&databasegorm.Conditions{},
 		nil,
 		components,
 	)

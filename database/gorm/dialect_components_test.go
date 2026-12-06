@@ -24,7 +24,7 @@ func TestORMWithContextKeepsSuppliedProcessor(t *testing.T) {
 	components, err := databasedriver.ResolveQueryComponents(baseTestDialect{}, contractsdriver.GrammarOptions{Driver: "base"})
 	require.NoError(t, err)
 
-	query := NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{}, nil, nil, nil, nil, nil, nil, nil, components).
+	query := NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{}, nil, nil, nil, nil, nil, nil, components).
 		Table("users").Select("name").(*OrmBuilder)
 
 	child := query.WithContext(context.Background()).(*OrmBuilder)

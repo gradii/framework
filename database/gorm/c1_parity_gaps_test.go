@@ -200,8 +200,7 @@ func TestSelectSub_QueryArgumentsAndImmutability(t *testing.T) {
 		assert.Equal(t, []any{"news", 10}, bindings1)
 
 		// Passed subquery builder must remain completely unmutated.
-		assert.False(t, sub.conditions.scopesApplied)
-		assert.False(t, sub.conditions.softDeleteScopeApplied)
+		assert.False(t, sub.scopesApplied)
 		assert.Equal(t, origFrom, sub.query.State().From)
 		assert.Len(t, sub.query.State().Wheres, origWheresLen)
 		assert.Equal(t, origBindings, sub.query.GetBindings())
@@ -1505,7 +1504,7 @@ func TestWithoutTrashed_C1Interactions(t *testing.T) {
 			sql,
 		)
 		assert.Equal(t, []any{"news", 20}, bindings)
-		assert.False(t, sub.conditions.softDeleteScopeApplied)
+		assert.False(t, sub.scopesApplied)
 	})
 
 	t.Run("WithoutTrashed inside SelectSub closure argument preserves call position without duplicate deleted_at", func(t *testing.T) {
@@ -2251,27 +2250,27 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 
 	t.Run("WithCount and WithExists preserve the first error in multi-call chains", func(t *testing.T) {
 		qCount := newRelQueryWith(t, &c1User{}).WithCount("Missing", "Posts").(*OrmBuilder)
-		require.Error(t, qCount.conditions.err)
-		assert.ErrorIs(t, qCount.conditions.err, errors.OrmRelationNotFound)
-		assert.ErrorContains(t, qCount.conditions.err, "Missing")
+		require.Error(t, qCount.err())
+		assert.ErrorIs(t, qCount.err(), errors.OrmRelationNotFound)
+		assert.ErrorContains(t, qCount.err(), "Missing")
 		assert.Empty(t, qCount.query.State().Columns)
 		_, _, err := qCount.compileSelect()
 		assert.ErrorIs(t, err, errors.OrmRelationNotFound)
 
 		qCountBadSecond := newRelQueryWith(t, &c1User{}).WithCount("Missing", 123).(*OrmBuilder)
-		assert.ErrorIs(t, qCountBadSecond.conditions.err, errors.OrmRelationNotFound)
+		assert.ErrorIs(t, qCountBadSecond.err(), errors.OrmRelationNotFound)
 
 		qExists := newRelQueryWith(t, &c1User{}).WithExists("Missing", "Posts").(*OrmBuilder)
-		require.Error(t, qExists.conditions.err)
-		assert.ErrorIs(t, qExists.conditions.err, errors.OrmRelationNotFound)
-		assert.ErrorContains(t, qExists.conditions.err, "Missing")
+		require.Error(t, qExists.err())
+		assert.ErrorIs(t, qExists.err(), errors.OrmRelationNotFound)
+		assert.ErrorContains(t, qExists.err(), "Missing")
 		assert.Empty(t, qExists.query.State().Columns)
 	})
 
 	t.Run("WithCount without Model returns OrmQueryEmptyRelation", func(t *testing.T) {
 		q := newRelQuery(t).WithCount("Posts").(*OrmBuilder)
-		require.Error(t, q.conditions.err)
-		assert.ErrorIs(t, q.conditions.err, errors.OrmQueryEmptyRelation)
+		require.Error(t, q.err())
+		assert.ErrorIs(t, q.err(), errors.OrmQueryEmptyRelation)
 		assert.Empty(t, q.query.State().Columns)
 
 		_, _, err := q.compileSelect()

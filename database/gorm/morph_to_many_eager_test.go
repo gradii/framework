@@ -53,11 +53,10 @@ func TestLoadMorphToMany_ReadsAreCompiled(t *testing.T) {
 		// No model is attached, so the child starts from the pivot table alone and inherits none of
 		// the parent query's state — the same shape the fresh GORM session had. The morph-type
 		// predicate is the second where, which is what makes this read differ from Many2Many's.
-		assert.Nil(t, child.conditions.model)
-		assert.Nil(t, child.conditions.dest)
-		assert.False(t, child.conditions.withTrashed)
-		assert.Empty(t, child.conditions.removedScopes)
-		assert.Empty(t, child.conditions.scopes)
+		assert.Nil(t, child.model)
+		assert.Nil(t, child.onDelete)
+		assert.Empty(t, child.removedScopes)
+		assert.Empty(t, child.scopes)
 		assert.Len(t, child.query.State().Wheres, 2)
 		assert.Len(t, child.query.Selects(), 2)
 	})

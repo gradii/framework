@@ -25,8 +25,8 @@ import querybuilder "github.com/gradii/framework/database/query"
 // compileModeRawSelect), because there the builder writes or preserves its own select list without
 // the alias.
 func (r *OrmBuilder) applyThroughReadSelect(builder *querybuilder.Builder) {
-	cfg := r.conditions.throughRead
-	if cfg == nil {
+	cfg := r.throughRead()
+	if cfg == nil || cfg.suppressSelect {
 		return
 	}
 
@@ -38,22 +38,27 @@ func (r *OrmBuilder) applyThroughReadSelect(builder *querybuilder.Builder) {
 }
 
 // withoutThroughReadSelect returns a handle with the through-read select rewrite skipped for one
-// statement without deep-cloning r.query: pluck()/value()/exists() run on the Eloquent builder in
-// Laravel, which replaces or writes the select list itself, so no laravel_through_key alias is
-// appended there.
+// statement without deep-cloning r.query, while preserving through-model soft-delete metadata.
 func (r *OrmBuilder) withoutThroughReadSelect() *OrmBuilder {
-	if r.conditions.throughRead == nil {
+	cfg := r.throughRead()
+	if cfg == nil || cfg.suppressSelect {
 		return r
 	}
 	if r.owned {
-		r.conditions.throughRead = nil
+		cfgCopy := *cfg
+		cfgCopy.suppressSelect = true
+		r.relation.through = &cfgCopy
 
 		return r
 	}
 
 	shallow := *r
-	shallow.conditions.throughRead = nil
 	shallow.owned = false
+	relCopy := *r.relation
+	cfgCopy := *cfg
+	cfgCopy.suppressSelect = true
+	relCopy.through = &cfgCopy
+	shallow.relation = &relCopy
 
 	return &shallow
 }

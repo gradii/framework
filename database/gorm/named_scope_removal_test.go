@@ -51,7 +51,7 @@ func namedScopeUserScope(q contractsorm.Query) contractsorm.Query { return q.Whe
 func namedScopeQuery(t *testing.T) *OrmBuilder {
 	t.Helper()
 
-	return compiledQuery(t, &namedScopeSoftUser{}, Conditions{}).ApplyScope("nsu_scope", namedScopeUserScope).(*OrmBuilder)
+	return compiledQuery(t, &namedScopeSoftUser{}).ApplyScope("nsu_scope", namedScopeUserScope).(*OrmBuilder)
 }
 
 // namedScopeSQL compiles the model's read after applying its mounted and built-in soft-delete

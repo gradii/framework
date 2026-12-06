@@ -53,7 +53,7 @@ func dwcCompile(t *testing.T, q contractsorm.Query) (string, []any) {
 // `select * from "sd_users" where ("sd_users"."deleted_at" is not null)`. The Go form names the model
 // only inside the closure, under a Table-only query; the entry renders against the closure's model.
 func TestDeferredWhere_ClosureModelRendersOnlyTrashed(t *testing.T) {
-	q := compiledQuery(t, nil, Conditions{}).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	q := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
 		return q.Model(&scpSdUser{}).OnlyTrashed()
 	})
 
@@ -64,7 +64,7 @@ func TestDeferredWhere_ClosureModelRendersOnlyTrashed(t *testing.T) {
 
 // Oracle B1b: the closure's has('posts') correlates to the closure builder's model.
 func TestDeferredWhere_ClosureModelRendersHas(t *testing.T) {
-	q := compiledQuery(t, nil, Conditions{}).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	q := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
 		return q.Model(&scpSdUser{}).Has("Posts")
 	})
 
@@ -77,12 +77,12 @@ func TestDeferredWhere_ClosureModelRendersHas(t *testing.T) {
 // ?)`. Laravel has no onlyTrashed on a model without SoftDeletes; the port treats it as a no-op, so a
 // scope calling it before the orWhere must group exactly like the scope without it.
 func TestDeferredWhere_InertOnlyTrashedDoesNotDecideTheScopeConnector(t *testing.T) {
-	reference, referenceBindings := dwcCompile(t, compiledQuery(t, &dwcPlainOr{}, Conditions{}).
+	reference, referenceBindings := dwcCompile(t, compiledQuery(t, &dwcPlainOr{}).
 		ApplyScope("x", dwcPlainTrashedOr).(*OrmBuilder).Where("id", 1))
 	require.Equal(t, `select * from "plain_users" where "id" = ? or ("id" = ?)`, reference)
 	require.Equal(t, []any{1, 6}, referenceBindings)
 
-	statement, bindings := dwcCompile(t, compiledQuery(t, &dwcPlainOnlyTrashedOr{}, Conditions{}).
+	statement, bindings := dwcCompile(t, compiledQuery(t, &dwcPlainOnlyTrashedOr{}).
 		ApplyScope("x", dwcOnlyTrashedOr).(*OrmBuilder).Where("id", 1))
 	assert.Equal(t, reference, statement)
 	assert.Equal(t, referenceBindings, bindings)
@@ -92,13 +92,13 @@ func TestDeferredWhere_InertOnlyTrashedDoesNotDecideTheScopeConnector(t *testing
 // closures carries the same clause and bindings twice ([1,1]).
 func TestDeferredWhere_SharedPayloadRendersOncePerStatement(t *testing.T) {
 	n := 0
-	pre := compiledQuery(t, &scpSdUser{}, Conditions{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	pre := compiledQuery(t, &scpSdUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
 		n++
 
 		return q.Where("id", n)
 	})
 
-	q := compiledQuery(t, &scpSdUser{}, Conditions{}).
+	q := compiledQuery(t, &scpSdUser{}).
 		Where(func(contractsorm.Query) contractsorm.Query { return pre }).
 		Where(func(contractsorm.Query) contractsorm.Query { return pre })
 
@@ -113,7 +113,7 @@ func TestDeferredWhere_SharedPayloadRendersOncePerStatement(t *testing.T) {
 // placeholder count has to match the binding count.
 func TestDeferredWhere_SharedPayloadKeepsPlaceholdersAndBindingsAligned(t *testing.T) {
 	m := 0
-	pre := compiledQuery(t, &scpSdUser{}, Conditions{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	pre := compiledQuery(t, &scpSdUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
 		m++
 		ids := make([]any, m)
 		for i := range ids {
@@ -123,7 +123,7 @@ func TestDeferredWhere_SharedPayloadKeepsPlaceholdersAndBindingsAligned(t *testi
 		return q.WhereIn("id", ids)
 	})
 
-	q := compiledQuery(t, &scpSdUser{}, Conditions{}).
+	q := compiledQuery(t, &scpSdUser{}).
 		Where(func(contractsorm.Query) contractsorm.Query { return pre }).
 		Where(func(contractsorm.Query) contractsorm.Query { return pre })
 
@@ -169,7 +169,7 @@ func (dwcPlain) TableName() string { return "plain_users" }
 // reused Table query previewed into a plain projection first must not lose that predicate when a
 // scope adds OnlyTrashed: no decision may be made against the earlier read's destination.
 func TestDeferredWhere_EarlierDestinationDoesNotPruneOnlyTrashed(t *testing.T) {
-	q := compiledQuery(t, nil, Conditions{}).Table("sd_users")
+	q := compiledQuery(t, nil).Table("sd_users")
 	_ = q.ToSql().Get(&[]dwcProjection{})
 	q = q.Scopes(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() })
 
@@ -180,7 +180,7 @@ func TestDeferredWhere_EarlierDestinationDoesNotPruneOnlyTrashed(t *testing.T) {
 // Oracle F2: Node::whereHas('children', fn ($q) => $q->onlyTrashed()) filters the self-join alias. A
 // slice-shaped model on the callback query names the same table, so the alias is kept.
 func TestDeferredWhere_SliceModelKeepsTheSelfJoinAlias(t *testing.T) {
-	q := compiledQuery(t, &dwcNode{}, Conditions{}).WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
+	q := compiledQuery(t, &dwcNode{}).WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
 		return q.Model(&[]dwcNode{}).OnlyTrashed()
 	})
 
@@ -192,13 +192,13 @@ func TestDeferredWhere_SliceModelKeepsTheSelfJoinAlias(t *testing.T) {
 // The closure's model counts whenever the closure sets it, before or after its OnlyTrashed / Has call
 // (oracle B1c/B1b shapes).
 func TestDeferredWhere_ClosureModelSetAfterTheCall(t *testing.T) {
-	trashed := compiledQuery(t, nil, Conditions{}).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	trashed := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
 		return q.OnlyTrashed().Model(&scpSdUser{})
 	})
 	statement, _ := dwcCompile(t, trashed)
 	assert.Equal(t, `select * from "sd_users" where ("sd_users"."deleted_at" is not null)`, statement)
 
-	has := compiledQuery(t, nil, Conditions{}).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	has := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
 		return q.Has("Posts").Model(&scpSdUser{})
 	})
 	statement, _ = dwcCompile(t, has)
@@ -211,11 +211,11 @@ func TestDeferredWhere_ClosureModelSetAfterTheCall(t *testing.T) {
 func TestDeferredWhere_InertOnlyTrashedLateModelOrNested(t *testing.T) {
 	const want = `select * from "plain_users" where "id" = ? or ("id" = ?)`
 
-	late := compiledQuery(t, nil, Conditions{}).Table("plain_users").Where("id", 1).
+	late := compiledQuery(t, nil).Table("plain_users").Where("id", 1).
 		Scopes(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed().OrWhere("id", 6) })
 	assert.Equal(t, want, late.ToSql().Get(&[]dwcPlain{}))
 
-	nested := compiledQuery(t, nil, Conditions{}).Table("plain_users").Where("id", 1).
+	nested := compiledQuery(t, nil).Table("plain_users").Where("id", 1).
 		Scopes(func(q contractsorm.Query) contractsorm.Query {
 			return q.Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }).OrWhere("id", 6)
 		})
@@ -236,7 +236,7 @@ func TestDeferredWhere_ClosureInsideASelfRelationCallbackUsesTheAlias(t *testing
 		"slice model": func(q contractsorm.Query) contractsorm.Query { return q.Model(&[]dwcNode{}).OnlyTrashed() },
 	} {
 		t.Run(name, func(t *testing.T) {
-			q := compiledQuery(t, &dwcNode{}, Conditions{}).WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
+			q := compiledQuery(t, &dwcNode{}).WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
 				return q.Where(closure)
 			})
 

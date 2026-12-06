@@ -12,7 +12,7 @@ import (
 // distinct on (...)` — is pinned in the integration corpus (tests/database/query) against the real
 // driver grammars.
 func TestDistinctPreservesSelection(t *testing.T) {
-	query := compiledQuery(t, &getColumnsUser{}, Conditions{})
+	query := compiledQuery(t, &getColumnsUser{})
 	base := query.Select("name").SelectRaw("? as flag", 1).Where("id", 9).(*OrmBuilder)
 	columns := []string{"name"}
 	selected := base.clone().Distinct(columns...).(*OrmBuilder)
@@ -52,7 +52,7 @@ func TestDistinctPreservesRelationAggregate(t *testing.T) {
 }
 
 func TestSelectPreservesDistinctColumns(t *testing.T) {
-	query := compiledQuery(t, &getColumnsUser{}, Conditions{})
+	query := compiledQuery(t, &getColumnsUser{})
 	// A later Select replaces the projection but must leave the DISTINCT columns in place.
 	selected := query.SelectRaw("? as old", 1).Distinct("name").Select("id").(*OrmBuilder)
 

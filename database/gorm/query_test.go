@@ -223,10 +223,9 @@ func TestGetModelConnection(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			query := &OrmBuilder{query: querybuilder.NewBuilder(nil),
-				conditions: Conditions{
-					model: test.model,
-				},
+			query := &OrmBuilder{
+				query: querybuilder.NewBuilder(nil),
+				model: test.model,
 			}
 			connection := query.getModelConnection()
 
@@ -927,11 +926,11 @@ func newGetColumnsQuery(t *testing.T) (*OrmBuilder, *recordingSQLDriver) {
 	sqlDB := sql.OpenDB(recordingConnector{driver: recorder})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: &getColumnsUser{}}
-
 	// The recording pool is the query's writer directly: the ORM compiles its own statements now, so
 	// there is no ORM session between the query and the pool.
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, &conditions, nil), recorder
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, nil)
+	q.model = &getColumnsUser{}
+	return q, recorder
 }
 
 // TestBasicSelectWithGetColumns ports Laravel's testBasicSelectWithGetColumns. A column list passed
@@ -1016,7 +1015,8 @@ func TestBasicSelectUseWritePdo(t *testing.T) {
 
 	query := newDialectQuery(context.Background(), config,
 		contractsdatabase.Config{Driver: "mysql", Connection: "read_write_pdo"},
-		conn.Writer(), nil, nil, nil, nil, &Conditions{model: &getColumnsUser{}}, nil, mysqlTestComponents())
+		conn.Writer(), nil, nil, nil, nil, nil, mysqlTestComponents())
+	query.model = &getColumnsUser{}
 
 	// get() reads through the replica.
 	var first []getColumnsUser

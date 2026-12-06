@@ -53,7 +53,7 @@ func (subqueryScopeOwner) Relations() map[string]contractsorm.Relation {
 func subquerySelectSQL(t *testing.T, q *OrmBuilder, dest any) string {
 	t.Helper()
 
-	sql, _, err := q.dest(dest).compileSelect()
+	sql, _, err := q.forTarget(dest).compileSelect()
 	require.NoError(t, err)
 
 	return sql
@@ -397,7 +397,7 @@ func (relOfManySnapshotOwner) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-// TestOneOfManyConfig_ScopesSnapshotAndMerge pins that setOneOfMany snapshots r.conditions.scopes
+// TestOneOfManyConfig_ScopesSnapshotAndMerge pins that setOneOfMany snapshots r.scopes
 // at OfMany / LatestOfMany / OldestOfMany call time and merges them with any closure scopes or
 // removals in oneOfManyJoin: pre-OfMany mounts reach every aggregate level, post-OfMany mounts and
 // removals govern only the outer query, and closure ApplyScope/RemoveScope merge on top of the
@@ -405,7 +405,7 @@ func (relOfManySnapshotOwner) Relations() map[string]contractsorm.Relation {
 func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 	t.Run("ApplyScope before LatestOfMany reaches aggregate and outer query", func(t *testing.T) {
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("LatestPreMount").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "latest_pre_mount" on "latest_pre_mount"."id_aggregate" = "rel_deep_mids"."id" and "latest_pre_mount"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{1, 1}, bindings)
@@ -413,7 +413,7 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 
 	t.Run("ApplyScope before OldestOfMany reaches aggregate and outer query", func(t *testing.T) {
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OldestPreMount").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MIN("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "oldest_pre_mount" on "oldest_pre_mount"."id_aggregate" = "rel_deep_mids"."id" and "oldest_pre_mount"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{1, 1}, bindings)
@@ -421,7 +421,7 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 
 	t.Run("ApplyScope after LatestOfMany governs outer query only", func(t *testing.T) {
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("LatestPostMount").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "latest_post_mount" on "latest_post_mount"."id_aggregate" = "rel_deep_mids"."id" and "latest_post_mount"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{1}, bindings)
@@ -429,7 +429,7 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 
 	t.Run("RemoveScope after LatestOfMany keeps pre-mount in aggregate and drops from outer", func(t *testing.T) {
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("LatestPostRemove").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "latest_post_remove" on "latest_post_remove"."id_aggregate" = "rel_deep_mids"."id" and "latest_post_remove"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null)`, sql)
 		assert.Equal(t, []any{1}, bindings)
@@ -437,7 +437,7 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 
 	t.Run("OfMany closure RemoveScope drops pre-mount from aggregate only", func(t *testing.T) {
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OfManyClosureRemove").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select max("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "of_many_closure_remove" on "of_many_closure_remove"."id_aggregate" = "rel_deep_mids"."id" and "of_many_closure_remove"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{1}, bindings)
@@ -445,7 +445,7 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 
 	t.Run("OfMany closure ApplyScope merges after pre-mount in aggregate only", func(t *testing.T) {
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OfManyClosureAdd").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select max("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" > ? group by "rel_deep_mids"."owner_id") as "of_many_closure_add" on "of_many_closure_add"."id_aggregate" = "rel_deep_mids"."id" and "of_many_closure_add"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{1, 5, 1}, bindings)
@@ -453,7 +453,7 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 
 	t.Run("OfManyColumns multi-level merges pre-mount and closure ApplyScope in every aggregate level", func(t *testing.T) {
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("OfManyMultiLevelAdd").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select max("rel_deep_mids"."id") as "id_aggregate", min("rel_deep_mids"."active") as "active_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" inner join (select max("rel_deep_mids"."active") as "active_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" > ? group by "rel_deep_mids"."owner_id") as "of_many_multi_level_add" on "of_many_multi_level_add"."active_aggregate" = "rel_deep_mids"."active" and "of_many_multi_level_add"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" > ? group by "rel_deep_mids"."owner_id") as "of_many_multi_level_add" on "of_many_multi_level_add"."id_aggregate" = "rel_deep_mids"."id" and "of_many_multi_level_add"."active_aggregate" = "rel_deep_mids"."active" and "of_many_multi_level_add"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{1, 5, 1, 5, 1}, bindings)
@@ -465,25 +465,25 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 		// only; every aggregate level still filters the soft-deletable through table alongside
 		// the snapshotted mounted scope.
 		q := newRelQueryWith(t, &relOfManySnapshotOwner{}).WhereHas("ThroughMultiLevelPreRemoveParents").(*OrmBuilder)
-		sql, bindings, err := q.dest(&[]relOfManySnapshotOwner{}).compileSelect()
+		sql, bindings, err := q.forTarget(&[]relOfManySnapshotOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_leaves" inner join "rel_deep_mids" on "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" inner join (select max("rel_deep_leaves"."id") as "id_aggregate", min("rel_deep_leaves"."a") as "a_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_leaves" inner join "rel_deep_mids" on "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" inner join (select max("rel_deep_leaves"."a") as "a_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_leaves" inner join "rel_deep_mids" on "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" where "rel_deep_leaves"."deleted_at" is null and "active" = ? and "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "through_multi_level_pre_remove_parents" on "through_multi_level_pre_remove_parents"."a_aggregate" = "rel_deep_leaves"."a" and "through_multi_level_pre_remove_parents"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_leaves"."deleted_at" is null and "active" = ? and "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id") as "through_multi_level_pre_remove_parents" on "through_multi_level_pre_remove_parents"."id_aggregate" = "rel_deep_leaves"."id" and "through_multi_level_pre_remove_parents"."a_aggregate" = "rel_deep_leaves"."a" and "through_multi_level_pre_remove_parents"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_leaves"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{1, 1, 1}, bindings)
 	})
 
-	t.Run("Conditions.clone isolates oneOfMany scopes and removal names", func(t *testing.T) {
+	t.Run("clone isolates oneOfMany scopes and removal names", func(t *testing.T) {
 		orig := newRelQueryWith(t, &relDeepMid{}).
 			RemoveScope("removed_before").
 			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }).
 			LatestOfMany().(*OrmBuilder)
 
 		cloned := orig.clone()
-		require.NotNil(t, cloned.conditions.oneOfMany)
-		cloned.conditions.oneOfMany.scopes[0].name = "mutated"
-		cloned.conditions.oneOfMany.removals.names[0] = "mutated_removal"
+		require.NotNil(t, cloned.oneOfMany())
+		cloned.oneOfMany().scopes[0].name = "mutated"
+		cloned.oneOfMany().removals.names[0] = "mutated_removal"
 
-		assert.Equal(t, "active", orig.conditions.oneOfMany.scopes[0].name)
-		assert.Equal(t, "removed_before", orig.conditions.oneOfMany.removals.names[0])
+		assert.Equal(t, "active", orig.oneOfMany().scopes[0].name)
+		assert.Equal(t, "removed_before", orig.oneOfMany().removals.names[0])
 	})
 }
 

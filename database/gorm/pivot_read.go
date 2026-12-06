@@ -17,18 +17,20 @@ import (
 // compiles `select "email" from "users" inner join "friends" on "users"."id" =
 // "friends"."friend_id" where "friends"."user_id" = ? limit 1`).
 func (r *OrmBuilder) withoutPivotReadSelect() *OrmBuilder {
-	if r.conditions.pivotRead == nil {
+	if r.pivotRead() == nil {
 		return r
 	}
 	if r.owned {
-		r.conditions.pivotRead = nil
+		r.relation.pivot = nil
 
 		return r
 	}
 
 	shallow := *r
-	shallow.conditions.pivotRead = nil
 	shallow.owned = false
+	relCopy := *r.relation
+	relCopy.pivot = nil
+	shallow.relation = &relCopy
 
 	return &shallow
 }
@@ -40,7 +42,7 @@ func (r *OrmBuilder) withoutPivotReadSelect() *OrmBuilder {
 // with no pivot config, or a related model declaring no field by the relation's pivot field name,
 // hydrates nothing.
 func (r *OrmBuilder) hydratePivotRow(row map[string]any, dest reflect.Value) error {
-	cfg := r.conditions.pivotRead
+	cfg := r.pivotRead()
 	if cfg == nil || cfg.plan == nil {
 		return nil
 	}

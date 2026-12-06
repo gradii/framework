@@ -63,22 +63,14 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 	if desc.OnQuery != nil {
 		built = desc.OnQuery(built)
 	}
-	// A one-of-many relation reads through the aggregate join Laravel's ofMany installs, so Get /
-	// First / Count / Exists / WhereKey all see the one-of-many rows.
-	if b, ok := built.(*OrmBuilder); ok && b.conditions.oneOfMany != nil {
+	if b, ok := built.(*OrmBuilder); ok && b.oneOfMany() != nil {
 		if err := r.applyOneOfManyToReadPath(b, parent, desc); err != nil {
 			return r.guardedRelation(err, parent, relation)
 		}
 	}
-	// The relation's Inverse declaration rides on the builder as the after-query write-back,
-	// the state Eloquent's chaperone() keeps on the relation. The callback reads the actual
-	// result set, so a query the caller widened links every row it returns.
 	if desc.Inverse != "" {
 		if b, ok := built.(*OrmBuilder); ok {
-			b.inverseChaperone = &inverseChaperoneState{
-				relation: desc.Inverse,
-				parent:   reflect.ValueOf(parent).Elem(),
-			}
+			b.installInverseChaperone(desc.Inverse, reflect.ValueOf(parent).Elem())
 		}
 	}
 
@@ -92,53 +84,35 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 	return relations.Wrap(builder, parent, relation, relationInfoFromDescriptor(desc, builder, parent), relationHooks(builder, desc))
 }
 
-// inverseChaperoneState is the after-query write-back a relation read carries once it runs: the
-// parent the relation was resolved from and the related model's declared inverse relation name.
-// It is the Go form of the state SupportsInverseRelations::$inverseRelationship holds — while
-// set, every execution of the relation query links the returned models back to the parent.
-type inverseChaperoneState struct {
-	relation string
-	parent   reflect.Value
+// installInverseChaperone records the inverse relation state on r and registers its write-back on
+// afterQueryCallbacks, mirroring SupportsInverseRelations::chaperone().
+func (r *OrmBuilder) installInverseChaperone(relation string, parent reflect.Value) {
+	r.ensureRelationState().inverse = &inverseChaperoneState{
+		relation: relation,
+		parent:   parent,
+	}
+	r.afterQueryCallbacks = append(r.afterQueryCallbacks, applyInverseChaperoneCallback)
 }
 
-// InverseRelationship reports the inverse relation name the after-query write-back links results
-// to — "" when none is in effect (the relation was declared without an inverse, or
-// WithoutInverseChaperone cleared it). The builder half of the relation object's
-// GetInverseRelationship (contracts.QueryWithInverseChaperone).
 func (r *OrmBuilder) InverseRelationship() string {
-	if r.inverseChaperone == nil {
+	state := r.inverseState()
+	if state == nil {
 		return ""
 	}
 
-	return r.inverseChaperone.relation
+	return state.relation
 }
 
-// WithoutInverseChaperone clears the inverse write-back state — the builder half of the relation
-// object's WithoutChaperone / WithoutInverse (SupportsInverseRelations::withoutChaperone,
-// Concerns/SupportsInverseRelations.php:151). Cleared stays distinguishable from never installed:
-// the sentinel keeps a non-nil state whose relation is "", so a write on this builder stops
-// linking the created child (inverseWriteBackName, database/gorm/relation_writes.go) while a flat
-// write on a declared inverse — no state installed — still does.
 func (r *OrmBuilder) WithoutInverseChaperone() {
-	if r.inverseChaperone != nil {
-		r.inverseChaperone = &inverseChaperoneState{}
+	if r.inverseState() != nil {
+		r.relation.inverse = &inverseChaperoneState{}
 	}
 }
 
-// Compile assertion: the builder carries the inverse state the relation objects reach through
-// contracts.QueryWithInverseChaperone.
 var _ contractsorm.QueryWithInverseChaperone = (*OrmBuilder)(nil)
 
-// applyInverseChaperone runs the relation read's after-query write-back over the models dest now
-// holds — the callback Eloquent's SupportsInverseRelations::chaperone registers, which
-// Builder::get() runs over the whole result collection once the rows have hydrated (Builder::first(),
-// a limit(1)->get(), inherits). The callback sees the actual result set, so a widened query links
-// every row it returns, including rows whose foreign key belongs to another parent (oracle: a
-// posts()->orWhere(...)->get() links all 5 rows of the result to the same parent instance).
-// Queries that are not relation reads carry no state and this is a no-op, as are non-model
-// destinations and empty results.
-func (r *OrmBuilder) applyInverseChaperone(dest any) error {
-	state := r.inverseChaperone
+func applyInverseChaperoneCallback(q *OrmBuilder, dest any) error {
+	state := q.inverseState()
 	if state == nil || state.relation == "" {
 		return nil
 	}
@@ -152,14 +126,14 @@ func (r *OrmBuilder) applyInverseChaperone(dest any) error {
 	switch value.Kind() {
 	case reflect.Slice, reflect.Array:
 		for index := 0; index < value.Len(); index++ {
-			if err := r.chaperoneResultModel(state, value.Index(index)); err != nil {
+			if err := q.chaperoneResultModel(state, value.Index(index)); err != nil {
 				return err
 			}
 		}
 
 		return nil
 	case reflect.Struct:
-		return r.chaperoneResultModel(state, value)
+		return q.chaperoneResultModel(state, value)
 	}
 
 	return nil
@@ -209,7 +183,7 @@ func (r *OrmBuilder) applyOneOfManyToReadPath(built *OrmBuilder, parent any, des
 		return err
 	}
 
-	join, args, err := r.oneOfManyJoin(built, desc, built.conditions.oneOfMany, parentValue, true)
+	join, args, err := r.oneOfManyJoin(built, desc, built.oneOfMany(), parentValue, true)
 	if err != nil {
 		return err
 	}
@@ -394,7 +368,7 @@ func (r *OrmBuilder) newMany2ManyQuery(parent any, desc *relationDescriptor, isM
 	// Pivot struct, and a chunked read's keyset defaults to the related key qualified by its table
 	// (orderedChunkById).
 	if query, ok := built.(*OrmBuilder); ok {
-		query.conditions.pivotRead = &pivotReadConfig{
+		query.ensureRelationState().pivot = &pivotReadConfig{
 			relatedTable:    relatedTable,
 			relatedKey:      desc.PivotRelatedRef.PrimaryColumn,
 			pivotTable:      pivotTable,
@@ -426,13 +400,12 @@ func (r *OrmBuilder) newThroughQuery(parent any, desc *relationDescriptor) contr
 	// aliased as laravel_through_key, so the joined through row's same-named columns cannot
 	// overwrite the related row's on hydration.
 	if query, ok := built.(*OrmBuilder); ok {
-		query.conditions.throughRead = &throughReadConfig{
-			relatedTable: desc.RelatedTable,
-			throughTable: desc.ThroughTable,
-			firstKey:     desc.FirstKey,
+		query.ensureRelationState().through = &throughReadConfig{
+			relatedTable:     desc.RelatedTable,
+			throughTable:     desc.ThroughTable,
+			firstKey:         desc.FirstKey,
+			softDeleteColumn: throughSoftDeleteColumn(desc),
 		}
-		query.conditions.throughSoftDeleteTable = desc.ThroughTable
-		query.conditions.throughSoftDeleteColumn = throughSoftDeleteColumn(desc)
 	}
 	return built
 }
@@ -537,7 +510,7 @@ func (r *OrmBuilder) guardedRelation(err error, parent any, relation string) con
 // database/gorm/relations free of GORM types.
 func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, parent any) relations.RelationInfo {
 	info := desc.Info()
-	info.OneOfMany = built != nil && built.conditions.oneOfMany != nil
+	info.OneOfMany = built != nil && built.oneOfMany() != nil
 	// The parent's own primary key column — Eloquent's getKeyName() of the parent (child) model —
 	// is what BelongsTo / MorphTo getQualifiedParentKeyName qualifies next to ParentTable.
 	if parentSchema, err := parseSchema(parent); err == nil && len(parentSchema.PrimaryFields) > 0 {
@@ -548,7 +521,7 @@ func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, par
 	// comparisons of Is weigh against it. The other kinds carry it on the descriptor.
 	related := desc.RelatedModel
 	if related == nil && built != nil {
-		related = built.conditions.model
+		related = built.model
 	}
 	info.RelatedConnection = declaredConnectionName(related)
 	// Eloquent's newRelatedInstance hands a related instance that declares no connection the
@@ -559,7 +532,7 @@ func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, par
 		info.RelatedConnection = declaredConnectionName(parent)
 	}
 	if info.RelatedTable == "" && built != nil {
-		if table, err := tableNameFor(built.conditions.model); err == nil {
+		if table, err := tableNameFor(built.model); err == nil {
 			info.RelatedTable = table
 		}
 	}
@@ -567,22 +540,8 @@ func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, par
 	return info
 }
 
-// ConfigurePivotRead applies the relation object's call-time pivot-read state to this builder —
-// the Go form of Eloquent's withPivot()/as() mutating BelongsToMany::$pivotColumns and
-// BelongsToMany::$accessor at call time: state aliasedPivotColumns (:970-983) consumes when
-// get() installs shouldSelect and hydratePivotRelation (:1234-1242) consumes after the read.
-// accessor re-points the hydration field name ("" keeps the declaration's desc.pivotField); an
-// accessor with no struct field by its name keeps the declared plan — the select list stays, the
-// way Laravel's frozen alias list never changes, while hydration goes nowhere (Laravel sets the
-// dynamic attribute a Go struct cannot carry). columns replaces the object's explicit
-// pivot-column list — the render deduplicates it, the raw list stays on the object. The returned handle is this builder, or a guarded copy reporting
-// the resolution error when accessor names a field the related model cannot hydrate into — the
-// same OrmRelationPivotFieldNotStruct preparePivotHydration raises for a declaration-time typo
-// (the leaf rebuilds onto the guarded handle, so the reads surface it). A builder carrying no
-// many-to-many pivot read (a guarded handle, a non-m2m relation, a foreign driver) is returned
-// unchanged.
 func (r *OrmBuilder) ConfigurePivotRead(accessor string, columns []string) contractsorm.Query {
-	config := r.conditions.pivotRead
+	config := r.pivotRead()
 	if config == nil {
 		return r
 	}
@@ -593,8 +552,8 @@ func (r *OrmBuilder) ConfigurePivotRead(accessor string, columns []string) contr
 	}
 
 	var plan *pivotHydrationPlan
-	if r.conditions.model != nil {
-		resolved, err := preparePivotHydrationFor(r.conditions.model, field)
+	if r.model != nil {
+		resolved, err := preparePivotHydrationFor(r.model, field)
 		if err != nil {
 			return r.guardedQuery(err)
 		}
@@ -602,9 +561,6 @@ func (r *OrmBuilder) ConfigurePivotRead(accessor string, columns []string) contr
 		plan = resolved
 	}
 	if plan == nil && accessor != "" && config.plan != nil {
-		// An accessor the related model has no struct field for: Laravel keeps its frozen select
-		// list and sets the dynamic attribute; Go cannot hydrate, so the read keeps the declared
-		// plan under the new name — writePivotField misses the field and surfaces no pivot.
 		renamed := *config.plan
 		renamed.fieldName = accessor
 		plan = &renamed
@@ -615,18 +571,13 @@ func (r *OrmBuilder) ConfigurePivotRead(accessor string, columns []string) contr
 	return r
 }
 
-// relationHooks binds the object layer's GORM-internal reads to the builder the object wraps.
-// desc may be nil for the guarded (error-only) objects, where only the terminals matter.
 func relationHooks(built *OrmBuilder, desc *relationDescriptor) relations.Hooks {
 	relatedModel := any(nil)
 	if desc != nil {
 		relatedModel = desc.RelatedModel
 	}
 	if relatedModel == nil && built != nil {
-		// MorphTo resolves its related model per parent row: the resolved sample sits on the
-		// builder (newMorphToQuery bound it), and the touch helpers below name the same class the
-		// relation read resolves.
-		relatedModel = built.conditions.model
+		relatedModel = built.model
 	}
 
 	return relations.Hooks{
@@ -670,7 +621,7 @@ func relationHooks(built *OrmBuilder, desc *relationDescriptor) relations.Hooks 
 				return nil
 			}
 
-			return built.conditions.pendingAttributes
+			return built.pendingAttributes
 		},
 		ModelConnection: func(model any) string {
 			return declaredConnectionName(model)

@@ -77,7 +77,7 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("CreateAutomatic", func(t *testing.T) {
 				model := tc.model(nil)
-				query := compiledQuery(t, model, Conditions{})
+				query := compiledQuery(t, model)
 				started := time.Now()
 				records, err := query.insertRecords(model)
 				require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 			})
 			t.Run("CreateManual", func(t *testing.T) {
 				model := tc.model(&manual)
-				records, err := compiledQuery(t, model, Conditions{}).insertRecords(model)
+				records, err := compiledQuery(t, model).insertRecords(model)
 				require.NoError(t, err)
 				for _, column := range []string{"created_at", "updated_at"} {
 					assert.True(t, manual.Equal(timestampUnitTime(t, records[0][column])), column)
@@ -102,7 +102,7 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 			t.Run("CreateUnaddressableValue", func(t *testing.T) {
 				model := reflect.ValueOf(tc.model(nil)).Elem().Interface()
 				started := time.Now()
-				records, err := compiledQuery(t, model, Conditions{}).insertRecords(model)
+				records, err := compiledQuery(t, model).insertRecords(model)
 				require.NoError(t, err)
 				require.Len(t, records, 1)
 				assertTimestampUnitNow(t, records[0]["created_at"], started)
@@ -113,13 +113,13 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 				field := reflect.ValueOf(model).Elem().FieldByName("UpdatedAt")
 				field.Set(reflect.Zero(field.Type()))
 				started := time.Now()
-				assignments, err := compiledQuery(t, model, Conditions{}).saveAssignments(model)
+				assignments, err := compiledQuery(t, model).saveAssignments(model)
 				require.NoError(t, err)
 				assert.True(t, manual.Equal(timestampUnitTime(t, assignments["created_at"])))
 				assertTimestampUnitNow(t, assignments["updated_at"], started)
 			})
 			t.Run("UpdateAutomaticAndManual", func(t *testing.T) {
-				query := compiledQuery(t, tc.model(&manual), Conditions{})
+				query := compiledQuery(t, tc.model(&manual))
 				started := time.Now()
 				assignments, err := query.updateAssignments(map[string]any{"label": "updated"})
 				require.NoError(t, err)
@@ -129,7 +129,7 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 				assert.True(t, manual.Equal(timestampUnitTime(t, assignments["updated_at"])))
 			})
 			t.Run("ExplicitMapNullVersusUnsetStruct", func(t *testing.T) {
-				query := compiledQuery(t, tc.model(&manual), Conditions{})
+				query := compiledQuery(t, tc.model(&manual))
 				for _, prepare := range []func(any) (map[string]any, error){query.updateAssignments, query.saveAssignments} {
 					assignments, err := prepare(map[string]any{"label": "explicit null", "updated_at": nil})
 					require.NoError(t, err)
@@ -142,7 +142,7 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 				assertTimestampUnitNow(t, assignments["updated_at"], started)
 			})
 			t.Run("UpdateSelectAndOmit", func(t *testing.T) {
-				query := compiledQuery(t, tc.model(nil), Conditions{})
+				query := compiledQuery(t, tc.model(nil))
 				started := time.Now()
 				assignments, err := query.Select("label").(*OrmBuilder).updateAssignments(map[string]any{"label": "selected"})
 				require.NoError(t, err)
@@ -167,7 +167,7 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 					batch.Index(i).Set(reflect.ValueOf(tc.model(nil)).Elem())
 				}
 				started := time.Now()
-				records, err := compiledQuery(t, model, Conditions{}).insertRecords(batch.Interface())
+				records, err := compiledQuery(t, model).insertRecords(batch.Interface())
 				require.NoError(t, err)
 				require.Len(t, records, 2)
 				for _, record := range records {
@@ -185,7 +185,7 @@ func TestTimestampShapesReviewAssignments(t *testing.T) {
 				for i := range batch.Len() {
 					batch.Index(i).Set(reflect.ValueOf(tc.model(&manual)).Elem())
 				}
-				records, err := compiledQuery(t, model, Conditions{}).insertRecords(batch.Interface())
+				records, err := compiledQuery(t, model).insertRecords(batch.Interface())
 				require.NoError(t, err)
 				require.Len(t, records, 2)
 				for i, record := range records {
@@ -217,7 +217,7 @@ func TestTimestampShapesReviewMixedFieldTypes(t *testing.T) {
 		{"carbon_created_standard_updated", &timestampMixedUnitModel[carbon.DateTime, *time.Time]{ID: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query := compiledQuery(t, tc.model, Conditions{})
+			query := compiledQuery(t, tc.model)
 			started := time.Now()
 			records, err := query.insertRecords(tc.model)
 			require.NoError(t, err)
@@ -246,7 +246,7 @@ func TestTimestampShapesReviewNonNilZeroWrappers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			started := time.Now()
-			records, err := compiledQuery(t, tc.model, Conditions{}).insertRecords(tc.model)
+			records, err := compiledQuery(t, tc.model).insertRecords(tc.model)
 			require.NoError(t, err)
 			require.Len(t, records, 1)
 			assertTimestampUnitNow(t, records[0]["created_at"], started)
@@ -266,7 +266,7 @@ func TestTimestampShapesReviewInvalidCarbonIsPreserved(t *testing.T) {
 		{"pointer", &timestampUnitModel[*carbon.DateTime]{CreatedAt: invalid, UpdatedAt: invalid}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			records, err := compiledQuery(t, tc.model, Conditions{}).insertRecords(tc.model)
+			records, err := compiledQuery(t, tc.model).insertRecords(tc.model)
 			require.NoError(t, err)
 			require.Len(t, records, 1)
 			for _, column := range []string{"created_at", "updated_at"} {
@@ -285,7 +285,7 @@ func TestTimestampShapesReviewExplicitTableDTO(t *testing.T) {
 		CreatedAt time.Time        `gorm:"column:created_at;autoCreateTime"`
 		UpdatedAt *carbon.DateTime `gorm:"column:updated_at;autoUpdateTime"`
 	}{ID: 1, Label: "dto"}
-	query := compiledQuery(t, dto, Conditions{}).Table("review_timestamps").(*OrmBuilder)
+	query := compiledQuery(t, dto).Table("review_timestamps").(*OrmBuilder)
 	started := time.Now()
 	records, err := query.insertRecords(dto)
 	require.NoError(t, err)
@@ -327,7 +327,7 @@ func TestTimestampShapesReviewAutomaticAssignmentError(t *testing.T) {
 
 func TestTimestampUnixCompatibility(t *testing.T) {
 	model := &shortcutUser{ID: 1}
-	query := compiledQuery(t, model, Conditions{})
+	query := compiledQuery(t, model)
 	started := time.Now().Unix()
 	_, err := query.insertRecords(model)
 	require.NoError(t, err)
@@ -358,7 +358,7 @@ func TestTimestampManualSharedPointersAreReplaced(t *testing.T) {
 				fields := reflect.ValueOf(model).Elem()
 				fields.FieldByName("CreatedAt").Set(reflect.ValueOf(shared))
 				fields.FieldByName("UpdatedAt").Set(reflect.ValueOf(shared))
-				q := compiledQuery(t, model, Conditions{})
+				q := compiledQuery(t, model)
 				require.NoError(t, q.assignUpdatedValues(map[string]any{"updated_at": source.value}))
 				assert.True(t, manual.Equal(timestampUnitTime(t, shared)), "caller-owned time must not change")
 				assert.True(t, manual.Equal(timestampUnitTime(t, fields.FieldByName("CreatedAt").Interface())))

@@ -326,7 +326,6 @@ func newOrderTestBuilder(t *testing.T) (*databasegorm.OrmBuilder, *statementReco
 		nil,
 		nil,
 		nil,
-		&databasegorm.Conditions{},
 		nil,
 		components,
 	)
@@ -539,7 +538,6 @@ func newInterleaveTestBuilder(t *testing.T, current ...int64) (*databasegorm.Orm
 		nil,
 		nil,
 		nil,
-		&databasegorm.Conditions{},
 		nil,
 		components,
 	)
@@ -744,7 +742,6 @@ func newUpdateGateTestBuilder(t *testing.T, affected int64, current ...int64) (*
 		nil,
 		nil,
 		nil,
-		&databasegorm.Conditions{},
 		nil,
 		components,
 	)

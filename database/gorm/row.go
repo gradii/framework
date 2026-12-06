@@ -46,15 +46,14 @@ func (r *Row) Scan(value any) error {
 		}
 	}
 
-	if r.query == nil || len(r.query.conditions.eagerLoad) == 0 {
+	if r.query == nil || len(r.query.eagerLoad) == 0 {
 		return nil
 	}
 
 	// Per-row eager loading for the Cursor() path on an isolated fresh query handle carrying the
 	// cursor statement's eager-load entries.
 	query := r.query.fresh()
-	query.clearConditions()
-	query.conditions.eagerLoad = append([]eagerLoadEntry(nil), r.query.conditions.eagerLoad...)
+	query.eagerLoad = append([]eagerLoadEntry(nil), r.query.eagerLoad...)
 
 	return query.applyEagerLoads(value)
 }

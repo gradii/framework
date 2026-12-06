@@ -12,7 +12,7 @@ import (
 // rejected the statement. The keys must resolve through the same mapping Select and Omit use, and a
 // name the model does not declare must survive as written so a raw column still reaches the statement.
 func TestInsertRecordsResolvesMapKeysToColumns(t *testing.T) {
-	query := compiledQuery(t, &SchemaOuter{}, Conditions{})
+	query := compiledQuery(t, &SchemaOuter{})
 
 	records, err := query.insertRecords(map[string]any{
 		"Name":     "mapped",
@@ -32,7 +32,7 @@ func TestInsertRecordsResolvesMapKeysToColumns(t *testing.T) {
 // A slice of maps goes through the same resolution, and a table-qualified key names the model's own
 // column.
 func TestInsertRecordsResolvesMapKeysInSlicesAndQualifiedNames(t *testing.T) {
-	query := compiledQuery(t, &SchemaOuter{}, Conditions{})
+	query := compiledQuery(t, &SchemaOuter{})
 
 	records, err := query.insertRecords([]map[string]any{
 		{"Name": "one", "schema_outers.ID": 1},
@@ -49,7 +49,7 @@ func TestInsertRecordsResolvesMapKeysInSlicesAndQualifiedNames(t *testing.T) {
 // A map with no model to resolve against is taken as written, which is what Table(...).Create with
 // raw column keys relies on.
 func TestInsertRecordsKeepsKeysWhenNoModelNamesColumns(t *testing.T) {
-	query := compiledQuery(t, nil, Conditions{})
+	query := compiledQuery(t, nil)
 
 	records, err := query.insertRecords(map[string]any{"name": "raw", "avatar": "raw_avatar"})
 	assert.NoError(t, err)

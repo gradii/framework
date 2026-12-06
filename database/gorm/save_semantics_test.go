@@ -44,9 +44,10 @@ func newSaveSemanticsQuery(t *testing.T) (*OrmBuilder, *recordingSQLDriver) {
 	sqlDB := sql.OpenDB(recordingConnector{driver: recorder})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: &saveSemanticsUser{}}
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, nil)
+	q.model = &saveSemanticsUser{}
 
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, &conditions, nil), recorder
+	return q, recorder
 }
 
 func stampNow(t *testing.T) {

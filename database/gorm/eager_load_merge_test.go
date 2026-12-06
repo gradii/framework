@@ -31,9 +31,9 @@ func constrainedBooks(title string) contractsorm.RelationCallback {
 func TestWithMergePrecedence_PlainAfterConstrained(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{}).With("Books", constrainedBooks("Go")).With("Books").(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 1, "array_merge keeps one entry per relation key")
-	assert.Equal(t, "Books", q.conditions.eagerLoad[0].Relation)
-	assert.Nil(t, q.conditions.eagerLoad[0].Callback)
+	require.Len(t, q.eagerLoad, 1, "array_merge keeps one entry per relation key")
+	assert.Equal(t, "Books", q.eagerLoad[0].Relation)
+	assert.Nil(t, q.eagerLoad[0].Callback)
 }
 
 // Constrained after plain: the later constrained entry replaces. Oracle:
@@ -41,8 +41,8 @@ func TestWithMergePrecedence_PlainAfterConstrained(t *testing.T) {
 func TestWithMergePrecedence_ConstrainedAfterPlain(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{}).With("Books").With("Books", constrainedBooks("Go")).(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 1)
-	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
+	require.Len(t, q.eagerLoad, 1)
+	assert.NotNil(t, q.eagerLoad[0].Callback)
 }
 
 // Two constrained entries: the last write wins. Oracle: only the second read ({B}) ran.
@@ -97,16 +97,16 @@ func TestWithMergePrecedence_PlainAfterConstrainedDropsTheConstraint(t *testing.
 // overwriting the receiver's own eager-load map. Oracle: the scope's with('posts') after
 // with('posts', cb) loads {A,B}.
 func TestWithMergePrecedence_ScopePlainWithReplacesOuterConstraint(t *testing.T) {
-	q := compiledQuery(t, &eagerLoadScopeModel{}, Conditions{}).
+	q := compiledQuery(t, &eagerLoadScopeModel{}).
 		With("related", constrainedBooks("Go")).
 		ApplyScope("with_related", withRelatedScope).(*OrmBuilder)
 
-	scoped := q.withScopesApplied()
+	scoped := q.applyScopes()
 
-	require.Len(t, scoped.conditions.eagerLoad, 1)
-	assert.Equal(t, "related", scoped.conditions.eagerLoad[0].Relation)
-	assert.Nil(t, scoped.conditions.eagerLoad[0].Callback, "the scope's plain with('related') is the later write on the scoped copy")
-	assert.NotNil(t, q.conditions.eagerLoad[0].Callback, "the receiver's own constrained eager load stays intact")
+	require.Len(t, scoped.eagerLoad, 1)
+	assert.Equal(t, "related", scoped.eagerLoad[0].Relation)
+	assert.Nil(t, scoped.eagerLoad[0].Callback, "the scope's plain with('related') is the later write on the scoped copy")
+	assert.NotNil(t, q.eagerLoad[0].Callback, "the receiver's own constrained eager load stays intact")
 }
 
 // A where-closure's with() merges last, like the array_merge Eloquent's where-closure branch does on
@@ -115,8 +115,8 @@ func TestWithMergePrecedence_NestedWhereClosurePlainWithReplacesOuterConstraint(
 	q := newRelQueryWith(t, &relUser{}).With("Books", constrainedBooks("Go")).(*OrmBuilder)
 	q = q.Where(func(nested contractsorm.Query) contractsorm.Query { return nested.With("Books") }).(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 1)
-	assert.Nil(t, q.conditions.eagerLoad[0].Callback)
+	require.Len(t, q.eagerLoad, 1)
+	assert.Nil(t, q.eagerLoad[0].Callback)
 }
 
 // A later dotted name rewrites its parent key as well. Oracle:
@@ -124,10 +124,10 @@ func TestWithMergePrecedence_NestedWhereClosurePlainWithReplacesOuterConstraint(
 func TestWithMergePrecedence_DottedNameRewritesItsParentKey(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{}).With("Books", constrainedBooks("Go")).With("Books.Author").(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 2)
-	assert.Equal(t, "Books", q.conditions.eagerLoad[0].Relation)
-	assert.Nil(t, q.conditions.eagerLoad[0].Callback, "the dotted entry replaces the parent's constraint with its default")
-	assert.Equal(t, "Books.Author", q.conditions.eagerLoad[1].Relation)
+	require.Len(t, q.eagerLoad, 2)
+	assert.Equal(t, "Books", q.eagerLoad[0].Relation)
+	assert.Nil(t, q.eagerLoad[0].Callback, "the dotted entry replaces the parent's constraint with its default")
+	assert.Equal(t, "Books.Author", q.eagerLoad[1].Relation)
 }
 
 // The converse: a later constrained parent keeps the sibling dotted entry. Oracle:
@@ -135,10 +135,10 @@ func TestWithMergePrecedence_DottedNameRewritesItsParentKey(t *testing.T) {
 func TestWithMergePrecedence_ConstrainedParentKeepsDottedEntry(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{}).With("Books.Author").With("Books", constrainedBooks("Go")).(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 2)
-	assert.Equal(t, "Books", q.conditions.eagerLoad[0].Relation)
-	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
-	assert.Equal(t, "Books.Author", q.conditions.eagerLoad[1].Relation)
+	require.Len(t, q.eagerLoad, 2)
+	assert.Equal(t, "Books", q.eagerLoad[0].Relation)
+	assert.NotNil(t, q.eagerLoad[0].Callback)
+	assert.Equal(t, "Books.Author", q.eagerLoad[1].Relation)
 }
 
 // Within ONE with() call, Eloquent folds duplicate relation keys with combineConstraints instead of
@@ -155,9 +155,9 @@ func TestWithWithinCall_PlainAfterSelectKeepsSelect(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &relUser{})
 	q = q.With("Books:title,user_id", "Books").(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 1)
-	assert.Equal(t, "Books", q.conditions.eagerLoad[0].Relation)
-	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
+	require.Len(t, q.eagerLoad, 1)
+	assert.Equal(t, "Books", q.eagerLoad[0].Relation)
+	assert.NotNil(t, q.eagerLoad[0].Callback)
 
 	recorder.returnRows(`from "rel_users"`, []string{"id", "name"}, []driver.Value{int64(1), "Ada"})
 	recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"}, []driver.Value{"Go", int64(1)})
@@ -172,8 +172,8 @@ func TestWithWithinCall_PlainAfterSelectKeepsSelect(t *testing.T) {
 func TestWithWithinCall_PlainAfterConstraintKeepsConstraint(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{}).With(map[string]contractsorm.RelationCallback{"Books": constrainedBooks("Go")}, "Books").(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 1)
-	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
+	require.Len(t, q.eagerLoad, 1)
+	assert.NotNil(t, q.eagerLoad[0].Callback)
 }
 
 // A constraint and a select list for the same relation inside one call both survive. Oracle:
@@ -182,8 +182,8 @@ func TestWithWithinCall_ConstraintAndSelectBothSurvive(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &relUser{})
 	q = q.With(map[string]contractsorm.RelationCallback{"Books": constrainedBooks("Go")}, "Books:title,user_id").(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 1)
-	assert.NotNil(t, q.conditions.eagerLoad[0].Callback)
+	require.Len(t, q.eagerLoad, 1)
+	assert.NotNil(t, q.eagerLoad[0].Callback)
 
 	recorder.returnRows(`from "rel_users"`, []string{"id", "name"}, []driver.Value{int64(1), "Ada"})
 	recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"}, []driver.Value{"Go", int64(1)})
@@ -200,7 +200,7 @@ func TestWithWithinCall_EarlierSelectListWins(t *testing.T) {
 	q, recorder := newRecordingRelQuery(t, &relUser{})
 	q = q.With("Books:title,user_id", "Books:author").(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 1)
+	require.Len(t, q.eagerLoad, 1)
 
 	recorder.returnRows(`from "rel_users"`, []string{"id", "name"}, []driver.Value{int64(1), "Ada"})
 	recorder.returnRows(`from "rel_books"`, []string{"title", "user_id"}, []driver.Value{"Go", int64(1)})
@@ -215,9 +215,9 @@ func TestWithWithinCall_EarlierSelectListWins(t *testing.T) {
 func TestWithWithinCall_PositionKeepsFirstSlot(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{}).With("Profile", map[string]contractsorm.RelationCallback{"Books": constrainedBooks("Go")}, "Books").(*OrmBuilder)
 
-	require.Len(t, q.conditions.eagerLoad, 2)
-	assert.Equal(t, "Profile", q.conditions.eagerLoad[0].Relation)
-	assert.Equal(t, "Books", q.conditions.eagerLoad[1].Relation)
+	require.Len(t, q.eagerLoad, 2)
+	assert.Equal(t, "Profile", q.eagerLoad[0].Relation)
+	assert.Equal(t, "Books", q.eagerLoad[1].Relation)
 }
 
 // End to end: the within-call plain duplicate must not drop the constraint — the related read still

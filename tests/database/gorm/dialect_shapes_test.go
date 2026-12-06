@@ -162,10 +162,8 @@ func mysqlQueryOnVersion(t *testing.T, version string, pool *sql.DB) *databasego
 	components, err := databasedriver.ResolveQueryComponents(mysql.NewDialect(), options)
 	require.NoError(t, err)
 
-	conditions := databasegorm.Conditions{}
-
 	return databasegorm.NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{Driver: mysql.Name},
-		pool, nil, nil, nil, nil, &conditions, nil, components)
+		pool, nil, nil, nil, nil, nil, components)
 }
 
 const (

@@ -89,11 +89,9 @@ func (r *OrmBuilder) RelationInfoOf(parent any, relation string) (relations.Rela
 // the model refresh, hence the name.
 func (r *OrmBuilder) NewQuery() contractsorm.Query {
 	query := r.fresh()
-	// The columns WithZero named travel with the relation write the new query persists.
-	conditions := query.conditions
-	conditions.withZero = append([]string(nil), r.conditions.withZero...)
+	query.withZero = append([]string(nil), r.withZero...)
 
-	return query.setConditions(conditions)
+	return query
 }
 
 // WriteSession is the fresh session a relation write persists through, keeping the caller's
@@ -266,8 +264,8 @@ func (r *OrmBuilder) IsUniqueConstraintViolation(err error) bool {
 // to — inverseWriteBackName: the live chaperone state when this builder carries one (installed at
 // wrap time; WithoutChaperone / WithoutInverse clear it to ""), the declared name otherwise.
 func (r *OrmBuilder) InverseWriteBackName(declared string) string {
-	if r.inverseChaperone != nil {
-		return r.inverseChaperone.relation
+	if state := r.inverseState(); state != nil {
+		return state.relation
 	}
 
 	return declared

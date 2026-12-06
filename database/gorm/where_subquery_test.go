@@ -63,7 +63,7 @@ func (subqTag) TableName() string { return "subq_tags" }
 
 func subqBase(t *testing.T, model any) *OrmBuilder {
 	t.Helper()
-	return compiledQuery(t, model, Conditions{})
+	return compiledQuery(t, model)
 }
 
 func TestWhereSubquery_BasicWhereOrWhereWhereNotOrWhereNot(t *testing.T) {
@@ -180,8 +180,7 @@ func TestWhereSubquery_PassedOrmBuilderWithScopesAndImmutability(t *testing.T) {
 		assert.Equal(t, []any{"alice", "bob", 50, "active", "trial"}, bindings)
 
 		// Passed subquery builder must be 100% unmutated!
-		assert.False(t, sub.conditions.scopesApplied)
-		assert.False(t, sub.conditions.softDeleteScopeApplied)
+		assert.False(t, sub.scopesApplied)
 		assert.Equal(t, origFrom, sub.query.State().From)
 		assert.Len(t, sub.query.State().Wheres, origWheresLen)
 		assert.Equal(t, origBindings, sub.query.GetBindings())
@@ -208,7 +207,7 @@ func TestWhereSubquery_PassedOrmBuilderWithScopesAndImmutability(t *testing.T) {
 			sql,
 		)
 		assert.Equal(t, []any{5}, bindings)
-		assert.False(t, sub.conditions.softDeleteScopeApplied)
+		assert.False(t, sub.scopesApplied)
 		assert.Nil(t, sub.query.State().From)
 	})
 

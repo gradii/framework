@@ -29,7 +29,7 @@ func TestEvent_Context_ReturnsCtx(t *testing.T) {
 // TestEvent_IsClean_InverseOfIsDirty verifies IsClean returns !IsDirty.
 func TestEvent_IsClean_InverseOfIsDirty(t *testing.T) {
 	// When dest is empty/nil, IsDirty returns false, so IsClean returns true.
-	q := compiledQuery(t, &testEventModel, Conditions{})
+	q := compiledQuery(t, &testEventModel)
 	e := NewEvent(q, &testEventModel, nil)
 	assert.True(t, e.IsClean())
 	assert.False(t, e.IsDirty())
@@ -38,7 +38,7 @@ func TestEvent_IsClean_InverseOfIsDirty(t *testing.T) {
 // TestEvent_ValidColumnFollowsTheQueryFilter pins that an observer sees the column filter the query
 // itself carries — the same one the compiled statement writes by.
 func TestEvent_ValidColumnFollowsTheQueryFilter(t *testing.T) {
-	selecting := compiledQuery(t, &testEventModel, Conditions{})
+	selecting := compiledQuery(t, &testEventModel)
 	selecting.query.Select("Name")
 
 	event := NewEvent(selecting, &testEventModel, &TestEventModel{})
@@ -46,7 +46,7 @@ func TestEvent_ValidColumnFollowsTheQueryFilter(t *testing.T) {
 	assert.True(t, event.validColumn("Name"), "a named column is one the observer may see")
 	assert.False(t, event.validColumn("Avatar"), "a column the filter leaves out is not")
 
-	omitting := compiledQuery(t, &testEventModel, Conditions{omit: []string{"Avatar"}})
+	omitting := compiledQuery(t, &testEventModel).Omit("Avatar").(*OrmBuilder)
 
 	omitted := NewEvent(omitting, &testEventModel, &TestEventModel{})
 

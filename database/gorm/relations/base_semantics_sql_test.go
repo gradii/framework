@@ -194,7 +194,6 @@ func newRelationTestBuilder(t *testing.T) (*databasegorm.OrmBuilder, *statementR
 		nil,
 		nil,
 		nil,
-		&databasegorm.Conditions{},
 		nil,
 		components,
 	)

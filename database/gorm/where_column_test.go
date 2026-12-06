@@ -17,7 +17,7 @@ import (
 )
 
 func TestWhereColumn_EqualityForm(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).WhereColumn("friend_id", "user_id").(*OrmBuilder)
+	query, ok := compiledQuery(t, &relUser{}).WhereColumn("friend_id", "user_id").(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := query.compileSelect()
@@ -28,7 +28,7 @@ func TestWhereColumn_EqualityForm(t *testing.T) {
 }
 
 func TestWhereColumn_OperatorForm(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).WhereColumn("a", "!=", "b").(*OrmBuilder)
+	query, ok := compiledQuery(t, &relUser{}).WhereColumn("a", "!=", "b").(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := query.compileSelect()
@@ -39,7 +39,7 @@ func TestWhereColumn_OperatorForm(t *testing.T) {
 }
 
 func TestOrWhereColumn_JoinsUnderOr(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("x", 1).OrWhereColumn("a", "b").(*OrmBuilder)
+	query, ok := compiledQuery(t, &relUser{}).Where("x", 1).OrWhereColumn("a", "b").(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := query.compileSelect()
@@ -51,7 +51,7 @@ func TestOrWhereColumn_JoinsUnderOr(t *testing.T) {
 
 func TestWhereColumn_RefusesMoreThanTwoTrailingArguments(t *testing.T) {
 	// Two trailing arguments are the operator form; a third has no meaning and is refused.
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).WhereColumn("a", "b", "c", "d").(*OrmBuilder)
+	query, ok := compiledQuery(t, &relUser{}).WhereColumn("a", "b", "c", "d").(*OrmBuilder)
 	require.True(t, ok)
 
 	_, _, err := query.compileSelect()

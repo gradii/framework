@@ -563,10 +563,10 @@ func TestFinding13_ModelWithConnectionUsesTargetDialectForSubqueriesAndSelectSub
 	pgG := querybuilder.NewBaseGrammar("")
 	pgG.Attach(pgG)
 
-	source := rebindGrammar(compiledQuery(t, nil, Conditions{}), "mysql", mysqlG)
+	source := rebindGrammar(compiledQuery(t, nil), "mysql", mysqlG)
 	source.dbConfig = contractsdatabase.Config{Driver: "mysql", Connection: "default"}
 
-	pgTarget := rebindGrammar(compiledQuery(t, nil, Conditions{}), "postgres", pgG)
+	pgTarget := rebindGrammar(compiledQuery(t, nil), "postgres", pgG)
 	pgTarget.dbConfig = contractsdatabase.Config{Driver: "postgres", Connection: "pg_conn"}
 
 	source.queries = map[string]*OrmBuilder{"pg_conn": pgTarget}
@@ -579,7 +579,7 @@ func TestFinding13_ModelWithConnectionUsesTargetDialectForSubqueriesAndSelectSub
 		WhereIn("id", source.Clone().Model(&remPgPost{}).Select("user_id")).
 		WithCount("Posts").(*OrmBuilder)
 
-	refreshed := outer.buildConditions()
+	refreshed := outer.bindConnection()
 	sqlStr, _, err := refreshed.compileSelect()
 	require.NoError(t, err)
 	assert.NotContains(t, sqlStr, "`", "must not freeze MySQL backticks onto PostgreSQL model query")
@@ -683,8 +683,8 @@ func TestFinding15_UpdateOrCreateAfterUniqueRaceEmitsCleanPrimaryKeyUpdate(t *te
 	sqlDB := sql.OpenDB(uniqueRaceConnector{driver: drv})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conds := Conditions{model: &remUniqueUser{}}
-	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "sqlite"}, sqlDB, nil, nil, nil, nil, &conds, nil)
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "sqlite"}, sqlDB, nil, nil, nil, nil, nil)
+	q.model = &remUniqueUser{}
 
 	var dest remUniqueUser
 	err := q.UpdateOrCreate(&dest, map[string]any{"name": "alice"}, map[string]any{"name": "alice_updated"})
@@ -767,7 +767,7 @@ func TestFinding17_MountedScopeReturningExternalQueryDoesNotMutateExternalHandle
 	require.NoError(t, err)
 	assert.Equal(t, wantOtherSQL, gotOtherSQL, "external handle must remain ungrouped and without s2's clause")
 	assert.Equal(t, wantOtherBindings, gotOtherBindings)
-	assert.False(t, other.conditions.scopesApplied)
+	assert.False(t, other.scopesApplied)
 }
 
 // ---------------------------------------------------------------------------

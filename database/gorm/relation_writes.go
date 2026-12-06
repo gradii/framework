@@ -218,59 +218,35 @@ func (r *OrmBuilder) SaveManyRelationWithPivot(parent any, relation string, chil
 // InteractsWithPivotTable OrFail method.
 
 // quietSession returns a copy of the builder with its event dispatch suppressed — the flag
-// WithoutEvents records (database/gorm/orm_builder.go:3230), written onto a clone. The clone is
-// load-bearing: setConditions changes the receiver, and the relation object's own builder must
-// stay loud for the calls that follow the quiet one.
+// WithoutEvents records, written onto a clone. The clone is load-bearing: mutating withoutEvents
+// directly would change the receiver, and the relation object's own builder must stay loud for the
+// calls that follow the quiet one.
 func (r *OrmBuilder) quietSession() *OrmBuilder {
 	quiet := r.clone()
-	conditions := quiet.conditions
-	conditions.withoutEvents = true
+	quiet.withoutEvents = true
 
-	return quiet.setConditions(conditions)
+	return quiet
 }
 
-// relationWriteSession returns the session a relation write persists through: a fresh builder
-// that keeps the receiver's event suppression. Eloquent's Model::withoutEvents swaps the
-// dispatcher for the whole callback, so a nested write inside a quiet relation write is quiet
-// too; a plain fresh() would drop the flag and the nested Save / Create would fire events
-// again. Only the session the write shells spawn carries the flag — every other fresh() call
-// site keeps its clean conditions.
 func (r *OrmBuilder) relationWriteSession() *OrmBuilder {
 	session := r.fresh()
-	conditions := session.conditions
-	// The columns WithZero named travel with the write, so a zero the caller assigned is written.
-	conditions.withZero = append([]string(nil), r.conditions.withZero...)
-	if !r.conditions.withoutEvents {
-		return session.setConditions(conditions)
+	session.withZero = append([]string(nil), r.withZero...)
+	if r.withoutEvents {
+		session.withoutEvents = true
 	}
 
-	conditions.withoutEvents = true
-
-	return session.setConditions(conditions)
+	return session
 }
 
-// relationCreateSession returns the session a relation CREATE persists the related row through —
-// relationWriteSession plus the receiver's WithAttributes-recorded pending attributes, so create()'s
-// newModelInstance merge reaches the inserted row. Eloquent merges a relation's $pendingAttributes
-// into every related row its create path writes: BelongsToMany::create explicitly
-// (`array_merge($this->getQuery()->pendingAttributes, $attributes)`, BelongsToMany.php:1395) and the
-// HasOneOrMany family through setForeignAttributesForCreate's pending loop (HasOneOrMany.php:498,
-// which both create and its foreign-key stamp funnel through). The session is needed only by the
-// BelongsToMany create branch: the HasOneOrMany family's create / save / find-and-create paths all
-// reach the loop through SetRelationFKOnChild (setForeignAttributesForCreate), and the
-// BelongsToMany save path inserts no related row and does not merge — so the copy lives on this
-// session rather than on relationWriteSession itself. Oracle v12.55.1, executed (the probe also
-// fixes the merge order: the caller's attributes win, array_merge($pending, $attributes)).
 func (r *OrmBuilder) relationCreateSession() *OrmBuilder {
 	session := r.relationWriteSession()
-	if len(r.conditions.pendingAttributes) == 0 {
+	if len(r.pendingAttributes) == 0 {
 		return session
 	}
 
-	conditions := session.conditions
-	conditions.pendingAttributes = r.conditions.pendingAttributes
+	session.pendingAttributes = maps.Clone(r.pendingAttributes)
 
-	return session.setConditions(conditions)
+	return session
 }
 
 // AssociateRelation sets parent's foreign key (and morph_type for MorphTo) to point at owner,
@@ -825,10 +801,8 @@ func (r *OrmBuilder) UpdateOrCreateRelation(parent any, relation string, attrs m
 			return err
 		}
 		saver := r.fresh()
-		conditions := saver.conditions
-		conditions.withoutTouch = true
-		conditions.withZero = append([]string(nil), r.conditions.withZero...)
-		saver.setConditions(conditions)
+		saver.withoutTouch = true
+		saver.withZero = append([]string(nil), r.withZero...)
 
 		return saver.Save(dest)
 	default:

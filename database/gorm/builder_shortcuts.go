@@ -43,11 +43,13 @@ func (r *OrmBuilder) Except(models any) contractsorm.Query {
 }
 
 func (r *OrmBuilder) whereKey(id any, not bool) contractsorm.Query {
-	// The column is table-qualified but left bare: the compiler quotes each segment itself, and a
-	// name that arrived already quoted would be quoted a second time.
-	column := r.qualifiedPrimaryKeyColumn()
+	return r.whereKeyFor(nil, id, not)
+}
+
+func (r *OrmBuilder) whereKeyFor(dest any, id any, not bool) contractsorm.Query {
+	column := r.qualifiedPrimaryKeyColumnFor(dest)
 	if column == "" {
-		return r.withError(errors.OrmQueryPrimaryKeyNotFound.Args(modelName(r.parentModel())))
+		return r.withError(errors.OrmQueryPrimaryKeyNotFound.Args(modelName(r.resolveModel(dest))))
 	}
 
 	keys, isList := r.keyValues(id)
@@ -73,22 +75,23 @@ func (r *OrmBuilder) whereKey(id any, not bool) contractsorm.Query {
 }
 
 // tableQualifier returns the active table qualifier for the builder's model: the self-join alias
-// when this builder scopes an aliased existence subquery (mirroring Laravel's
-// getRelationExistenceQueryForSelfRelation calling $query->getModel()->setTable($hash)), or table
-// otherwise.
+// when this builder scopes an aliased existence subquery, or table otherwise.
 func (r *OrmBuilder) tableQualifier(table string) string {
-	if r.conditions.existenceAlias != "" {
-		return r.conditions.existenceAlias
+	if r.existenceAlias != "" {
+		return r.existenceAlias
 	}
 
 	return table
 }
 
 // qualifiedPrimaryKeyColumn returns the model's first primary key column prefixed with its active
-// table qualifier (the self-join alias inside an aliased existence subquery, otherwise the model's
-// table), unquoted ("users.id"), or "" when the model declares none.
+// table qualifier, unquoted ("users.id"), or "" when the model declares none.
 func (r *OrmBuilder) qualifiedPrimaryKeyColumn() string {
-	model := r.parentModel()
+	return r.qualifiedPrimaryKeyColumnFor(nil)
+}
+
+func (r *OrmBuilder) qualifiedPrimaryKeyColumnFor(dest any) string {
+	model := r.resolveModel(dest)
 	if model == nil {
 		return ""
 	}
@@ -283,21 +286,23 @@ func (r *OrmBuilder) compileOnceWithColumns(columns []any) (string, []any, error
 		if query.owned {
 			query.query.SetSelects(columns)
 			_ = query.query.SetBindings(nil, "select")
-			query.conditions.raw = nil
+			query.query.ClearRawSQL()
 		} else {
-			prevCols := query.query.State().Columns
-			prevSelectBindings := query.query.State().Bindings["select"]
+			state := query.query.State()
+			prevCols := state.Columns
+			prevSelectBindings := state.Bindings["select"]
+			prevRawSet := state.RawSQLSet
+			prevRawSQL := state.RawSQL
+			prevRawBindings := state.RawBindings
 			query.query.SetSelects(columns)
 			_ = query.query.SetBindings(nil, "select")
-			if query.conditions.raw != nil {
-				shallow := *query
-				shallow.conditions.raw = nil
-				shallow.owned = false
-				query = &shallow
-			}
+			query.query.ClearRawSQL()
 			restore = func() {
 				query.query.SetSelects(prevCols)
-				query.query.State().Bindings["select"] = prevSelectBindings
+				state.Bindings["select"] = prevSelectBindings
+				state.RawSQLSet = prevRawSet
+				state.RawSQL = prevRawSQL
+				state.RawBindings = prevRawBindings
 			}
 		}
 	}
@@ -338,9 +343,9 @@ func (r *OrmBuilder) compileSingleColumnFirst(column string) (*OrmBuilder, strin
 	// single-column select and relation select-rewrite suppression never leak onto r.
 	r.query.Limit(1)
 
-	scoped := r.withoutThroughReadSelect().withoutPivotReadSelect().buildConditions().withScopesApplied()
+	scoped := r.withoutThroughReadSelect().withoutPivotReadSelect().bindConnection().applyScopes()
 	if scoped.owned {
-		scoped = scoped.buildConditions()
+		scoped = scoped.bindConnection()
 	}
 
 	statement, bindings, err := scoped.compileOnceWithColumns([]any{column})
@@ -420,9 +425,9 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 	// pluck('email') compiles `select name from "users"` and yields [null,null]; scope
 	// select('name') + pluck('email') compiles `select "name" from "users"` and yields [null,null];
 	// a keyed pluck('email','id') keeps the same scope-written list and folds {"":null}).
-	query := r.buildConditions().withScopesApplied()
+	query := r.bindConnection().applyScopes()
 	if query.owned {
-		query = query.buildConditions()
+		query = query.bindConnection()
 	}
 
 	destValue := reflect.ValueOf(dest)
@@ -625,10 +630,7 @@ func (r *OrmBuilder) FindMany(dest any, ids []any, columns ...any) error {
 		return nil
 	}
 
-	prevDest := r.conditions.dest
-	r.conditions.dest = dest
-	scoped := r.WhereKey(ids)
-	r.conditions.dest = prevDest
+	scoped := r.whereKeyFor(dest, ids, false)
 	query, ok := scoped.(*OrmBuilder)
 	if !ok {
 		return errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", scoped))
@@ -666,10 +668,10 @@ func (r *OrmBuilder) WithAttributes(attributes any, args ...any) contractsorm.Qu
 		}
 	}
 
-	if r.conditions.pendingAttributes == nil {
-		r.conditions.pendingAttributes = make(map[string]any, len(mapping))
+	if r.pendingAttributes == nil {
+		r.pendingAttributes = make(map[string]any, len(mapping))
 	}
-	maps.Copy(r.conditions.pendingAttributes, mapping)
+	maps.Copy(r.pendingAttributes, mapping)
 
 	return r
 }
@@ -700,7 +702,7 @@ func (r *OrmBuilder) qualifyColumn(column string) string {
 // $attributes) and setForeignAttributesForCreate's array_key_exists; oracle v12.55.1, executed,
 // /tmp/r15b/pending.php P1-P4, P7, R1-R8, R10.
 func (r *OrmBuilder) applyPendingAttributes(dest any) error {
-	if len(r.conditions.pendingAttributes) == 0 || dest == nil {
+	if len(r.pendingAttributes) == 0 || dest == nil {
 		return nil
 	}
 
@@ -720,7 +722,7 @@ func (r *OrmBuilder) applyPendingAttributes(dest any) error {
 	}
 
 	if mapping, ok := asColumnMap(dest); ok {
-		for column, value := range r.conditions.pendingAttributes {
+		for column, value := range r.pendingAttributes {
 			if _, present := mapping[column]; !present {
 				mapping[column] = value
 			}
@@ -734,7 +736,7 @@ func (r *OrmBuilder) applyPendingAttributes(dest any) error {
 		return err
 	}
 
-	for _, column := range slices.Sorted(maps.Keys(r.conditions.pendingAttributes)) {
+	for _, column := range slices.Sorted(maps.Keys(r.pendingAttributes)) {
 		field, ok := schema.FieldsByName[column]
 		if !ok {
 			field, ok = schema.FieldsByDBName[column]
@@ -746,7 +748,7 @@ func (r *OrmBuilder) applyPendingAttributes(dest any) error {
 			continue
 		}
 
-		if err := field.Set(r.ctx, reflect.ValueOf(dest), r.conditions.pendingAttributes[column]); err != nil {
+		if err := field.Set(r.ctx, reflect.ValueOf(dest), r.pendingAttributes[column]); err != nil {
 			return err
 		}
 	}
@@ -852,7 +854,7 @@ func (r *OrmBuilder) step(column, operator string, args []any) (*contractsdb.Res
 	// Model::increment propagates touches (they never reach finishSave), while the model-update
 	// branch the step shares with Update does; the shallow copy keeps the caller's query as it was.
 	stepped := *r
-	stepped.conditions.withoutTouch = true
+	stepped.withoutTouch = true
 	stepped.owned = false
 
 	return stepped.Update(stepped.stepValues(column, operator, args))
@@ -947,7 +949,7 @@ func (r *OrmBuilder) Touch(column ...string) (*contractsdb.Result, error) {
 // exist. Mirrors Builder::upsert on a model: timestamps are added to every row, the created-at
 // column is never in the update list, and the updated-at column always is.
 func (r *OrmBuilder) Upsert(values any, uniqueBy []string, update ...any) (*contractsdb.Result, error) {
-	query := r.buildConditions()
+	query := r.bindConnection()
 
 	records, err := query.insertRecords(values)
 	if err != nil {

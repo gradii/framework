@@ -158,7 +158,7 @@ func TestExtractKeysDereferencesPointerField(t *testing.T) {
 	fkField := s.FieldsByDBName["author_id"]
 	assert.NotNil(t, fkField)
 
-	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, stubWriter(t), nil, nil, nil, nil, &Conditions{}, nil)
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, stubWriter(t), nil, nil, nil, nil, nil)
 
 	one, two := uint64(1), uint64(2)
 	keys := extractKeys(q, []reflect.Value{

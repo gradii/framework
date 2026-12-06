@@ -24,7 +24,7 @@ func statementScopes(query contractsorm.Query) *OrmBuilder {
 // statement. They used to be attached only to the statement GORM was given, which the compiled path
 // does not read, so a scoped query would have read every row.
 func TestCompileSelect_AppliesMountedScopes(t *testing.T) {
-	query := statementScopes(compiledQuery(t, &scopedStatementModel{}, Conditions{}))
+	query := statementScopes(compiledQuery(t, &scopedStatementModel{}))
 
 	statement, bindings, err := query.compileSelect()
 	require.NoError(t, err)
@@ -59,7 +59,7 @@ func TestCompileSelect_AppliesUserScopes(t *testing.T) {
 // TestCompileSelect_SkipsARemovedScope pins that a removal decides which scopes apply, now that the
 // compiled statement is the one that runs.
 func TestCompileSelect_SkipsARemovedScope(t *testing.T) {
-	excluded, ok := statementScopes(compiledQuery(t, &scopedStatementModel{}, Conditions{})).
+	excluded, ok := statementScopes(compiledQuery(t, &scopedStatementModel{})).
 		RemoveScope("active").(*OrmBuilder)
 	require.True(t, ok)
 
@@ -77,7 +77,7 @@ func TestCompileSelect_SkipsARemovedScope(t *testing.T) {
 // built inside newBuilder, so a scoped Delete() returned errors.OrmMissingWhereClause even though the
 // statement it would have run was constrained by the scope.
 func TestCompileDelete_AppliesMountedScopes(t *testing.T) {
-	query := statementScopes(compiledQuery(t, &scopedStatementModel{}, Conditions{}))
+	query := statementScopes(compiledQuery(t, &scopedStatementModel{}))
 
 	statement, bindings, err := query.compileDelete()
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestCompileDelete_AppliesMountedScopes(t *testing.T) {
 // TestCompileUpdate_AppliesMountedScopes pins the same for an update, which is the other statement
 // the guard refuses when nothing names the rows.
 func TestCompileUpdate_AppliesMountedScopes(t *testing.T) {
-	query := statementScopes(compiledQuery(t, &scopedStatementModel{}, Conditions{}))
+	query := statementScopes(compiledQuery(t, &scopedStatementModel{}))
 
 	statement, bindings, err := query.compileUpdate(map[string]any{"name": "x"})
 	require.NoError(t, err)
@@ -106,7 +106,7 @@ func TestCompileUpdate_AppliesMountedScopes(t *testing.T) {
 // not merely that a scope ran: a scope that constrains nothing does not make an unrestricted delete
 // safe, so the statement is still refused.
 func TestCompileDelete_ScopeWithoutWhereStillRefused(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).Scopes(func(scoped contractsorm.Query) contractsorm.Query {
+	query := compiledQuery(t, &relUser{}).Scopes(func(scoped contractsorm.Query) contractsorm.Query {
 		return scoped.OrderBy("id")
 	}).(*OrmBuilder)
 
@@ -131,7 +131,7 @@ func orderedScopes(query contractsorm.Query) *OrmBuilder {
 // TestCompileSelect_AppliesMountedScopesInMountOrder pins that scopes apply in the order they were
 // mounted — Laravel's registration order — rather than in name order.
 func TestCompileSelect_AppliesMountedScopesInMountOrder(t *testing.T) {
-	query := orderedScopes(compiledQuery(t, &orderedScopeModel{}, Conditions{}))
+	query := orderedScopes(compiledQuery(t, &orderedScopeModel{}))
 
 	statement, bindings, err := query.compileSelect()
 	require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestCompileSelect_AppliesMountedScopesInMountOrder(t *testing.T) {
 	assert.Equal(t, []any{1, 2}, bindings)
 
 	// Removal still names the scope by its identity.
-	excluded, ok := orderedScopes(compiledQuery(t, &orderedScopeModel{}, Conditions{})).
+	excluded, ok := orderedScopes(compiledQuery(t, &orderedScopeModel{})).
 		RemoveScope("z_scope").(*OrmBuilder)
 	require.True(t, ok)
 
@@ -155,7 +155,7 @@ func TestCompileSelect_AppliesMountedScopesInMountOrder(t *testing.T) {
 // TestCompileSelect_GroupsAScopesOrChain pins Eloquent's callScope grouping: a scope's or-chain is
 // rebuilt as its own nested where, and the chain it was appended to becomes one too.
 func TestCompileSelect_GroupsAScopesOrChain(t *testing.T) {
-	scoped, ok := compiledQuery(t, &relUser{}, Conditions{}).
+	scoped, ok := compiledQuery(t, &relUser{}).
 		Where("foo", "foo").OrWhere("bar", "bar").
 		Scopes(func(query contractsorm.Query) contractsorm.Query {
 			return query.Where("approved", 1).OrWhere("should_approve", 0)
@@ -172,7 +172,7 @@ func TestCompileSelect_GroupsAScopesOrChain(t *testing.T) {
 // TestCompileSelect_KeepsALeadingOrBoolean pins that a scope whose first where is an orWhere keeps
 // the "or" as its group's connector instead of flattening into the surrounding clauses.
 func TestCompileSelect_KeepsALeadingOrBoolean(t *testing.T) {
-	scoped, ok := compiledQuery(t, &relUser{}, Conditions{}).
+	scoped, ok := compiledQuery(t, &relUser{}).
 		Where("foo", "foo").OrWhere("bar", "bar").
 		Scopes(func(query contractsorm.Query) contractsorm.Query {
 			return query.OrWhere("approved", 1).OrWhere("should_approve", 0)
@@ -199,7 +199,7 @@ func TestCompileSelect_ScopesApplyImmediately(t *testing.T) {
 		return scoped.Where("x", 1).OrWhere("y", 2)
 	}
 
-	scoped, ok := compiledQuery(t, &relUser{}, Conditions{}).Scopes(orX).Where("c", 1).(*OrmBuilder)
+	scoped, ok := compiledQuery(t, &relUser{}).Scopes(orX).Where("c", 1).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := scoped.compileSelect()
@@ -208,7 +208,7 @@ func TestCompileSelect_ScopesApplyImmediately(t *testing.T) {
 	assert.Equal(t, `select * from "rel_users" where ("x" = ? or "y" = ?) and "c" = ?`, statement)
 	assert.Equal(t, []any{1, 2, 1}, bindings)
 
-	scoped, ok = compiledQuery(t, &relUser{}, Conditions{}).Scopes(orX).Where("c", 1).OrWhere("d", 2).(*OrmBuilder)
+	scoped, ok = compiledQuery(t, &relUser{}).Scopes(orX).Where("c", 1).OrWhere("d", 2).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err = scoped.compileSelect()
@@ -217,7 +217,7 @@ func TestCompileSelect_ScopesApplyImmediately(t *testing.T) {
 	assert.Equal(t, `select * from "rel_users" where ("x" = ? or "y" = ?) and "c" = ? or "d" = ?`, statement)
 	assert.Equal(t, []any{1, 2, 1, 2}, bindings)
 
-	scoped, ok = compiledQuery(t, &relUser{}, Conditions{}).Where("c", 1).Scopes(orX).(*OrmBuilder)
+	scoped, ok = compiledQuery(t, &relUser{}).Where("c", 1).Scopes(orX).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err = scoped.compileSelect()
@@ -236,7 +236,7 @@ func TestCompileSelect_ScopesLeadingOrAppliesImmediately(t *testing.T) {
 		return scoped.OrWhere("approved", 1).OrWhere("should_approve", 0)
 	}
 
-	scoped, ok := compiledQuery(t, &relUser{}, Conditions{}).Scopes(orApproved).Where("c", 1).(*OrmBuilder)
+	scoped, ok := compiledQuery(t, &relUser{}).Scopes(orApproved).Where("c", 1).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := scoped.compileSelect()
@@ -267,7 +267,7 @@ func orXScope(query contractsorm.Query) contractsorm.Query {
 // records for a deferred scope. Oracle (/tmp/scope_order_repin.php): where('c', 1) plus a registered
 // orX global scope -> where "c" = ? and ("x" = ? or "y" = ?).
 func TestCompileSelect_MountedScopesStayDeferred(t *testing.T) {
-	query := compiledQuery(t, &scopeOrderContrastModel{}, Conditions{}).
+	query := compiledQuery(t, &scopeOrderContrastModel{}).
 		Where("c", 1).
 		ApplyScope("or_x", orXScope).(*OrmBuilder)
 
@@ -293,12 +293,12 @@ func (eagerLoadScopeModel) TableName() string { return "model_with_eager_load_gl
 // scoped copy applyScopes returns — which get()/first() run their eager-load pass from — without
 // leaking back onto the receiver if the scope is later removed.
 func TestWithScopesApplied_CarriesScopeEagerLoadsOnScopedCopy(t *testing.T) {
-	query := compiledQuery(t, &eagerLoadScopeModel{}, Conditions{}).
+	query := compiledQuery(t, &eagerLoadScopeModel{}).
 		ApplyScope("with_related", withRelatedScope).(*OrmBuilder)
 
-	scoped := query.withScopesApplied()
+	scoped := query.applyScopes()
 
-	require.Len(t, scoped.conditions.eagerLoad, 1)
-	assert.Equal(t, "related", scoped.conditions.eagerLoad[0].Relation)
-	assert.Empty(t, query.conditions.eagerLoad, "scope-added eager loads must stay on the scoped copy")
+	require.Len(t, scoped.eagerLoad, 1)
+	assert.Equal(t, "related", scoped.eagerLoad[0].Relation)
+	assert.Empty(t, query.eagerLoad, "scope-added eager loads must stay on the scoped copy")
 }

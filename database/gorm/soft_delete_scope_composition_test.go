@@ -79,12 +79,12 @@ func scpSelect(t *testing.T, q contractsorm.Query) (string, []any) {
 }
 
 func TestSoftDeleteScopeComposition_Select(t *testing.T) {
-	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}, Conditions{}) }
+	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}) }
 	sr := func() *OrmBuilder {
-		return compiledQuery(t, &scpSrUser{}, Conditions{}).ApplyScope("active", scpActiveScope).(*OrmBuilder)
+		return compiledQuery(t, &scpSrUser{}).ApplyScope("active", scpActiveScope).(*OrmBuilder)
 	}
 	so := func() *OrmBuilder {
-		return compiledQuery(t, &scpSoUser{}, Conditions{}).ApplyScope("region", scpRegionScope).(*OrmBuilder)
+		return compiledQuery(t, &scpSoUser{}).ApplyScope("region", scpRegionScope).(*OrmBuilder)
 	}
 
 	cases := []struct {
@@ -151,7 +151,7 @@ func TestSoftDeleteScopeComposition_Select(t *testing.T) {
 
 // Q (update / soft-delete update): the write statements compose the predicate the same way.
 func TestSoftDeleteScopeComposition_Writes(t *testing.T) {
-	q := compiledQuery(t, &scpSdUser{}, Conditions{}).Where("email", "a").OrWhere("email", "b").(*OrmBuilder)
+	q := compiledQuery(t, &scpSdUser{}).Where("email", "a").OrWhere("email", "b").(*OrmBuilder)
 
 	statement, _, err := q.compileUpdate(map[string]any{"email": "z"})
 	require.NoError(t, err)
@@ -213,15 +213,15 @@ func scpMailScope(q contractsorm.Query) contractsorm.Query { return q.WhereNotNu
 // probe2.out (P8, P9), probe3.out (R1-R5), probe5.out (N1-N3; N4 below is the N2 closure behind a
 // parent where+onlyTrashed, probe6.out); labels quoted next to each case.
 func TestSoftDeleteScopeComposition_OrderAndOnlyTrashedPosition(t *testing.T) {
-	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}, Conditions{}) }
+	sd := func() *OrmBuilder { return compiledQuery(t, &scpSdUser{}) }
 	sr := func() *OrmBuilder {
-		return compiledQuery(t, &scpSrUser{}, Conditions{}).ApplyScope("active", scpActiveScope).(*OrmBuilder)
+		return compiledQuery(t, &scpSrUser{}).ApplyScope("active", scpActiveScope).(*OrmBuilder)
 	}
 	srp := func() *OrmBuilder {
-		return compiledQuery(t, &scpSrPostsUser{}, Conditions{}).ApplyScope("active", scpActiveScope).(*OrmBuilder)
+		return compiledQuery(t, &scpSrPostsUser{}).ApplyScope("active", scpActiveScope).(*OrmBuilder)
 	}
 	sr2 := func() *OrmBuilder {
-		return compiledQuery(t, &scpSr2User{}, Conditions{}).
+		return compiledQuery(t, &scpSr2User{}).
 			ApplyScope("active", scpActiveScope).
 			ApplyScope("mail", scpMailScope).(*OrmBuilder)
 	}

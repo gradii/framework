@@ -36,12 +36,13 @@ func rebindGrammar(query *OrmBuilder, driver string, grammar querybuilder.Gramma
 	return query
 }
 
-func compiledQuery(t *testing.T, model any, conditions Conditions) *OrmBuilder {
+func compiledQuery(t *testing.T, model any) *OrmBuilder {
 	t.Helper()
 
-	conditions.model = model
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, stubWriter(t), nil, nil, nil, nil, nil)
+	q.model = model
 
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, stubWriter(t), nil, nil, nil, nil, &conditions, nil)
+	return q
 }
 
 // compiledQueryWhere is compiledQuery with the ORM's internally recorded conditions written onto the
@@ -50,7 +51,7 @@ func compiledQuery(t *testing.T, model any, conditions Conditions) *OrmBuilder {
 func compiledQueryWhere(t *testing.T, model any, wheres ...contractsdriver.Where) *OrmBuilder {
 	t.Helper()
 
-	query := compiledQuery(t, model, Conditions{})
+	query := compiledQuery(t, model)
 	for _, where := range wheres {
 		query = query.addWhere(where).(*OrmBuilder)
 	}
@@ -125,7 +126,7 @@ func TestCompileSelect_NestedCallbackIsGrouped(t *testing.T) {
 			return child.Where("name", "John")
 		}).(*OrmBuilder)
 
-	query = query.dest(&[]relUser{}).buildConditions()
+	query = query.forTarget(&[]relUser{})
 
 	sql, bindings, err := query.compileSelect()
 	assert.NoError(t, err)
@@ -183,7 +184,7 @@ func TestCompileUpdate(t *testing.T) {
 // fails to resolve compiles to `insert into "<nil>"`, which no dialect rejects at compile time and
 // every dialect rejects at execution, so it is asserted here rather than only against a database.
 func TestCompileInsert_NamesTheTable(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	sql, bindings, err := query.compileInsert(map[string]any{"name": "John"})
 	assert.NoError(t, err)
@@ -196,7 +197,7 @@ func TestCompileInsert_NamesTheTable(t *testing.T) {
 // TestUpdateAssignments_FromMap checks a map keyed by column names, which is the shape Update builds
 // for a single column and value.
 func TestUpdateAssignments_FromMap(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	assignments, err := query.updateAssignments(map[string]any{"name": "Jane"})
 	assert.NoError(t, err)
@@ -206,7 +207,7 @@ func TestUpdateAssignments_FromMap(t *testing.T) {
 // TestUpdateAssignments_FromStruct checks that a model writes its non-zero columns and leaves its
 // primary key out, because the key identifies the row rather than describing it.
 func TestUpdateAssignments_FromStruct(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	assignments, err := query.updateAssignments(relUser{ID: 7, Name: "Jane"})
 	assert.NoError(t, err)
@@ -216,13 +217,13 @@ func TestUpdateAssignments_FromStruct(t *testing.T) {
 // TestUpdateAssignments_SelectAndOmitFilter checks the query's own column filter, which is how
 // Select("name").Update(model) writes one column.
 func TestUpdateAssignments_SelectAndOmitFilter(t *testing.T) {
-	selected := compiledQuery(t, &relUser{}, Conditions{}).Select("name").(*OrmBuilder)
+	selected := compiledQuery(t, &relUser{}).Select("name").(*OrmBuilder)
 
 	assignments, err := selected.updateAssignments(map[string]any{"id": 7, "name": "Jane"})
 	assert.NoError(t, err)
 	assert.Equal(t, map[string]any{"name": "Jane"}, assignments)
 
-	omitted := compiledQuery(t, &relUser{}, Conditions{omit: []string{"name"}})
+	omitted := compiledQuery(t, &relUser{}).Omit("name").(*OrmBuilder)
 
 	assignments, err = omitted.updateAssignments(map[string]any{"id": 7, "name": "Jane"})
 	assert.NoError(t, err)
@@ -230,7 +231,7 @@ func TestUpdateAssignments_SelectAndOmitFilter(t *testing.T) {
 
 	// A column named outright is written even when it holds the zero value, which is what lets
 	// Select("name").Update(model) clear a column; every other column is left out when it is zero.
-	clearing := compiledQuery(t, &relUser{}, Conditions{}).Select("name").(*OrmBuilder)
+	clearing := compiledQuery(t, &relUser{}).Select("name").(*OrmBuilder)
 
 	assignments, err = clearing.updateAssignments(relUser{ID: 7})
 	require.NoError(t, err)
@@ -240,7 +241,7 @@ func TestUpdateAssignments_SelectAndOmitFilter(t *testing.T) {
 // TestCompileUpdate_ScopesToTheModelKey checks the model's primary key reaching the where clause,
 // which is what makes Model(user).Update(...) touch one row.
 func TestCompileUpdate_ScopesToTheModelKey(t *testing.T) {
-	query := compiledQuery(t, &relUser{ID: 7}, Conditions{})
+	query := compiledQuery(t, &relUser{ID: 7})
 
 	sql, bindings, err := query.compileUpdate(map[string]any{"name": "Jane"})
 	assert.NoError(t, err)
@@ -310,7 +311,7 @@ func TestCompiledStatement_CompilesPolymorphicExistence(t *testing.T) {
 // the caller now that the conditions are no longer flushed onto a GORM statement.
 func TestCompiledStatement_SurfacesAQueuedCondition(t *testing.T) {
 	query := newRelQueryWith(t, &relUser{})
-	query.conditions.err = errors.OrmQueryConditionRequired
+	query.query.SetError(errors.OrmQueryConditionRequired)
 
 	_, _, err := query.compileSelect()
 	assert.ErrorIs(t, err, errors.OrmQueryConditionRequired)
@@ -424,7 +425,7 @@ func TestCompileSelect_SelectAndSelectRawKeepCallOrder(t *testing.T) {
 // Fluent calls change the receiver, the way Laravel's builder does, so a second call on the same
 // query continues the first instead of branching from it. Isolation is what clone() is for.
 func TestCompileSelect_FluentCallsMutateTheReceiver(t *testing.T) {
-	base := compiledQuery(t, &getColumnsUser{}, Conditions{}).SelectRaw("a").SelectRaw("b").SelectRaw("c").(*OrmBuilder)
+	base := compiledQuery(t, &getColumnsUser{}).SelectRaw("a").SelectRaw("b").SelectRaw("c").(*OrmBuilder)
 
 	continued := base.SelectRaw("d")
 	assert.Same(t, base, continued)
@@ -458,7 +459,7 @@ func TestCompileSelect_CloneIsolatesBranches(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			base := compiledQuery(t, &getColumnsUser{}, Conditions{}).SelectRaw("a").SelectRaw("b").SelectRaw("c")
+			base := compiledQuery(t, &getColumnsUser{}).SelectRaw("a").SelectRaw("b").SelectRaw("c")
 			first := base.(*OrmBuilder).clone().SelectRaw("q1_only")
 			second := test.second(base.(*OrmBuilder).clone())
 
@@ -491,7 +492,7 @@ func TestCompileSelect_SelectRawOnlyStillApplies(t *testing.T) {
 }
 
 func TestCompileSelect_SelectResetsColumns(t *testing.T) {
-	base := compiledQuery(t, &getColumnsUser{}, Conditions{}).SelectRaw("? as old", 1).Where("id", 9)
+	base := compiledQuery(t, &getColumnsUser{}).SelectRaw("? as old", 1).Where("id", 9)
 	for _, test := range []struct {
 		name    string
 		columns []string
@@ -547,7 +548,7 @@ func TestCompileSelect_DistinctKeepsSelection(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			query := test.selects(compiledQuery(t, &getColumnsUser{}, Conditions{})).Distinct().(*OrmBuilder)
+			query := test.selects(compiledQuery(t, &getColumnsUser{})).Distinct().(*OrmBuilder)
 			statement, bindings, err := query.compileSelect()
 			require.NoError(t, err)
 			assert.Equal(t, test.wantSQL, statement)

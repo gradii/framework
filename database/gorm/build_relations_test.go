@@ -16,8 +16,9 @@ import (
 func newRelQueryWith(t *testing.T, model any) *OrmBuilder {
 	t.Helper()
 	db := stubWriter(t)
-	conditions := Conditions{model: model}
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, &conditions, nil)
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, nil)
+	q.model = model
+	return q
 }
 
 // --- compileExistenceSubquery (covers HasOne/HasMany/BelongsTo/M2M/Morph/Through SQL) ---

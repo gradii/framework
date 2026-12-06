@@ -28,7 +28,7 @@ func (insertDefaultKeyEntity) TableName() string { return "insert_default_key_en
 func soleKeyColumn(t *testing.T, model any) string {
 	t.Helper()
 
-	return compiledQuery(t, model, Conditions{}).solePrimaryKeyColumn()
+	return compiledQuery(t, model).solePrimaryKeyColumn()
 }
 
 // The key-reporting clause names the model's own primary key column. It used to hardcode `id`, so a

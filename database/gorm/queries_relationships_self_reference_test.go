@@ -70,7 +70,7 @@ func (selfRefPost) Relations() map[string]contractsorm.Relation {
 func compileSelfRefExistence(t *testing.T, model any, build func(contractsorm.Query) contractsorm.Query) (string, []any) {
 	t.Helper()
 
-	query := build(compiledQuery(t, model, Conditions{}))
+	query := build(compiledQuery(t, model))
 	selfJoinAliasCount.Store(0)
 
 	statement, bindings, err := query.(*OrmBuilder).compileSelect()
@@ -193,7 +193,7 @@ func TestSelfReferencingExistence_ThreeLevelChainAliasesEveryOtherLevel(t *testi
 
 func TestSelfReferencingExistence_WithWhereHasKeepsTheConstraint(t *testing.T) {
 	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "abigailotwell@gmail.com") }
-	query := compiledQuery(t, &selfRefUser{}, Conditions{}).WithWhereHas("Friends", callback).(*OrmBuilder)
+	query := compiledQuery(t, &selfRefUser{}).WithWhereHas("Friends", callback).(*OrmBuilder)
 
 	selfJoinAliasCount.Store(0)
 	statement, bindings, err := query.compileSelect()
@@ -202,7 +202,7 @@ func TestSelfReferencingExistence_WithWhereHasKeepsTheConstraint(t *testing.T) {
 	assert.Equal(t, `select * from "users" where exists (select * from "users" as "laravel_reserved_0" inner join "friends" on "laravel_reserved_0"."id" = "friends"."friend_id" where "users"."id" = "friends"."user_id" and "email" = ?)`, statement)
 	assert.Equal(t, []any{"abigailotwell@gmail.com"}, bindings)
 
-	require.Len(t, query.conditions.eagerLoad, 1)
-	assert.Equal(t, "Friends", query.conditions.eagerLoad[0].Relation)
-	assert.NotNil(t, query.conditions.eagerLoad[0].Callback, "the eager load carries the same constraint")
+	require.Len(t, query.eagerLoad, 1)
+	assert.Equal(t, "Friends", query.eagerLoad[0].Relation)
+	assert.NotNil(t, query.eagerLoad[0].Callback, "the eager load carries the same constraint")
 }

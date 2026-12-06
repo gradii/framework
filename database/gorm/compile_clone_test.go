@@ -12,9 +12,9 @@ import (
 
 func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 	t.Run("explicit table compiles directly on r.query with zero clones", func(t *testing.T) {
-		q := compiledQuery(t, nil, Conditions{}).Table("rel_users").Where("id", 1).(*OrmBuilder)
+		q := compiledQuery(t, nil).Table("rel_users").Where("id", 1).(*OrmBuilder)
 
-		scoped := q.withScopesApplied()
+		scoped := q.applyScopes()
 		assert.Same(t, q, scoped, "unscoped withScopesApplied must return receiver directly")
 		assert.False(t, scoped.owned)
 
@@ -31,10 +31,10 @@ func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 	})
 
 	t.Run("model-derived table temporarily binds From and restores it with zero clones", func(t *testing.T) {
-		q := compiledQuery(t, &relUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+		q := compiledQuery(t, &relUser{}).Where("id", 1).(*OrmBuilder)
 		require.Nil(t, q.query.State().From)
 
-		scoped := q.withScopesApplied()
+		scoped := q.applyScopes()
 		assert.Same(t, q, scoped)
 
 		builder, restore, err := scoped.compileBuilder(compileModeSelect, false)
@@ -51,31 +51,31 @@ func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 		assert.Nil(t, q.query.State().From, "restore must clear model-derived From on receiver")
 	})
 
-	t.Run("withDest shares r.query and leaves receiver dest untouched", func(t *testing.T) {
-		q := compiledQuery(t, nil, Conditions{}).Where("id", 1).(*OrmBuilder)
+	t.Run("forTarget shares r.query and leaves receiver model untouched", func(t *testing.T) {
+		q := compiledQuery(t, nil).Where("id", 1).(*OrmBuilder)
 
-		withD := q.withDest(&relUser{})
+		withD := q.forTarget(&relUser{})
 		assert.Same(t, q.query, withD.query)
 		assert.False(t, withD.owned)
-		assert.Nil(t, q.conditions.dest)
+		assert.Nil(t, q.model)
 
 		sql, bindings, err := withD.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_users" where "id" = ?`, sql)
 		assert.Equal(t, []any{1}, bindings)
 		assert.Nil(t, q.query.State().From)
-		assert.Nil(t, q.conditions.dest)
+		assert.Nil(t, q.model)
 	})
 }
 
 func TestCompileBuilder_SingleCloneOnScopedQuery(t *testing.T) {
-	q := compiledQuery(t, &relUser{}, Conditions{}).
+	q := compiledQuery(t, &relUser{}).
 		Where("id", 1).
 		ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
 			return q.Where("active", true)
 		}).(*OrmBuilder)
 
-	scoped := q.withScopesApplied()
+	scoped := q.applyScopes()
 	require.NotSame(t, q, scoped, "mounted scope must clone once")
 	require.NotSame(t, q.query, scoped.query)
 	assert.True(t, scoped.owned)
@@ -90,7 +90,7 @@ func TestCompileBuilder_SingleCloneOnScopedQuery(t *testing.T) {
 	assert.Equal(t, []any{1, true}, bindings)
 
 	// Receiver remains untouched so a second compile applies the scope identically once.
-	assert.False(t, q.conditions.scopesApplied)
+	assert.False(t, q.scopesApplied)
 	assert.Len(t, q.query.State().Wheres, 1)
 	assert.Nil(t, q.query.State().From)
 
@@ -104,7 +104,7 @@ func TestWithScopesApplied_ClearsOwnedInsideUserScopeCallback(t *testing.T) {
 	var nestedCountSQL string
 	var nestedExistsSQL string
 
-	q := compiledQuery(t, &relUser{}, Conditions{}).
+	q := compiledQuery(t, &relUser{}).
 		Where("tenant_id", 7).
 		ApplyScope("nested", func(inner contractsorm.Query) contractsorm.Query {
 			innerBuilder := inner.(*OrmBuilder)
@@ -129,7 +129,7 @@ func TestWithScopesApplied_ClearsOwnedInsideUserScopeCallback(t *testing.T) {
 }
 
 func TestCompileOnceWithColumns_RestoresUnscopedReceiver(t *testing.T) {
-	q := compiledQuery(t, &relUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	q := compiledQuery(t, &relUser{}).Where("id", 1).(*OrmBuilder)
 
 	sql1, bindings1, err := q.compileOnceWithColumns([]any{"email"})
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ func TestCompileOnceWithColumns_RestoresUnscopedReceiver(t *testing.T) {
 
 func TestCompileAggregate_CountAliasedSelectLeavesReceiverUnchanged(t *testing.T) {
 	t.Run("plain aliased select with order by", func(t *testing.T) {
-		q := compiledQuery(t, &relUser{}, Conditions{}).Select("name as n").OrderBy("id").(*OrmBuilder)
+		q := compiledQuery(t, &relUser{}).Select("name as n").OrderBy("id").(*OrmBuilder)
 
 		sql, bindings, err := q.compileAggregate("count", countColumns(q))
 		require.NoError(t, err)
@@ -162,7 +162,7 @@ func TestCompileAggregate_CountAliasedSelectLeavesReceiverUnchanged(t *testing.T
 	})
 
 	t.Run("aliased select with group and having preserves inner alias and counts derived rows", func(t *testing.T) {
-		q := compiledQuery(t, &relUser{}, Conditions{}).
+		q := compiledQuery(t, &relUser{}).
 			Select("name as n").
 			GroupBy("name").
 			Having("n", "=", "alice").(*OrmBuilder)
@@ -173,7 +173,7 @@ func TestCompileAggregate_CountAliasedSelectLeavesReceiverUnchanged(t *testing.T
 		assert.Equal(t, []any{"alice"}, bindings)
 		assert.Equal(t, []any{"name as n"}, q.query.Selects())
 
-		qQualified := compiledQuery(t, &relUser{}, Conditions{}).
+		qQualified := compiledQuery(t, &relUser{}).
 			Select("rel_users.name").
 			GroupBy("rel_users.name").
 			Having("count(*)", ">", 1).(*OrmBuilder)
@@ -188,10 +188,10 @@ func TestCompileAggregate_CountAliasedSelectLeavesReceiverUnchanged(t *testing.T
 func TestToSql_FirstHasNoImplicitOrderBy(t *testing.T) {
 	log := mockslog.NewLog(t)
 
-	q := compiledQuery(t, &relUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	q := compiledQuery(t, &relUser{}).Where("id", 1).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_users" where "id" = ? limit 1`, NewToSql(q, log, false).First(&relUser{}))
 	assert.Nil(t, q.query.State().Limit, "ToSql.First must not mutate receiver limit")
 
-	ordered := compiledQuery(t, &relUser{}, Conditions{}).Where("id", 1).OrderByDesc("name").(*OrmBuilder)
+	ordered := compiledQuery(t, &relUser{}).Where("id", 1).OrderByDesc("name").(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_users" where "id" = ? order by "name" desc limit 1`, NewToSql(ordered, log, false).First(&relUser{}))
 }

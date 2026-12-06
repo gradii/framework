@@ -183,7 +183,7 @@ func (c *fillInsertGetIdConnection) SelectFromWriteConnection(statement string, 
 }
 
 // prepareFillQuery unpacks values, resolves the target model without mutating the caller's receiver
-// (re-binding connection via withDest + buildConditions when the model comes from struct rows), and
+// (re-binding connection via forTarget when the model comes from struct rows), and
 // validates schema readiness even on empty batches.
 func (r *OrmBuilder) prepareFillQuery(values any, singleOnly bool) (*OrmBuilder, []any, bool, error) {
 	if err := r.err(); err != nil {
@@ -195,11 +195,12 @@ func (r *OrmBuilder) prepareFillQuery(values any, singleOnly bool) (*OrmBuilder,
 		return nil, nil, false, err
 	}
 
-	base := r
-	if base.parentModel() == nil && modelFromRows != nil {
-		base = base.withDest(modelFromRows)
+	var query *OrmBuilder
+	if r.parentModel() == nil && modelFromRows != nil {
+		query = r.forTarget(modelFromRows)
+	} else {
+		query = r.bindConnection()
 	}
-	query := base.buildConditions()
 	if err := query.err(); err != nil {
 		return nil, nil, false, err
 	}
@@ -250,8 +251,8 @@ func (r *OrmBuilder) fillForInsertRows(rawRows []any) ([]map[string]any, error) 
 		}
 
 		// 2. Query pending attributes ($this->pendingAttributes in Builder::newModelInstance).
-		if len(r.conditions.pendingAttributes) > 0 {
-			if err := r.applyFillMap(inst, schema, r.conditions.pendingAttributes, present, explicitNull, rawExtras); err != nil {
+		if len(r.pendingAttributes) > 0 {
+			if err := r.applyFillMap(inst, schema, r.pendingAttributes, present, explicitNull, rawExtras); err != nil {
 				return nil, err
 			}
 		}

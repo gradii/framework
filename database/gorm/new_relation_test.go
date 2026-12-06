@@ -22,7 +22,7 @@ func newRelationSQL(t *testing.T, q contractsorm.Query, dest any) string {
 	if !ok {
 		t.Fatalf("expected *gorm.Query, got %T", q)
 	}
-	stmt, _, err := gq.dest(dest).compileSelect()
+	stmt, _, err := gq.forTarget(dest).compileSelect()
 	require.NoError(t, err)
 
 	return stmt
@@ -75,7 +75,7 @@ func TestRelated_NotPointer(t *testing.T) {
 	rel := q.Related(relUser{ID: 1}, "Books") // value, not pointer
 	gq, ok := ormBuilderOf(rel)
 	assert.True(t, ok)
-	assert.True(t, errors.Is(gq.conditions.err, errors.OrmRelationParentNotPointer))
+	assert.True(t, errors.Is(gq.err(), errors.OrmRelationParentNotPointer))
 }
 
 func TestRelated_NilParent(t *testing.T) {
@@ -83,7 +83,7 @@ func TestRelated_NilParent(t *testing.T) {
 	rel := q.Related(nil, "Books")
 	gq, ok := ormBuilderOf(rel)
 	assert.True(t, ok)
-	assert.True(t, errors.Is(gq.conditions.err, errors.OrmRelationParentNotPointer))
+	assert.True(t, errors.Is(gq.err(), errors.OrmRelationParentNotPointer))
 }
 
 // A query guarded because its relation could not be resolved carries the error on itself, so whichever
@@ -93,7 +93,7 @@ func TestRelated_RelationNotFound(t *testing.T) {
 	rel := q.Related(&relUser{ID: 1}, "DoesNotExist")
 	gq, ok := ormBuilderOf(rel)
 	assert.True(t, ok)
-	assert.True(t, errors.Is(gq.conditions.err, errors.OrmRelationNotFound))
+	assert.True(t, errors.Is(gq.err(), errors.OrmRelationNotFound))
 }
 
 // --- MorphTo --------------------------------------------------------------
@@ -128,7 +128,7 @@ func TestRelated_MorphTo_UnregisteredType(t *testing.T) {
 	rel := q.Related(&morphImage{ID: 1, ImageableID: 42, ImageableType: "unknown"}, "Imageable")
 	gq, ok := ormBuilderOf(rel)
 	assert.True(t, ok)
-	assert.True(t, errors.Is(gq.conditions.err, errors.OrmMorphTypeUnknown))
+	assert.True(t, errors.Is(gq.err(), errors.OrmMorphTypeUnknown))
 }
 
 func TestRelated_MorphTo_EmptyType_YieldsZeroRowQuery(t *testing.T) {

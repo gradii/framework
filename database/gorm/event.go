@@ -243,7 +243,7 @@ func (e *Event) validColumn(name string) bool {
 	if e.query.query != nil {
 		selectColumns = selectStringColumns(e.query.query.Selects())
 	}
-	omitColumns := e.query.conditions.omit
+	omitColumns := e.query.omit
 	if len(selectColumns) > 0 && !hasWildcard(selectColumns) {
 		for _, selectColumn := range selectColumns {
 			dbSelectColumn := e.toDBColumnName(selectColumn)

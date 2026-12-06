@@ -227,7 +227,7 @@ func (r *OrmBuilder) filterInsertColumns(record map[string]any) map[string]any {
 		}
 	}
 
-	for _, column := range r.conditions.omit {
+	for _, column := range r.omit {
 		delete(record, resolveInsertColumn(schema, column))
 	}
 
@@ -243,7 +243,7 @@ func (r *OrmBuilder) filterInsertColumns(record map[string]any) map[string]any {
 // explicitlyWritesZero is writesZero without the wildcard: a sole primary key's zero joins an insert
 // only when WithZero names its column, never through "*", since a zero key is the database's to assign.
 func (r *OrmBuilder) explicitlyWritesZero(schema *modelSchema, column string) bool {
-	for _, name := range r.conditions.withZero {
+	for _, name := range r.withZero {
 		if name != "*" && resolveInsertColumn(schema, name) == column {
 			return true
 		}

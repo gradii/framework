@@ -65,11 +65,11 @@ func (r *OrmBuilder) LoadMorph(dest any, relation string, relationsMap map[strin
 		holder.Elem().Set(sliceVal)
 
 		loader := r.fresh()
-		if r.conditions.useWritePdo {
-			loader.conditions.useWritePdo = true
+		if r.query.State().UseWritePdo {
+			loader.query.UseWritePdo()
 		}
 		for _, entry := range entries {
-			loader.conditions.eagerLoad = relations.MergeEagerLoadEntry(loader.conditions.eagerLoad, entry)
+			loader.eagerLoad = relations.MergeEagerLoadEntry(loader.eagerLoad, entry)
 		}
 		if err := loader.applyEagerLoads(holder.Interface()); err != nil {
 			return err
@@ -178,10 +178,10 @@ func (r *OrmBuilder) loadCountGroup(structType reflect.Type, ptrs []reflect.Valu
 		// outer table so soft-deleted models already loaded in memory still receive their counts,
 		// while WithCount's inner subquery still applies the related model's own scopes.
 		countQuery := r.fresh()
-		if r.conditions.useWritePdo {
-			countQuery.conditions.useWritePdo = true
+		if r.query.State().UseWritePdo {
+			countQuery.query.UseWritePdo()
 		}
-		countQuery = countQuery.Model(sample).(*OrmBuilder).buildConditions().WithTrashed().(*OrmBuilder)
+		countQuery = countQuery.Model(sample).(*OrmBuilder).bindConnection().WithTrashed().(*OrmBuilder)
 		if err := countQuery.err(); err != nil {
 			return err
 		}

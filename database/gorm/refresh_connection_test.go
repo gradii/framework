@@ -26,11 +26,11 @@ func (refreshTarget) Connection() string { return "target" }
 // on Postgres. TestCustomConnection covers the same defect end to end; this pins it without a
 // database behind it.
 func TestRefreshConnectionRebindsTheDialect(t *testing.T) {
-	source := rebindGrammar(compiledQuery(t, &refreshTarget{}, Conditions{}), "mysql", querybuilder.NewBaseGrammar(""))
+	source := rebindGrammar(compiledQuery(t, &refreshTarget{}), "mysql", querybuilder.NewBaseGrammar(""))
 	source.dbConfig = contractsdatabase.Config{Driver: "mysql", Connection: "source"}
 	source.Where("id", 1)
 
-	target := rebindGrammar(compiledQuery(t, &refreshTarget{}, Conditions{}), "postgres", querybuilder.NewBaseGrammar(""))
+	target := rebindGrammar(compiledQuery(t, &refreshTarget{}), "postgres", querybuilder.NewBaseGrammar(""))
 	target.dbConfig = contractsdatabase.Config{Driver: "postgres", Connection: "target"}
 
 	// The connection being moved to is already built, so no config lookup happens here.
@@ -57,7 +57,7 @@ func TestRefreshConnectionRebindsTheDialect(t *testing.T) {
 // makes branching safe now that a fluent call writes to its receiver instead of returning a new
 // query.
 func TestCloneOwnsItsClauses(t *testing.T) {
-	base := compiledQuery(t, &getColumnsUser{}, Conditions{}).Select("a").(*OrmBuilder)
+	base := compiledQuery(t, &getColumnsUser{}).Select("a").(*OrmBuilder)
 	branch := base.Clone().(*OrmBuilder)
 	branch.Where("id", 1)
 

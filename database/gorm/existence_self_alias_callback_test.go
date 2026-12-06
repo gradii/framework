@@ -48,7 +48,7 @@ func (sacLeaf) TableName() string { return "sn_leaves" }
 var sacAlias = regexp.MustCompile(`\blaravel_reserved_\d+\b`)
 
 func TestExistenceSelfAlias_CallbackClausesCorrelateToTheAlias(t *testing.T) {
-	node := func() *OrmBuilder { return compiledQuery(t, &sacNode{}, Conditions{}) }
+	node := func() *OrmBuilder { return compiledQuery(t, &sacNode{}) }
 
 	cases := []struct {
 		name     string

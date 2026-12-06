@@ -632,9 +632,38 @@ func (b *Builder) Union(query any, all bool) *Builder {
 // UnionAll adds a union all clause. Mirrors Builder::unionAll().
 func (b *Builder) UnionAll(query any) *Builder { return b.Union(query, true) }
 
+// UseWritePdo directs the query to run against the write connection. Mirrors Builder::useWritePdo().
+func (b *Builder) UseWritePdo() *Builder {
+	b.State().UseWritePdo = true
+
+	return b
+}
+
+// SetRawSQL stores a verbatim SQL statement and its bindings on the builder.
+func (b *Builder) SetRawSQL(sql string, bindings []any) *Builder {
+	b.State().RawSQL = sql
+	b.State().RawSQLSet = true
+	b.State().RawBindings = cloneSlice(bindings)
+
+	return b
+}
+
+// ClearRawSQL clears any verbatim SQL statement stored on the builder.
+func (b *Builder) ClearRawSQL() *Builder {
+	b.State().RawSQL = ""
+	b.State().RawSQLSet = false
+	b.State().RawBindings = nil
+
+	return b
+}
+
 // Lock sets the lock value. Mirrors Builder::lock().
 func (b *Builder) Lock(value any) *Builder {
 	b.State().Lock = value
+
+	if value != nil {
+		b.UseWritePdo()
+	}
 
 	return b
 }

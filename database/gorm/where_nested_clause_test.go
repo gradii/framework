@@ -20,15 +20,15 @@ func TestWhere_ClosureNestsAndMergesEagerLoads(t *testing.T) {
 			return nested.Where("id", 1).With("Books")
 		}).(*OrmBuilder)
 
-	query = query.dest(&[]relUser{}).buildConditions()
+	query = query.forTarget(&[]relUser{})
 
 	sql, bindings, err := query.compileSelect()
 	require.NoError(t, err)
 	assert.Equal(t, `select * from "rel_users" where ("id" = ?)`, sql)
 	assert.Equal(t, []any{1}, bindings)
 
-	require.Len(t, query.conditions.eagerLoad, 1, "the closure's with(...) must survive the group")
-	assert.Equal(t, "Books", query.conditions.eagerLoad[0].Relation)
+	require.Len(t, query.eagerLoad, 1, "the closure's with(...) must survive the group")
+	assert.Equal(t, "Books", query.eagerLoad[0].Relation)
 }
 
 // A closure that only scopes the group without adding a where leaves no group behind, matching the
@@ -37,13 +37,13 @@ func TestWhere_ClosureWithoutWheresLeavesNoGroup(t *testing.T) {
 	query := newRelQueryWith(t, &relUser{}).
 		Where(func(nested contractsorm.Query) contractsorm.Query { return nested.With("Books") }).(*OrmBuilder)
 
-	query = query.dest(&[]relUser{}).buildConditions()
+	query = query.forTarget(&[]relUser{})
 
 	sql, bindings, err := query.compileSelect()
 	require.NoError(t, err)
 	assert.Equal(t, `select * from "rel_users"`, sql)
 	assert.Empty(t, bindings)
-	require.Len(t, query.conditions.eagerLoad, 1)
+	require.Len(t, query.eagerLoad, 1)
 }
 
 // The closure runs when Where is called — Eloquent's closure branch executes inline — so compiling
@@ -55,7 +55,7 @@ func TestWhere_ClosureRunsAtCallTime(t *testing.T) {
 
 		return nested.Where("id", 1)
 	}).(*OrmBuilder)
-	query = query.dest(&[]relUser{}).buildConditions()
+	query = query.forTarget(&[]relUser{})
 
 	require.Equal(t, 1, calls)
 
@@ -74,7 +74,7 @@ func TestOrWhere_ClosureGroupKeepsTheOrConnector(t *testing.T) {
 		OrWhere(func(nested contractsorm.Query) contractsorm.Query {
 			return nested.Where("name", "John")
 		}).(*OrmBuilder)
-	query = query.dest(&[]relUser{}).buildConditions()
+	query = query.forTarget(&[]relUser{})
 
 	sql, bindings, err := query.compileSelect()
 	require.NoError(t, err)

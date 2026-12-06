@@ -26,7 +26,7 @@ import contractsorm "github.com/gradii/framework/contracts/database/orm"
 // — applied by database/gorm to the per-bucket eager queries (loadMorphTo) and to the object-path
 // read (newMorphToQuery). The object needs no declared methods for WithTrashed / WithoutTrashed /
 // OnlyTrashed: the promoted Query methods mutate the wrapped builder in place
-// (OrmBuilder.setConditions mutates its receiver), which is the immediate half for the instance
+// (OrmBuilder fluent methods mutate their receiver), which is the immediate half for the instance
 // form (oracle v12.55.1, executed, /tmp/morphport-probes/trashed.php: the default read compiles
 // `... and "mpt_posts"."deleted_at" is null`; `$comment->commentable()->withTrashed()->first()`
 // drops it and resolves a soft-deleted target; `->onlyTrashed()` compiles `is not null`;

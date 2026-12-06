@@ -50,7 +50,7 @@ func TestWhereKeyMatchesLaravelShapes(t *testing.T) {
 		{"model list", []*shortcutUser{{ID: 3}, {ID: 4}}, `select * from "shortcut_users" where "shortcut_users"."id" in (?, ?)`, []any{uint(3), uint(4)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			query := compiledQuery(t, &shortcutUser{}, Conditions{}).WhereKey(test.id).(*OrmBuilder)
+			query := compiledQuery(t, &shortcutUser{}).WhereKey(test.id).(*OrmBuilder)
 
 			statement, bindings := compileShortcut(t, query)
 			assert.Equal(t, test.want, statement)
@@ -61,12 +61,12 @@ func TestWhereKeyMatchesLaravelShapes(t *testing.T) {
 
 // whereKeyNot is whereKey with the comparison negated: "!=" for a scalar, NOT IN for a list.
 func TestWhereKeyNotNegatesTheComparison(t *testing.T) {
-	scalar := compiledQuery(t, &shortcutUser{}, Conditions{}).WhereKeyNot(5).(*OrmBuilder)
+	scalar := compiledQuery(t, &shortcutUser{}).WhereKeyNot(5).(*OrmBuilder)
 	statement, bindings := compileShortcut(t, scalar)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."id" != ?`, statement)
 	assert.Equal(t, []any{5}, bindings)
 
-	list := compiledQuery(t, &shortcutUser{}, Conditions{}).WhereKeyNot([]any{1, 2}).(*OrmBuilder)
+	list := compiledQuery(t, &shortcutUser{}).WhereKeyNot([]any{1, 2}).(*OrmBuilder)
 	statement, bindings = compileShortcut(t, list)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."id" not in (?, ?)`, statement)
 	assert.Equal(t, []any{1, 2}, bindings)
@@ -75,17 +75,17 @@ func TestWhereKeyNotNegatesTheComparison(t *testing.T) {
 // except excludes the given models by their keys, which is whereKeyNot over modelKeys(). A value
 // slice and a pointer slice read the same keys.
 func TestExceptExcludesModelsByKey(t *testing.T) {
-	pointers := compiledQuery(t, &shortcutUser{}, Conditions{}).Except([]*shortcutUser{{ID: 3}, {ID: 4}}).(*OrmBuilder)
+	pointers := compiledQuery(t, &shortcutUser{}).Except([]*shortcutUser{{ID: 3}, {ID: 4}}).(*OrmBuilder)
 	statement, bindings := compileShortcut(t, pointers)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."id" not in (?, ?)`, statement)
 	assert.Equal(t, []any{uint(3), uint(4)}, bindings)
 
-	values := compiledQuery(t, &shortcutUser{}, Conditions{}).Except([]shortcutUser{{ID: 3}}).(*OrmBuilder)
+	values := compiledQuery(t, &shortcutUser{}).Except([]shortcutUser{{ID: 3}}).(*OrmBuilder)
 	statement, bindings = compileShortcut(t, values)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."id" not in (?)`, statement)
 	assert.Equal(t, []any{uint(3)}, bindings)
 
-	single := compiledQuery(t, &shortcutUser{}, Conditions{}).Except(&shortcutUser{ID: 7}).(*OrmBuilder)
+	single := compiledQuery(t, &shortcutUser{}).Except(&shortcutUser{ID: 7}).(*OrmBuilder)
 	statement, bindings = compileShortcut(t, single)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."id" != ?`, statement)
 	assert.Equal(t, []any{uint(7)}, bindings)
@@ -93,7 +93,7 @@ func TestExceptExcludesModelsByKey(t *testing.T) {
 
 // A query with no model has no key column to compare, which is reported rather than compiled.
 func TestWhereKeyRequiresAModel(t *testing.T) {
-	query := compiledQuery(t, nil, Conditions{}).WhereKey(1).(*OrmBuilder)
+	query := compiledQuery(t, nil).WhereKey(1).(*OrmBuilder)
 
 	_, _, err := query.compileSelect()
 	assert.ErrorIs(t, err, errors.OrmQueryPrimaryKeyNotFound)
@@ -104,15 +104,15 @@ func TestWhereKeyRequiresAModel(t *testing.T) {
 // latest() and oldest() order by created_at by default, descending and ascending; a column names a
 // different one. Mirrors Builder::latest / oldest, which read getCreatedAtColumn() ?? 'created_at'.
 func TestLatestAndOldestOrderByTheCreatedAtColumn(t *testing.T) {
-	latest := compiledQuery(t, &shortcutUser{}, Conditions{}).Latest().(*OrmBuilder)
+	latest := compiledQuery(t, &shortcutUser{}).Latest().(*OrmBuilder)
 	statement, _ := compileShortcut(t, latest)
 	assert.Equal(t, `select * from "shortcut_users" order by "created_at" desc`, statement)
 
-	oldest := compiledQuery(t, &shortcutUser{}, Conditions{}).Oldest().(*OrmBuilder)
+	oldest := compiledQuery(t, &shortcutUser{}).Oldest().(*OrmBuilder)
 	statement, _ = compileShortcut(t, oldest)
 	assert.Equal(t, `select * from "shortcut_users" order by "created_at" asc`, statement)
 
-	named := compiledQuery(t, &shortcutUser{}, Conditions{}).Latest("score").(*OrmBuilder)
+	named := compiledQuery(t, &shortcutUser{}).Latest("score").(*OrmBuilder)
 	statement, _ = compileShortcut(t, named)
 	assert.Equal(t, `select * from "shortcut_users" order by "score" desc`, statement)
 }
@@ -120,7 +120,7 @@ func TestLatestAndOldestOrderByTheCreatedAtColumn(t *testing.T) {
 // A model without a created-at column falls back to the literal "created_at", as Laravel does when
 // getCreatedAtColumn() is null.
 func TestLatestFallsBackToTheLiteralColumn(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).Latest().(*OrmBuilder)
+	query := compiledQuery(t, &relUser{}).Latest().(*OrmBuilder)
 
 	statement, _ := compileShortcut(t, query)
 	assert.Equal(t, `select * from "rel_users" order by "created_at" desc`, statement)
@@ -241,13 +241,13 @@ func TestFindReadsOneRowByScalarKey(t *testing.T) {
 // Model::qualifyColumn does, and records it for later creates. Mirrors Builder::withAttributes with
 // its default $asConditions = true.
 func TestWithAttributesAddsWheresAndRecordsTheAttributes(t *testing.T) {
-	mapped := compiledQuery(t, &shortcutUser{}, Conditions{}).WithAttributes(map[string]any{"name": "x", "score": 3}).(*OrmBuilder)
+	mapped := compiledQuery(t, &shortcutUser{}).WithAttributes(map[string]any{"name": "x", "score": 3}).(*OrmBuilder)
 	statement, bindings := compileShortcut(t, mapped)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."name" = ? and "shortcut_users"."score" = ?`, statement)
 	assert.Equal(t, []any{"x", 3}, bindings)
-	assert.Equal(t, map[string]any{"name": "x", "score": 3}, mapped.conditions.pendingAttributes)
+	assert.Equal(t, map[string]any{"name": "x", "score": 3}, mapped.pendingAttributes)
 
-	pair := compiledQuery(t, &shortcutUser{}, Conditions{}).WithAttributes("name", "x").(*OrmBuilder)
+	pair := compiledQuery(t, &shortcutUser{}).WithAttributes("name", "x").(*OrmBuilder)
 	statement, bindings = compileShortcut(t, pair)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."name" = ?`, statement)
 	assert.Equal(t, []any{"x"}, bindings)
@@ -256,29 +256,29 @@ func TestWithAttributesAddsWheresAndRecordsTheAttributes(t *testing.T) {
 // A Go field name resolves to its column before it is qualified, and a name that already carries a
 // table is left as written, which is the str_contains($column, '.') guard in Model::qualifyColumn.
 func TestWithAttributesQualifiesTheColumnOnce(t *testing.T) {
-	field := compiledQuery(t, &shortcutUser{}, Conditions{}).WithAttributes("Score", 3).(*OrmBuilder)
+	field := compiledQuery(t, &shortcutUser{}).WithAttributes("Score", 3).(*OrmBuilder)
 	statement, _ := compileShortcut(t, field)
 	assert.Equal(t, `select * from "shortcut_users" where "shortcut_users"."score" = ?`, statement)
 
-	qualified := compiledQuery(t, &shortcutUser{}, Conditions{}).WithAttributes("other.name", "x").(*OrmBuilder)
+	qualified := compiledQuery(t, &shortcutUser{}).WithAttributes("other.name", "x").(*OrmBuilder)
 	statement, _ = compileShortcut(t, qualified)
 	assert.Equal(t, `select * from "shortcut_users" where "other"."name" = ?`, statement)
 }
 
 // $asConditions = false records the attributes without touching the where clause.
 func TestWithAttributesCanSkipTheConditions(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).WithAttributes("name", "x", false).(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).WithAttributes("name", "x", false).(*OrmBuilder)
 
 	statement, bindings := compileShortcut(t, query)
 	assert.Equal(t, `select * from "shortcut_users"`, statement)
 	assert.Empty(t, bindings)
-	assert.Equal(t, map[string]any{"name": "x"}, query.conditions.pendingAttributes)
+	assert.Equal(t, map[string]any{"name": "x"}, query.pendingAttributes)
 }
 
 // The recorded attributes reach a model the query creates, the way newModelInstance() merges
 // $pendingAttributes into the attributes it is given; a value the caller already set wins.
 func TestWithAttributesReachTheCreatedModel(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).WithAttributes("name", "preset").(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).WithAttributes("name", "preset").(*OrmBuilder)
 
 	blank := &shortcutUser{Score: 3}
 	require.NoError(t, query.applyPendingAttributes(blank))
@@ -301,7 +301,7 @@ func TestWithAttributesReachTheCreatedModel(t *testing.T) {
 // ("flag", "title") values (?, ?)` [false|null|0, "a"]). A zero WithZero does not name still takes
 // the pending value (P4).
 func TestWithAttributesYieldToAWithZeroCallerZero(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).WithAttributes("score", 9, false).(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).WithAttributes("score", 9, false).(*OrmBuilder)
 
 	unnamed := &shortcutUser{}
 	require.NoError(t, query.applyPendingAttributes(unnamed))
@@ -395,7 +395,7 @@ func TestFirstOrNewMergesPendingAttributes(t *testing.T) {
 // increment() and decrement() write a raw arithmetic assignment and stamp updated_at, as
 // Builder::increment does through addUpdatedAtColumn. The query's where clause scopes the rows.
 func TestIncrementAndDecrementCompileArithmeticAndStampUpdatedAt(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).Where("id", 1).(*OrmBuilder)
 
 	values := query.stepValues("score", "+", []any{5, map[string]any{"name": "bumped"}})
 	assignments, err := query.updateAssignments(values)
@@ -418,7 +418,7 @@ func TestIncrementAndDecrementCompileArithmeticAndStampUpdatedAt(t *testing.T) {
 
 // A non-numeric amount is refused the way Builder::increment refuses it.
 func TestIncrementRefusesANonNumericAmount(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).Where("id", 1).(*OrmBuilder)
 
 	_, err := query.Increment("score", "abc")
 	assert.ErrorIs(t, err, errors.OrmQueryIncrementNonNumeric)
@@ -431,7 +431,7 @@ func TestIncrementRefusesANonNumericAmount(t *testing.T) {
 // `update "shortcut_users" set "score" = "score" + 1, "updated_at" = ?` over the whole table; the ORM
 // deliberately keeps its mass-update guard for that case (the one retained divergence).
 func TestIncrementRefusesABareUnconditionedQuery(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{})
+	query := compiledQuery(t, &shortcutUser{})
 
 	_, err := query.Increment("score")
 	assert.ErrorIs(t, err, errors.OrmMissingWhereClause)
@@ -476,7 +476,7 @@ func TestIncrementScopedBySoftDeletePassesTheGuard(t *testing.T) {
 // /tmp/inc_extra_probe.php, `Builder::increment extra names the column`; Model::increment compiles
 // the same SET list). Decrement shares stepValues.
 func TestIncrementExtraNamingTheIncrementedColumnKeepsTheCallerValue(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).Where("id", 1).(*OrmBuilder)
 
 	values := query.stepValues("score", "+", []any{5, map[string]any{"score": 99}})
 	assignments, err := query.updateAssignments(values)
@@ -493,7 +493,7 @@ func TestIncrementExtraNamingTheIncrementedColumnKeepsTheCallerValue(t *testing.
 // touch() sets updated_at to now, or the named column; a model without an updated-at column has
 // nothing to touch and says so. Mirrors Builder::touch.
 func TestTouchStampsTheUpdatedAtColumn(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).Where("id", 1).(*OrmBuilder)
 	assert.Equal(t, "updated_at", query.updatedAtColumn())
 
 	assignments, err := query.updateAssignments(map[string]any{query.updatedAtColumn(): 123})
@@ -505,7 +505,7 @@ func TestTouchStampsTheUpdatedAtColumn(t *testing.T) {
 
 	// A query with no model has no Eloquent touch to mirror (DB::table()->touch() is a
 	// BadMethodCallException, /tmp/r15b/touch.php T9) and reports the named error.
-	modelless := compiledQuery(t, nil, Conditions{}).Table("rel_users").Where("id", 1).(*OrmBuilder)
+	modelless := compiledQuery(t, nil).Table("rel_users").Where("id", 1).(*OrmBuilder)
 	_, err = modelless.Touch()
 	assert.ErrorIs(t, err, errors.OrmQueryTimestampColumnNotFound)
 }
@@ -532,7 +532,7 @@ func TestTouchWithoutUpdatedAtColumnRunsNoStatement(t *testing.T) {
 // (Postgres spells it "on conflict ... do update set"); it is pinned in the integration corpus
 // (tests/database/query) against the real driver grammar.
 func TestUpsertStampsTimestampsAndUpdatesAllButCreatedAt(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{})
+	query := compiledQuery(t, &shortcutUser{})
 
 	records, err := query.insertRecords([]shortcutUser{{Name: "a", Score: 1}, {Name: "b", Score: 2}})
 	require.NoError(t, err)
@@ -560,7 +560,7 @@ func TestUpsertStampsTimestampsAndUpdatesAllButCreatedAt(t *testing.T) {
 
 // An explicit update list is used as given, with updated_at joining it; an empty list inserts only.
 func TestUpsertHonoursAnExplicitUpdateList(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{})
+	query := compiledQuery(t, &shortcutUser{})
 	records := []map[string]any{{"name": "a", "score": 1}}
 
 	updates, insertOnly, err := query.upsertUpdates(records, []any{[]string{"score"}})
@@ -725,7 +725,7 @@ func TestValueScopeProvidedLimitMatchesTheOracle(t *testing.T) {
 // Oracle v12.55.1, executed: /tmp/inc_extra_probe.php, "dec extra names count" compiles
 // `update "users" set "count" = ?, "updated_at" = ? where "id" = ?`.
 func TestDecrementExtraNamingTheDecrementedColumnKeepsTheCallerValue(t *testing.T) {
-	query := compiledQuery(t, &shortcutUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	query := compiledQuery(t, &shortcutUser{}).Where("id", 1).(*OrmBuilder)
 
 	values := query.stepValues("score", "-", []any{5, map[string]any{"score": 99}})
 	assignments, err := query.updateAssignments(values)

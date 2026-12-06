@@ -12,14 +12,13 @@ import (
 	"github.com/gradii/framework/errors"
 )
 
-// newRelQuery builds an OrmBuilder backed by a stub gorm.DB. The DB is non-functional but is enough for
-// the queueing methods (Has / WhereHas / WithCount / With / ...) which only mutate the
-// Conditions value and never execute SQL.
+// newRelQuery builds an OrmBuilder backed by a stub writer. The DB is non-functional but is enough for
+// the queueing methods (Has / WhereHas / WithCount / With / ...) which only mutate the builder
+// state and never execute SQL.
 func newRelQuery(t *testing.T) *OrmBuilder {
 	t.Helper()
 	db := stubWriter(t)
-	conditions := Conditions{}
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, &conditions, nil)
+	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, nil)
 }
 
 func toQuery(q contractsorm.Query) *OrmBuilder {
@@ -122,7 +121,7 @@ func TestHasInvalidArgErrorPropagated(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.Has("Books", 1.23))
 	// invalid arg path returns a fresh query carrying an error on its instance.
-	assert.Error(t, got.conditions.err)
+	assert.Error(t, got.err())
 }
 
 // --- Morph queueing --------------------------------------------------------
@@ -178,13 +177,13 @@ func TestMorphFamilyQueueing(t *testing.T) {
 func TestHasMorphEmptyTypesError(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.HasMorph("X", nil))
-	assert.True(t, errors.Is(got.conditions.err, errors.OrmRelationMorphTypesEmpty))
+	assert.True(t, errors.Is(got.err(), errors.OrmRelationMorphTypesEmpty))
 }
 
 func TestHasMorphInvalidArgError(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.HasMorph("X", []any{&relUser{}}, 3.14))
-	assert.Error(t, got.conditions.err)
+	assert.Error(t, got.err())
 }
 
 // --- Aggregate / WithCount / WithExists eager sub-selects ------------------
@@ -192,7 +191,7 @@ func TestHasMorphInvalidArgError(t *testing.T) {
 func TestWithAggregate(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	got := toQuery(q.WithAggregate("Books", "id", "max"))
-	assert.NoError(t, got.conditions.err)
+	assert.NoError(t, got.err())
 	cols := got.query.State().Columns
 	assert.Len(t, cols, 2)
 	assert.Equal(t, "rel_users.*", cols[0])
@@ -206,27 +205,27 @@ func TestWithAggregate(t *testing.T) {
 func TestWithAggregateMissingModel(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.WithAggregate("Books", "id", "max"))
-	assert.True(t, errors.Is(got.conditions.err, errors.OrmQueryEmptyRelation))
+	assert.True(t, errors.Is(got.err(), errors.OrmQueryEmptyRelation))
 	assert.Empty(t, got.query.State().Columns)
 }
 
 func TestWithAggregateInvalidFn(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.WithAggregate("Books", "*", "median"))
-	assert.True(t, errors.Is(got.conditions.err, errors.OrmRelationInvalidAggregate))
+	assert.True(t, errors.Is(got.err(), errors.OrmRelationInvalidAggregate))
 }
 
 func TestWithAggregateInvalidArg(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.WithAggregate("Books", "*", "count", 3.14))
-	assert.True(t, errors.Is(got.conditions.err, errors.OrmRelationInvalidArgument))
+	assert.True(t, errors.Is(got.err(), errors.OrmRelationInvalidArgument))
 }
 
 func TestWithCountStringAndStruct(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "admin") })
 	got := toQuery(q.WithCount("Books", contractsorm.RelationCount{Name: "Roles", Alias: "rcount", Callback: cb}))
-	assert.NoError(t, got.conditions.err)
+	assert.NoError(t, got.err())
 	assert.Len(t, got.query.State().Columns, 3)
 	assert.Equal(t, "rel_users.*", got.query.State().Columns[0])
 
@@ -242,7 +241,7 @@ func TestWithCountStringAndStruct(t *testing.T) {
 func TestWithCountInvalidArg(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.WithCount(123))
-	assert.True(t, errors.Is(got.conditions.err, errors.OrmRelationInvalidArgument))
+	assert.True(t, errors.Is(got.err(), errors.OrmRelationInvalidArgument))
 }
 
 func TestWithMaxMinSumAvg(t *testing.T) {
@@ -251,7 +250,7 @@ func TestWithMaxMinSumAvg(t *testing.T) {
 	got = toQuery(got.WithMin("Books", "id"))
 	got = toQuery(got.WithSum("Books", "id"))
 	got = toQuery(got.WithAvg("Books", "id"))
-	assert.NoError(t, got.conditions.err)
+	assert.NoError(t, got.err())
 	assert.Len(t, got.query.State().Columns, 5)
 	assert.Equal(t, "rel_users.*", got.query.State().Columns[0])
 
@@ -267,7 +266,7 @@ func TestWithMaxMinSumAvg(t *testing.T) {
 func TestWithExists(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	got := toQuery(q.WithExists("Books", "Roles"))
-	assert.NoError(t, got.conditions.err)
+	assert.NoError(t, got.err())
 	assert.Len(t, got.query.State().Columns, 3)
 	assert.Equal(t, "rel_users.*", got.query.State().Columns[0])
 
@@ -285,23 +284,23 @@ func TestWithExists(t *testing.T) {
 func TestWithQueueing(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.With("Books", "Roles"))
-	assert.Len(t, got.conditions.eagerLoad, 2)
-	assert.Equal(t, "Books", got.conditions.eagerLoad[0].Relation)
-	assert.Equal(t, "Roles", got.conditions.eagerLoad[1].Relation)
+	assert.Len(t, got.eagerLoad, 2)
+	assert.Equal(t, "Books", got.eagerLoad[0].Relation)
+	assert.Equal(t, "Roles", got.eagerLoad[1].Relation)
 }
 
 func TestWithInvalidArg(t *testing.T) {
 	q := newRelQuery(t)
 	got := toQuery(q.With(3.14))
-	assert.True(t, errors.Is(got.conditions.err, errors.OrmEagerLoadInvalidArgument))
+	assert.True(t, errors.Is(got.err(), errors.OrmEagerLoadInvalidArgument))
 }
 
 func TestWithout(t *testing.T) {
 	q := newRelQuery(t)
 	q1 := toQuery(q.With("Books", "Roles", "Logo"))
 	q2 := toQuery(q1.Without("Roles"))
-	assert.Len(t, q2.conditions.eagerLoad, 2)
-	for _, e := range q2.conditions.eagerLoad {
+	assert.Len(t, q2.eagerLoad, 2)
+	for _, e := range q2.eagerLoad {
 		assert.NotEqual(t, "Roles", e.Relation)
 	}
 }
@@ -322,8 +321,8 @@ func TestWithOnly(t *testing.T) {
 	q := newRelQuery(t)
 	q1 := toQuery(q.With("Books", "Roles"))
 	q2 := toQuery(q1.WithOnly("Logo"))
-	assert.Len(t, q2.conditions.eagerLoad, 1)
-	assert.Equal(t, "Logo", q2.conditions.eagerLoad[0].Relation)
+	assert.Len(t, q2.eagerLoad, 1)
+	assert.Equal(t, "Logo", q2.eagerLoad[0].Relation)
 }
 
 // --- Pure helpers ---------------------------------------------------------
@@ -462,11 +461,10 @@ func TestParentTable(t *testing.T) {
 
 func TestParentModelFromConditions(t *testing.T) {
 	q := newRelQuery(t)
-	q.conditions.model = &relUser{}
+	q.model = &relUser{}
 	assert.NotNil(t, q.parentModel())
 
-	q2 := newRelQuery(t)
-	q2.conditions.dest = &[]relUser{}
+	q2 := newRelQuery(t).forTarget(&[]relUser{})
 	assert.NotNil(t, q2.parentModel())
 
 	q3 := newRelQuery(t)
@@ -482,6 +480,5 @@ func TestFresh(t *testing.T) {
 	assert.NotNil(t, fresh)
 	assert.Equal(t, q.writer, fresh.writer)
 	assert.Equal(t, q.tx, fresh.tx)
-	assert.Nil(t, fresh.conditions.model)
-	assert.Nil(t, fresh.conditions.dest)
+	assert.Nil(t, fresh.model)
 }

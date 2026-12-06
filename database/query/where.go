@@ -1093,6 +1093,12 @@ func (b *Builder) WhereSub(column any, operator any, callback any, boolean strin
 	return b
 }
 
+// CreateSub resolves a callback, builder, or SQL string into SQL and bindings without mutating
+// the receiver's select list. Mirrors Builder::createSub().
+func (b *Builder) CreateSub(query any) (string, []any, error) {
+	return b.createSub(query)
+}
+
 // createSub resolves a callback or builder into SQL and bindings.
 // Mirrors Builder::createSub().
 func (b *Builder) createSub(query any) (string, []any, error) {

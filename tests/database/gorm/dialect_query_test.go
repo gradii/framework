@@ -81,9 +81,8 @@ func newDialectQuery(t *testing.T, dialect contractsdriver.Dialect, driverName s
 	components, err := databasedriver.ResolveQueryComponents(dialect, contractsdriver.GrammarOptions{Driver: driverName})
 	require.NoError(t, err)
 
-	conditions := databasegorm.Conditions{}
 	query := databasegorm.NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{Driver: driverName},
-		writer, nil, nil, nil, nil, &conditions, nil, components)
+		writer, nil, nil, nil, nil, nil, components)
 
 	return query.Model(model).(*databasegorm.OrmBuilder)
 }
@@ -223,7 +222,7 @@ func TestWithContextCompilesAgainstTheBranchesServerVersion(t *testing.T) {
 	components.VersionSource = versionSource
 
 	query := databasegorm.NewOrmBuilder(sourceContext, nil, contractsdatabase.Config{Driver: mysql.Name, Prefix: "app_"},
-		nil, nil, nil, nil, nil, nil, nil, components).Table("users").Select("data->language").(*databasegorm.OrmBuilder)
+		nil, nil, nil, nil, nil, nil, components).Table("users").Select("data->language").(*databasegorm.OrmBuilder)
 
 	child := query.WithContext(mariaContext).(*databasegorm.OrmBuilder)
 	for _, current := range []*databasegorm.OrmBuilder{child, child.Clone().(*databasegorm.OrmBuilder)} {

@@ -105,7 +105,7 @@ func (sqMorphItem) Relations() map[string]contractsorm.Relation {
 // WithAttributes, WhereBelongsTo, WhereAttachedTo — must qualify with that alias rather than the
 // original table name, otherwise SQL resolves the predicate against the outer row.
 func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
-	node := func() *OrmBuilder { return compiledQuery(t, &sqAliasNode{}, Conditions{}) }
+	node := func() *OrmBuilder { return compiledQuery(t, &sqAliasNode{}) }
 	root := &sqAliasNode{ID: 1}
 
 	cases := []struct {
@@ -239,8 +239,8 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 // Laravel, which throws immediately when building the subquery) without poisoning the caller's
 // query handle.
 func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
-	node := func() *OrmBuilder { return compiledQuery(t, &sqAliasNode{}, Conditions{}) }
-	morph := func() *OrmBuilder { return compiledQuery(t, &sqMorphItem{}, Conditions{}) }
+	node := func() *OrmBuilder { return compiledQuery(t, &sqAliasNode{}) }
+	morph := func() *OrmBuilder { return compiledQuery(t, &sqMorphItem{}) }
 
 	cases := []struct {
 		name    string
@@ -371,7 +371,7 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 
 		_, _, err := q.compileSelect()
 		require.ErrorIs(t, err, errors.QueryOrderDirectionInvalid)
-		assert.NoError(t, q.conditions.err, "subquery compilation errors must not mutate the outer query")
+		assert.NoError(t, q.err(), "subquery compilation errors must not mutate the outer query")
 
 		// Eager WithCount on a clone records the error on the clone without poisoning the base query.
 		base := node()
@@ -385,6 +385,6 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 		}).(*OrmBuilder)
 		_, _, err = cloned.compileSelect()
 		require.ErrorIs(t, err, errors.QueryOrderDirectionInvalid)
-		assert.NoError(t, base.conditions.err, "eager WithCount error on clone must not poison base query")
+		assert.NoError(t, base.err(), "eager WithCount error on clone must not poison base query")
 	})
 }

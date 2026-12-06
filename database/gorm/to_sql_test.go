@@ -44,7 +44,7 @@ func TestToSql_ReportsTheStatementTheQueryRuns(t *testing.T) {
 // statement with a row per record rather than failing before the branch is entered.
 func TestToSql_SaveAcceptsABatchDestination(t *testing.T) {
 	log := mockslog.NewLog(t)
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	assert.Equal(t, `insert into "rel_users" ("name") values (?), (?)`, NewToSql(query, log, false).Save([]relUser{{Name: "Jane"}, {Name: "John"}}))
 }
@@ -64,8 +64,8 @@ func TestToSql_ReportsAStatementItCouldNotBuild(t *testing.T) {
 	log := mockslog.NewLog(t)
 	log.EXPECT().Errorf("failed to get sql: %v", mock.Anything).Once()
 
-	query := compiledQuery(t, &relUser{}, Conditions{})
-	query.conditions.err = errors.OrmQueryInvalidModel.Args("invalid")
+	query := compiledQuery(t, &relUser{})
+	query.query.SetError(errors.OrmQueryInvalidModel.Args("invalid"))
 
 	assert.Empty(t, NewToSql(query, log, false).Get(&relUser{}))
 }
@@ -75,18 +75,18 @@ func TestToSql_ReportsAStatementItCouldNotBuild(t *testing.T) {
 func TestToSql_CountFollowsTheSelection(t *testing.T) {
 	log := mockslog.NewLog(t)
 
-	selected := NewToSql(compiledQuery(t, &relUser{}, Conditions{}).Select("name").(*OrmBuilder), log, false)
+	selected := NewToSql(compiledQuery(t, &relUser{}).Select("name").(*OrmBuilder), log, false)
 
 	assert.Contains(t, selected.Count(), `count("name")`)
 
 	// Counting a distinct column writes the DISTINCT into the aggregate; a leading DISTINCT over
 	// count(*) would count every row.
-	distinct := NewToSql(compiledQuery(t, &relUser{}, Conditions{}).Select("name").Distinct().(*OrmBuilder), log, false)
+	distinct := NewToSql(compiledQuery(t, &relUser{}).Select("name").Distinct().(*OrmBuilder), log, false)
 
 	assert.Contains(t, distinct.Count(), `count(distinct "name")`)
 
 	// A wildcard, or several columns, counts the rows themselves.
-	wildcard := NewToSql(compiledQuery(t, &relUser{}, Conditions{}).Distinct().(*OrmBuilder), log, false)
+	wildcard := NewToSql(compiledQuery(t, &relUser{}).Distinct().(*OrmBuilder), log, false)
 
 	assert.Contains(t, wildcard.Count(), `count(*)`)
 }
@@ -114,7 +114,7 @@ func TestToSql_SumAndPluckResolveTheModelFromDest(t *testing.T) {
 // illuminate/database v12.55.1) `select * from "users" where "users"."id" = ? limit 1`.
 func TestToSql_FindQualifiesThePrimaryKeyShorthand(t *testing.T) {
 	log := mockslog.NewLog(t)
-	query := compiledQuery(t, relUser{}, Conditions{})
+	query := compiledQuery(t, relUser{})
 
 	sql := NewToSql(query, log, false).Find(&relUser{}, 1)
 	assert.Contains(t, sql, `"rel_users"."id" = ?`)
@@ -138,7 +138,7 @@ func TestToSql_DeleteRewritesSoftDeleteToUpdate(t *testing.T) {
 // to carry it too rather than keying off the first record and hiding it.
 func TestToSql_CreateCarriesEveryColumnAHeterogeneousBatchWrites(t *testing.T) {
 	log := mockslog.NewLog(t)
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	sql := NewToSql(query, log, false).Create([]map[string]any{
 		{"name": "row1"},
@@ -152,7 +152,7 @@ func TestToSql_CreateCarriesEveryColumnAHeterogeneousBatchWrites(t *testing.T) {
 // bindings for the same batch. The second record's weight reaches the statement (bound with a nil for
 // the first row that does not carry it), so the reported statement covers every column execution writes.
 func TestCompileInsertAllCarriesEveryColumnAHeterogeneousBatchWrites(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	statement, bindings, err := query.compileInsertAll([]map[string]any{
 		{"name": "row1"},
@@ -166,7 +166,7 @@ func TestCompileInsertAllCarriesEveryColumnAHeterogeneousBatchWrites(t *testing.
 // TestCompileInsertAllKeepsAHomogeneousBatchUnchanged pins that the normalisation changes nothing when
 // every record already carries the same columns, so the common batch stays byte for byte what it was.
 func TestCompileInsertAllKeepsAHomogeneousBatchUnchanged(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	statement, bindings, err := query.compileInsertAll([]map[string]any{
 		{"name": "row1", "weight": 1},
@@ -180,7 +180,7 @@ func TestCompileInsertAllKeepsAHomogeneousBatchUnchanged(t *testing.T) {
 // TestCompileInsertAllLeavesASingleRecordUntouched pins the one-row insert, which is the statement
 // execution runs, against being reshaped: it keeps exactly the columns the record carries.
 func TestCompileInsertAllLeavesASingleRecordUntouched(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	statement, bindings, err := query.compileInsertAll([]map[string]any{{"name": "row1"}})
 	assert.NoError(t, err)
@@ -194,7 +194,7 @@ func TestCompileInsertAllLeavesASingleRecordUntouched(t *testing.T) {
 // `insert into "incrementing_records" () values (), ()` (oracle, illuminate/database v12.55.1),
 // which sqlite rejects (near ")" syntax error).
 func TestCompileInsertAllCollapsesAnAllEmptyBatchToTheEmptyInsert(t *testing.T) {
-	query := compiledQuery(t, &incrementingRecord{}, Conditions{})
+	query := compiledQuery(t, &incrementingRecord{})
 
 	statement, bindings, err := query.compileInsertAll([]map[string]any{{}, {}})
 	assert.NoError(t, err)
@@ -207,7 +207,7 @@ func TestCompileInsertAllCollapsesAnAllEmptyBatchToTheEmptyInsert(t *testing.T) 
 // so the batch stays literal — execution writes the empty record's absent column as NULL, the
 // value the batch's column union gives it.
 func TestCompileInsertAllKeepsAMixedBatchWithAnEmptyRecord(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{})
+	query := compiledQuery(t, &relUser{})
 
 	statement, bindings, err := query.compileInsertAll([]map[string]any{{}, {"name": "row2"}})
 	assert.NoError(t, err)
@@ -220,7 +220,7 @@ func TestCompileInsertAllKeepsAMixedBatchWithAnEmptyRecord(t *testing.T) {
 // installed is not in the statement.
 func TestToSql_PluckKeepsAPreSetSelectList(t *testing.T) {
 	log := mockslog.NewLog(t)
-	query := compiledQuery(t, relUser{}, Conditions{}).Select("name").(*OrmBuilder)
+	query := compiledQuery(t, relUser{}).Select("name").(*OrmBuilder)
 
 	pluck := NewToSql(query, log, false).Pluck("email", relUser{})
 
@@ -236,7 +236,7 @@ func TestToSql_PluckKeepsAPreSetSelectList(t *testing.T) {
 // `select "name" from "users"`).
 func TestToSql_PluckRestoresTheSelectListItInstalledMatchesTheOracle(t *testing.T) {
 	log := mockslog.NewLog(t)
-	toSql := NewToSql(compiledQuery(t, &pluckUser{}, Conditions{}), log, false)
+	toSql := NewToSql(compiledQuery(t, &pluckUser{}), log, false)
 
 	first := toSql.Pluck("users.email", pluckUser{})
 	second := toSql.Pluck("users.name", pluckUser{})
@@ -252,7 +252,7 @@ func TestToSql_PluckRestoresTheSelectListItInstalledMatchesTheOracle(t *testing.
 // count(*) from "posts" where "users"."id" = "posts"."user_id") as "posts_count" from "users"`).
 func TestToSql_PluckTreatsSelectSubsAsAPreSetSelectListMatchesTheOracle(t *testing.T) {
 	log := mockslog.NewLog(t)
-	query := compiledQuery(t, &pluckUser{}, Conditions{}).WithCount("Posts").(*OrmBuilder)
+	query := compiledQuery(t, &pluckUser{}).WithCount("Posts").(*OrmBuilder)
 
 	pluck := NewToSql(query, log, false).Pluck("users.email", pluckUser{})
 
@@ -266,7 +266,7 @@ func TestToSql_PluckTreatsSelectSubsAsAPreSetSelectListMatchesTheOracle(t *testi
 // not the invalid `() values ()` a one-record list would render.
 func TestToSql_CreateEmptyAttributesOnIncrementingModel(t *testing.T) {
 	log := mockslog.NewLog(t)
-	query := compiledQuery(t, &incrementingRecord{}, Conditions{})
+	query := compiledQuery(t, &incrementingRecord{})
 
 	statement := NewToSql(query, log, false).Create(&incrementingRecord{})
 

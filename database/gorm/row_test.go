@@ -85,7 +85,7 @@ func TestQueryReadsUseGormTags(t *testing.T) {
 	}
 	for _, method := range []string{"first", "find", "find pointers", "scan", "cursor", "cursor paginate"} {
 		t.Run(method, func(t *testing.T) {
-			query, recorder := newCursorQuery(t, Conditions{})
+			query, recorder := newCursorQuery(t, nil)
 			recorder.returnRows("select", []string{"record_id", "full_name", "alias", "ignored"},
 				[]driver.Value{int64(1), []byte("Alice"), "a", "ignore"},
 				[]driver.Value{int64(2), "Bob", "b", "ignore"})
@@ -196,7 +196,7 @@ func TestRowScanPropagatesScannerErrors(t *testing.T) {
 		}
 	}
 
-	query, recorder := newCursorQuery(t, Conditions{})
+	query, recorder := newCursorQuery(t, nil)
 	recorder.returnRows("select", []string{"value"}, []driver.Value{[]byte("fail")})
 	var result struct{ Value rowFailingBytes }
 	assert.ErrorIs(t, query.Table("users").Scan(&result), assert.AnError)
@@ -283,7 +283,7 @@ func TestRowScanKeepsLargeIntegralFloats(t *testing.T) {
 }
 
 func TestQueryScansMapDestinations(t *testing.T) {
-	query, recorder := newCursorQuery(t, Conditions{})
+	query, recorder := newCursorQuery(t, nil)
 	recorder.returnRows("select", []string{"record_id", "name", "deleted_at"},
 		[]driver.Value{int64(7), "Alice", nil})
 	var rows []map[string]any

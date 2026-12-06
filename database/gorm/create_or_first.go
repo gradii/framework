@@ -57,9 +57,8 @@ func (r *OrmBuilder) createWithUniqueRetry(dest any, find any) (bool, error) {
 	}
 
 	query := r.clone()
-	query.conditions.dest = dest
 	if find != nil {
-		folded, foldErr := query.foldFindCondition(find)
+		folded, foldErr := query.foldFindConditionFor(dest, find)
 		if foldErr != nil {
 			return false, foldErr
 		}
@@ -277,7 +276,7 @@ func (r *OrmBuilder) incrementModel(dest any, column string, step any, extra map
 	if err != nil {
 		return err
 	}
-	statement, bindings, err := keyed.compileUpdateScoped(assignments, false)
+	statement, bindings, err := keyed.compileUpdateScoped(assignments, keyed.model, nil, false)
 	if err != nil {
 		return err
 	}

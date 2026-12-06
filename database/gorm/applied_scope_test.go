@@ -59,7 +59,7 @@ func appliedScopeSQL(t *testing.T, q *OrmBuilder) (string, []any) {
 // way a model's scopes applied in registration order, and pins that the receiver keeps its mounts
 // across compiles: the statement is built from a copy, so nothing is consumed.
 func TestApplyScope_MountsInOrderAndAppliesOnCompile(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).
+	query := compiledQuery(t, &relUser{}).
 		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).
 		ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).(*OrmBuilder)
 
@@ -76,7 +76,7 @@ func TestApplyScope_MountsInOrderAndAppliesOnCompile(t *testing.T) {
 // TestApplyScope_RemountReplacesInPlace pins the identity rule: the name is the scope's key, so
 // mounting it again replaces the callback and keeps the position the first mount gave it.
 func TestApplyScope_RemountReplacesInPlace(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).
+	query := compiledQuery(t, &relUser{}).
 		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).
 		ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).
 		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("z_col", 9) }).(*OrmBuilder)
@@ -91,7 +91,7 @@ func TestApplyScope_RemountReplacesInPlace(t *testing.T) {
 // drops the entry, so mounting the name again appends it at the end — a fresh mount, not a
 // resurrection of the old position — and clears the removal it recorded.
 func TestApplyScope_AfterRemoveScopeIsAFreshMount(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).
+	query := compiledQuery(t, &relUser{}).
 		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).
 		ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).
 		RemoveScope("first_scope").
@@ -107,10 +107,10 @@ func TestApplyScope_AfterRemoveScopeIsAFreshMount(t *testing.T) {
 // the caller's removal was recorded, so the removal is what governs it — the remove-before-resolve
 // rule, expressed through the name Laravel registers the scope under.
 func TestRemoveScope_DropsTheBuiltInSoftDeleteScope(t *testing.T) {
-	defaultStatement, _ := appliedScopeSQL(t, compiledQuery(t, &appliedScopeUser{}, Conditions{}))
+	defaultStatement, _ := appliedScopeSQL(t, compiledQuery(t, &appliedScopeUser{}))
 	assert.Contains(t, defaultStatement, `"asu_users"."deleted_at" is null`)
 
-	removed, ok := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+	removed, ok := compiledQuery(t, &appliedScopeUser{}).
 		RemoveScope(contractsorm.SoftDeletingScope).(*OrmBuilder)
 	require.True(t, ok)
 
@@ -122,7 +122,7 @@ func TestRemoveScope_DropsTheBuiltInSoftDeleteScope(t *testing.T) {
 // mounted under the name yet: a model scope queued afterwards — the mount a statement's preparation
 // performs — is skipped, the way withoutGlobalScope unsets a registration that arrives later.
 func TestRemoveScope_GovernsAScopeMountedLater(t *testing.T) {
-	query, ok := compiledQuery(t, &namedScopeSoftUser{}, Conditions{}).RemoveScope("nsu_scope").(*OrmBuilder)
+	query, ok := compiledQuery(t, &namedScopeSoftUser{}).RemoveScope("nsu_scope").(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := query.compileSelect()
@@ -137,7 +137,7 @@ func TestRemoveScope_GovernsAScopeMountedLater(t *testing.T) {
 // writes its "is not null" at the call position, and removing the soft-delete scope afterwards
 // neither drops that clause nor brings the default predicate back.
 func TestRemoveScope_LeavesClausesAlreadyWritten(t *testing.T) {
-	query, ok := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+	query, ok := compiledQuery(t, &appliedScopeUser{}).
 		OnlyTrashed().RemoveScope(contractsorm.SoftDeletingScope).(*OrmBuilder)
 	require.True(t, ok)
 
@@ -150,7 +150,7 @@ func TestRemoveScope_LeavesClausesAlreadyWritten(t *testing.T) {
 // one while the statement is being prepared: the removal decides that the later scope does not run,
 // and the clauses the earlier scope already wrote stay.
 func TestApplyScope_AScopeThatRemovesALaterScopeSkipsIt(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).
+	query := compiledQuery(t, &relUser{}).
 		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query {
 			return q.Where("a_col", 1).RemoveScope("second_scope")
 		}).
@@ -166,7 +166,7 @@ func TestApplyScope_AScopeThatRemovesALaterScopeSkipsIt(t *testing.T) {
 // mounts never reach the original, while a query built from the same connection — what
 // Orm.Query() hands a caller — starts with none.
 func TestApplyScope_BelongsToTheBuilder(t *testing.T) {
-	original := compiledQuery(t, &relUser{}, Conditions{}).
+	original := compiledQuery(t, &relUser{}).
 		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).(*OrmBuilder)
 
 	cloned, ok := original.Clone().(*OrmBuilder)
@@ -182,7 +182,7 @@ func TestApplyScope_BelongsToTheBuilder(t *testing.T) {
 	assert.Contains(t, statement, `where "a_col" = ? and "b_col" = ?`)
 	assert.Equal(t, []any{1, 2}, bindings)
 
-	statement, bindings = appliedScopeSQL(t, compiledQuery(t, &relUser{}, Conditions{}))
+	statement, bindings = appliedScopeSQL(t, compiledQuery(t, &relUser{}))
 	assert.NotContains(t, statement, `"a_col"`)
 	assert.Empty(t, bindings)
 }
@@ -190,7 +190,7 @@ func TestApplyScope_BelongsToTheBuilder(t *testing.T) {
 // TestApplyScope_NilMountsNothing pins the degenerate call: a nil callback has nothing to run, so it
 // mounts nothing and records no removal.
 func TestApplyScope_NilMountsNothing(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).ApplyScope("noop_scope", nil).(*OrmBuilder)
+	query := compiledQuery(t, &relUser{}).ApplyScope("noop_scope", nil).(*OrmBuilder)
 
 	statement, _ := appliedScopeSQL(t, query)
 	assert.Equal(t, `select * from "rel_users"`, statement)
@@ -200,7 +200,7 @@ func TestApplyScope_NilMountsNothing(t *testing.T) {
 // scope's or-chain becomes its own nested where, and the chain it was appended to becomes one too —
 // the grouping a model's scope gets, since both run through applyScope.
 func TestApplyScope_GroupsAnOrChain(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).
+	query := compiledQuery(t, &relUser{}).
 		Where("foo", "foo").OrWhere("bar", "bar").
 		ApplyScope("or_scope", func(q contractsorm.Query) contractsorm.Query {
 			return q.Where("approved", 1).OrWhere("should_approve", 0)
@@ -214,7 +214,7 @@ func TestApplyScope_GroupsAnOrChain(t *testing.T) {
 // TestApplyScope_ErrorReachesTheStatement pins that a clause the scope could not render is reported
 // by the statement rather than swallowed, the way a model scope's is.
 func TestApplyScope_ErrorReachesTheStatement(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).
+	query := compiledQuery(t, &relUser{}).
 		ApplyScope("broken_scope", func(q contractsorm.Query) contractsorm.Query {
 			return q.WhereHas("Nope", func(q contractsorm.Query) contractsorm.Query { return q })
 		}).(*OrmBuilder)
@@ -228,7 +228,7 @@ func TestApplyScope_ErrorReachesTheStatement(t *testing.T) {
 // with it — Laravel's withGlobalScope(SoftDeletingScope::class, ...) replaces the model's
 // registration under the same key.
 func TestApplyScope_ReplacesTheBuiltInSoftDeleteScope(t *testing.T) {
-	query := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+	query := compiledQuery(t, &appliedScopeUser{}).
 		ApplyScope(contractsorm.SoftDeletingScope, func(q contractsorm.Query) contractsorm.Query {
 			return q.Where("name", "mine")
 		}).(*OrmBuilder)
@@ -246,14 +246,14 @@ func TestWithTrashedAndOnlyTrashed_DropCustomSoftDeletingScope(t *testing.T) {
 		return q.Where("name", "custom_sd")
 	}
 
-	withTrashed := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+	withTrashed := compiledQuery(t, &appliedScopeUser{}).
 		ApplyScope(contractsorm.SoftDeletingScope, custom).
 		WithTrashed().(*OrmBuilder)
 	statement, bindings := appliedScopeSQL(t, withTrashed)
 	assert.Equal(t, `select * from "asu_users"`, statement)
 	assert.Empty(t, bindings)
 
-	onlyTrashed := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+	onlyTrashed := compiledQuery(t, &appliedScopeUser{}).
 		ApplyScope(contractsorm.SoftDeletingScope, custom).
 		OnlyTrashed().(*OrmBuilder)
 	statement, bindings = appliedScopeSQL(t, onlyTrashed)
@@ -277,7 +277,7 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 				})
 			}).(*OrmBuilder)
 
-		statement, bindings, err := q.dest(&[]relDeepOwner{}).compileSelect()
+		statement, bindings, err := q.forTarget(&[]relDeepOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" < ?) and "id" > ?`, statement)
 		assert.Equal(t, []any{1, 99, 10}, bindings)
@@ -298,7 +298,7 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 			}).
 			WithExists("Mids").(*OrmBuilder)
 
-		statement, bindings, err := q.dest(&[]relDeepOwner{}).compileSelect()
+		statement, bindings, err := q.forTarget(&[]relDeepOwner{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t, `select "rel_deep_owners".*, (select count(*) from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ? and "id" < ?) as "mids_count", exists(select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null and "active" = ?) as "mids_exists" from "rel_deep_owners" where "id" > ?`, statement)
 		assert.Equal(t, []any{1, 50, 1, 10}, bindings)
@@ -364,7 +364,7 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 // TestFirst_MountedScopeLimitSurvivesFirst pins that First / ToSql.First apply Limit(1) before
 // applyScopes runs, so a mounted scope that sets its own Limit is not overwritten back to 1.
 func TestFirst_MountedScopeLimitSurvivesFirst(t *testing.T) {
-	q := compiledQuery(t, &relUser{}, Conditions{}).
+	q := compiledQuery(t, &relUser{}).
 		ApplyScope("top5", func(q contractsorm.Query) contractsorm.Query {
 			return q.Limit(5)
 		}).(*OrmBuilder)
@@ -377,7 +377,7 @@ func TestFirst_MountedScopeLimitSurvivesFirst(t *testing.T) {
 // predicates are dropped, while explicit Where / Scopes() clauses survive and a subsequent
 // ApplyScope still mounts cleanly.
 func TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses(t *testing.T) {
-	q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+	q := compiledQuery(t, &appliedScopeUser{}).
 		Where("id", 7).
 		Scopes(func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "kept") }).
 		ApplyScope("mounted_a", func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "dropped") }).(*OrmBuilder)
@@ -410,7 +410,7 @@ func TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses(t *
 //   - whereHas + withGlobalScope    -> `delete from "owners" where exists (select * from "mids" where ...)`
 func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
 	t.Run("plain where", func(t *testing.T) {
-		q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+		q := compiledQuery(t, &appliedScopeUser{}).
 			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
 				return q.Where("name", "active")
 			}).
@@ -419,11 +419,11 @@ func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
 		before := q.ToSql().Get(&[]appliedScopeUser{})
 		assert.Equal(t, `delete from "asu_users" where "id" = ?`, q.ToSql().ForceDelete(&appliedScopeUser{}))
 		assert.Equal(t, before, q.ToSql().Get(&[]appliedScopeUser{}))
-		assert.False(t, q.conditions.withTrashed)
+		assert.Nil(t, q.onDelete)
 	})
 
 	t.Run("keeps explicit OnlyTrashed while skipping mounted scope", func(t *testing.T) {
-		q := compiledQuery(t, &appliedScopeUser{}, Conditions{}).
+		q := compiledQuery(t, &appliedScopeUser{}).
 			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
 				return q.Where("name", "active")
 			}).
@@ -437,8 +437,8 @@ func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
 		assert.Equal(t, []any{9}, bindings)
 		assert.Equal(t, `delete from "asu_users" where "asu_users"."deleted_at" is not null and "id" = ?`, q.ToSql().ForceDelete(&appliedScopeUser{}))
 		assert.Equal(t, before, q.ToSql().Get(&[]appliedScopeUser{}))
-		assert.False(t, q.conditions.withTrashed)
-		assert.True(t, q.conditions.onlyTrashed)
+		assert.Nil(t, q.onDelete)
+		assert.Contains(t, q.RemovedScopes(), contractsorm.SoftDeletingScope)
 	})
 
 	t.Run("keeps explicit WhereHas while skipping outer mounted scope", func(t *testing.T) {
@@ -456,7 +456,7 @@ func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
 		assert.Equal(t, `delete from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "id" = ? and "rel_deep_mids"."deleted_at" is null and "active" = ?)`, sql)
 		assert.Equal(t, []any{20, 1}, bindings)
 		assert.Equal(t, before, q.ToSql().Get(&[]relDeepOwner{}))
-		assert.False(t, q.conditions.withTrashed)
+		assert.Nil(t, q.onDelete)
 	})
 }
 
@@ -466,5 +466,5 @@ func TestSaveQuietly_DoesNotMuteEventsOnReceiver(t *testing.T) {
 	q, _ := newRecordingRelQuery(t, &appliedScopeUser{})
 	err := q.SaveQuietly(&appliedScopeUser{ID: 1, Name: "quiet"})
 	require.NoError(t, err)
-	assert.False(t, q.conditions.withoutEvents)
+	assert.False(t, q.withoutEvents)
 }

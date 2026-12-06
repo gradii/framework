@@ -105,12 +105,12 @@ func newLoadMorphTestQuery(t *testing.T, model any) (*OrmBuilder, *recordingSQLD
 	sqlDB := sql.OpenDB(recordingConnector{driver: recorder})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	var conds Conditions
+	q := NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, nil)
 	if model != nil {
-		conds.model = model
+		q.model = model
 	}
 
-	return NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, &conds, nil), recorder
+	return q, recorder
 }
 
 func TestLoadMorph_GroupsByTypeAndSupportsDestShapesAndKeyForms(t *testing.T) {

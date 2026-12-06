@@ -80,7 +80,7 @@ func (r *OrmBuilder) queryPool() (statementPool, error) {
 // only correct routing, since a FOR UPDATE (or a shared lock) sent to a replica locks nothing the
 // writer can see.
 func (r *OrmBuilder) readPool() (statementPool, error) {
-	if r.conditions.useWritePdo || r.query.State().Lock != nil {
+	if r.query.State().UseWritePdo || r.query.State().Lock != nil {
 		return r.queryPool()
 	}
 
@@ -253,11 +253,7 @@ func (r *OrmBuilder) scanScalar(pool statementPool, dest any, statement string, 
 
 // execStatement runs a compiled statement that affects rows and reports how many it changed.
 func (r *OrmBuilder) execStatement(statement string, bindings []any) (*contractsdb.Result, error) {
-	// A statement the caller wrote still has to report a condition the query could not accept.
-	if r.conditions.err != nil {
-		return nil, r.conditions.err
-	}
-	if err := r.query.Error(); err != nil {
+	if err := r.err(); err != nil {
 		return nil, err
 	}
 
@@ -391,7 +387,7 @@ func (r *OrmBuilder) scanRows(rows *sql.Rows, dest any) (int, error) {
 // be migrated into the related model's declared Pivot struct after the scan, the way
 // BelongsToMany::hydratePivotRelation migrates them off each returned model.
 func (r *OrmBuilder) scanStreamedRow(rows *sql.Rows, columns []string, dest any) error {
-	if r.conditions.pivotRead == nil || r.conditions.pivotRead.plan == nil {
+	if cfg := r.pivotRead(); cfg == nil || cfg.plan == nil {
 		return rowscan.Row(rows, columns, dest, rowMapper)
 	}
 

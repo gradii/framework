@@ -38,7 +38,7 @@ func renderOfManySQL(t *testing.T, desc *relationDescriptor, column, aggregate s
 	child := newRelQueryWith(t, desc.RelatedModel)
 	child = child.OfMany(column, aggregate).(*OrmBuilder)
 
-	join, args, err := q.oneOfManyJoin(child, desc, child.conditions.oneOfMany, nil, false)
+	join, args, err := q.oneOfManyJoin(child, desc, child.oneOfMany(), nil, false)
 	assert.NoError(t, err)
 
 	child.query.JoinRaw(join, args, "inner")
@@ -82,17 +82,19 @@ func renderEagerOfManySQL(t *testing.T, desc *relationDescriptor, keys []any) (s
 	t.Helper()
 
 	q := newRelQueryWith(t, &relUser{})
-	child := q.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+desc.References[0].ForeignColumn, keys)
+	var morphTypeCol, morphVal string
 	if desc.Kind == relKindMorphOne {
-		child = child.Where(desc.RelatedTable+"."+desc.MorphTypeColumn, desc.MorphValue).(*OrmBuilder)
+		morphTypeCol = desc.RelatedTable + "." + desc.MorphTypeColumn
+		morphVal = desc.MorphValue
 	}
+	child := q.eagerOneChild(desc.RelatedTable, desc.RelatedTable+"."+desc.References[0].ForeignColumn, keys, morphTypeCol, morphVal)
 	if desc.OnQuery != nil {
 		if scoped, ok := desc.OnQuery(child).(*OrmBuilder); ok {
 			child = scoped
 		}
 	}
 
-	join, args, err := q.oneOfManyJoin(child, desc, child.conditions.oneOfMany, nil, false)
+	join, args, err := q.oneOfManyJoin(child, desc, child.oneOfMany(), nil, false)
 	assert.NoError(t, err)
 
 	child.query.JoinRaw(join, args, "inner")
@@ -252,7 +254,7 @@ func TestOneOfManyJoin_UnsupportedKind_NoOp(t *testing.T) {
 	child := newRelQueryWith(t, &relBook{})
 	child = child.OfMany("id", "MAX").(*OrmBuilder)
 
-	join, args, err := q.oneOfManyJoin(child, desc, child.conditions.oneOfMany, nil, false)
+	join, args, err := q.oneOfManyJoin(child, desc, child.oneOfMany(), nil, false)
 	assert.NoError(t, err)
 	assert.Nil(t, args)
 	assert.Empty(t, join)
@@ -283,31 +285,31 @@ func TestQuery_OfManyShortcuts(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 
 	latest := q.LatestOfMany().(*OrmBuilder)
-	assert.NotNil(t, latest.conditions.oneOfMany)
-	assert.Equal(t, []oneOfManyColumn{{column: "id", aggregate: "MAX"}}, latest.conditions.oneOfMany.columns)
-	assert.Equal(t, "MAX", latest.conditions.oneOfMany.keyAggregate)
+	assert.NotNil(t, latest.oneOfMany())
+	assert.Equal(t, []oneOfManyColumn{{column: "id", aggregate: "MAX"}}, latest.oneOfMany().columns)
+	assert.Equal(t, "MAX", latest.oneOfMany().keyAggregate)
 
 	oldest := q.OldestOfMany("created_at").(*OrmBuilder)
-	assert.NotNil(t, oldest.conditions.oneOfMany)
-	assert.Equal(t, []oneOfManyColumn{{column: "created_at", aggregate: "MIN"}}, oldest.conditions.oneOfMany.columns)
-	assert.Equal(t, "MAX", oldest.conditions.oneOfMany.keyAggregate)
+	assert.NotNil(t, oldest.oneOfMany())
+	assert.Equal(t, []oneOfManyColumn{{column: "created_at", aggregate: "MIN"}}, oldest.oneOfMany().columns)
+	assert.Equal(t, "MAX", oldest.oneOfMany().keyAggregate)
 
 	// Laravel's ofMany accepts only MIN and MAX; AVG is rejected (oracle: ofMany('score', 'AVG')
 	// throws InvalidArgumentException with the message pinned in TestOfMany_InvalidAggregate_Error).
 	// The Go ORM carries the error on the query and leaves the one-of-many configuration uninstalled.
 	custom := q.OfMany("score", "AVG").(*OrmBuilder)
-	assert.True(t, errors.Is(custom.conditions.err, errors.OrmRelationInvalidOfManyAggregate))
-	assert.Nil(t, custom.conditions.oneOfMany)
+	assert.True(t, errors.Is(custom.err(), errors.OrmRelationInvalidOfManyAggregate))
+	assert.Nil(t, custom.oneOfMany())
 
 	two := q.LatestOfMany("published_at", "id").(*OrmBuilder)
-	assert.Equal(t, []oneOfManyColumn{{column: "published_at", aggregate: "MAX"}, {column: "id", aggregate: "MAX"}}, two.conditions.oneOfMany.columns)
+	assert.Equal(t, []oneOfManyColumn{{column: "published_at", aggregate: "MAX"}, {column: "id", aggregate: "MAX"}}, two.oneOfMany().columns)
 
 	three := q.OfManyColumns([]contractsorm.OfManyColumn{
 		{Column: "updated_at", Aggregate: "max"},
 		{Column: "created_at", Aggregate: "max"},
 	}).(*OrmBuilder)
-	assert.Equal(t, []oneOfManyColumn{{column: "updated_at", aggregate: "max"}, {column: "created_at", aggregate: "max"}}, three.conditions.oneOfMany.columns)
-	assert.Equal(t, "MAX", three.conditions.oneOfMany.keyAggregate)
+	assert.Equal(t, []oneOfManyColumn{{column: "updated_at", aggregate: "max"}, {column: "created_at", aggregate: "max"}}, three.oneOfMany().columns)
+	assert.Equal(t, "MAX", three.oneOfMany().keyAggregate)
 }
 
 // TestOfMany_InvalidAggregate_Error pins Laravel's ofMany aggregate validation: only MIN and MAX
@@ -320,9 +322,9 @@ func TestQuery_OfManyShortcuts(t *testing.T) {
 // rejected aggregate.
 func TestOfMany_InvalidAggregate_Error(t *testing.T) {
 	invalid := newRelQueryWith(t, &relUser{}).OfMany("id", "count").(*OrmBuilder)
-	assert.True(t, errors.Is(invalid.conditions.err, errors.OrmRelationInvalidOfManyAggregate))
-	assert.ErrorContains(t, invalid.conditions.err, "Invalid aggregate [count] used within ofMany relation. Available aggregates: MIN, MAX")
-	assert.Nil(t, invalid.conditions.oneOfMany)
+	assert.True(t, errors.Is(invalid.err(), errors.OrmRelationInvalidOfManyAggregate))
+	assert.ErrorContains(t, invalid.err(), "Invalid aggregate [count] used within ofMany relation. Available aggregates: MIN, MAX")
+	assert.Nil(t, invalid.oneOfMany())
 
 	// OfManyColumns validates every pair in declared order, so the first offending aggregate is
 	// the one the message names.
@@ -330,15 +332,15 @@ func TestOfMany_InvalidAggregate_Error(t *testing.T) {
 		{Column: "id", Aggregate: "MAX"},
 		{Column: "published_at", Aggregate: "avg"},
 	}).(*OrmBuilder)
-	assert.True(t, errors.Is(multi.conditions.err, errors.OrmRelationInvalidOfManyAggregate))
-	assert.ErrorContains(t, multi.conditions.err, "Invalid aggregate [avg] used within ofMany relation. Available aggregates: MIN, MAX")
-	assert.Nil(t, multi.conditions.oneOfMany)
+	assert.True(t, errors.Is(multi.err(), errors.OrmRelationInvalidOfManyAggregate))
+	assert.ErrorContains(t, multi.err(), "Invalid aggregate [avg] used within ofMany relation. Available aggregates: MIN, MAX")
+	assert.Nil(t, multi.oneOfMany())
 
 	// min/max pass in any case, the strtolower check Laravel's ofMany makes.
 	for _, aggregate := range []string{"max", "Max", "MIN", "min"} {
 		valid := newRelQueryWith(t, &relUser{}).OfMany("created_at", aggregate).(*OrmBuilder)
-		assert.NoError(t, valid.conditions.err, aggregate)
-		assert.NotNil(t, valid.conditions.oneOfMany, aggregate)
+		assert.NoError(t, valid.err(), aggregate)
+		assert.NotNil(t, valid.oneOfMany(), aggregate)
 	}
 }
 
@@ -560,7 +562,7 @@ func renderOneOfManyColumnsSQL(t *testing.T, desc *relationDescriptor, configure
 	child := newRelQueryWith(t, desc.RelatedModel)
 	child = configure(child).(*OrmBuilder)
 
-	join, args, err := q.oneOfManyJoin(child, desc, child.conditions.oneOfMany, nil, false)
+	join, args, err := q.oneOfManyJoin(child, desc, child.oneOfMany(), nil, false)
 	assert.NoError(t, err)
 
 	child.query.JoinRaw(join, args, "inner")
@@ -737,9 +739,9 @@ func renderEagerThroughOfManySQL(t *testing.T, desc *relationDescriptor, keys []
 	t.Helper()
 
 	q := newRelQueryWith(t, &relUser{})
-	child := q.relatedChild(desc.RelatedTable, desc.ThroughTable+"."+desc.FirstKey, keys)
+	child := q.eagerOneChild(desc.RelatedTable, desc.ThroughTable+"."+desc.FirstKey, keys, "", "")
 	child.query.JoinRaw(q.throughJoinFragment(desc), nil, "inner")
-	child.conditions.throughRead = &throughReadConfig{
+	child.ensureRelationState().through = &throughReadConfig{
 		relatedTable: desc.RelatedTable,
 		throughTable: desc.ThroughTable,
 		firstKey:     desc.FirstKey,
@@ -750,7 +752,7 @@ func renderEagerThroughOfManySQL(t *testing.T, desc *relationDescriptor, keys []
 		}
 	}
 
-	join, args, err := q.oneOfManyJoin(child, desc, child.conditions.oneOfMany, nil, false)
+	join, args, err := q.oneOfManyJoin(child, desc, child.oneOfMany(), nil, false)
 	assert.NoError(t, err)
 
 	child.query.JoinRaw(join, args, "inner")

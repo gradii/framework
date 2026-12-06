@@ -71,7 +71,7 @@ func deferredClosureTrashedScope(q contractsorm.Query) contractsorm.Query {
 func deferredRichQuery(t *testing.T) *OrmBuilder {
 	t.Helper()
 
-	query := compiledQuery(t, &scpSdUser{}, Conditions{}).
+	query := compiledQuery(t, &scpSdUser{}).
 		Where("id", 1).
 		WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 2) }).
 		OnlyTrashed().
@@ -183,11 +183,11 @@ func (deferredAltUser) Relations() map[string]contractsorm.Relation {
 // another, each statement correlates to its own model, which only holds when the first compile wrote
 // nothing back.
 func TestDeferredWhere_TheSameQueryCompilesAgainstEachDestination(t *testing.T) {
-	query := compiledQuery(t, nil, Conditions{}).Where("id", 1).
+	query := compiledQuery(t, nil).Where("id", 1).
 		WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 2) }).
 		Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }).(*OrmBuilder)
 	compile := func(dest any) (string, []any) {
-		statement, bindings, err := query.dest(dest).compileSelect()
+		statement, bindings, err := query.forTarget(dest).compileSelect()
 		require.NoError(t, err)
 
 		return statement, bindings
@@ -201,7 +201,7 @@ func TestDeferredWhere_TheSameQueryCompilesAgainstEachDestination(t *testing.T) 
 	assert.Equal(t, `select * from "alt_users" where "id" = ? and exists (select * from "sd_posts" where "alt_users"."id" = "sd_posts"."alt_user_id" and "id" = ? and "sd_posts"."deleted_at" is null) and ("alt_users"."deleted_at" is not null) and "alt_users"."deleted_at" is null`, statement)
 	assert.Equal(t, []any{1, 2}, bindings)
 
-	_, _, err := query.dest(&[]relUser{}).compileSelect()
+	_, _, err := query.forTarget(&[]relUser{}).compileSelect()
 	assert.Error(t, err, "rel_users has no Posts relation, so its render fails instead of reusing an earlier render")
 
 	statement, _ = compile(&[]scpSdUser{})
@@ -212,7 +212,7 @@ func TestDeferredWhere_TheSameQueryCompilesAgainstEachDestination(t *testing.T) 
 // entry written to the original after the clone - at the top level or inside a closure - does not
 // reach the clone, and one written to the clone does not reach the original.
 func TestDeferredWhere_ACloneDoesNotSeeLaterEntries(t *testing.T) {
-	original := compiledQuery(t, &scpSdUser{}, Conditions{}).Where("id", 1).(*OrmBuilder)
+	original := compiledQuery(t, &scpSdUser{}).Where("id", 1).(*OrmBuilder)
 	clone := original.Clone().(*OrmBuilder)
 
 	original.WhereHas("Posts").Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() })
@@ -268,7 +268,7 @@ func TestDeferredWhere_ToSqlThenExecuteAgree(t *testing.T) {
 // Port-only shape: Laravel's onlyTrashed is a SoftDeletingScope macro, so on such a model the call
 // itself throws BadMethodCallException (oracle D4, /tmp/r15c-probes/scope_deferred.out).
 func TestDeferredWhere_OnlyTrashedOnANonSoftDeleteModelKeepsBindingsAligned(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).
+	query := compiledQuery(t, &relUser{}).
 		Where("id", 1).
 		OnlyTrashed().
 		Where("name", "b").
@@ -295,10 +295,10 @@ func TestDeferredWhere_OnlyTrashedOnANonSoftDeleteModelKeepsBindingsAligned(t *t
 //	D2|select * from "sd_users" where "email" = ? and "sd_users"."deleted_at" is null and ("id" = ? and "sd_users"."deleted_at" is not null) and "id" = ?|["a",2,4]
 func TestDeferredWhere_EntryInsideAClosureInsideAUserScope(t *testing.T) {
 	d1 := func() *OrmBuilder {
-		return compiledQuery(t, &deferredScopeUser{}, Conditions{}).ApplyScope("hasPosts", deferredHasPostsScope).(*OrmBuilder)
+		return compiledQuery(t, &deferredScopeUser{}).ApplyScope("hasPosts", deferredHasPostsScope).(*OrmBuilder)
 	}
 	d2 := func() *OrmBuilder {
-		return compiledQuery(t, &deferredTrashedScopeUser{}, Conditions{}).ApplyScope("closureTrashed", deferredClosureTrashedScope).(*OrmBuilder)
+		return compiledQuery(t, &deferredTrashedScopeUser{}).ApplyScope("closureTrashed", deferredClosureTrashedScope).(*OrmBuilder)
 	}
 
 	runScrCases(t, []scrCase{
@@ -400,9 +400,9 @@ func (deferredRelScopeUser) Relations() map[string]contractsorm.Relation {
 //	E4|select "sd_users".*, (select count(*) from "sd_posts" where "sd_users"."id" = "sd_posts"."sd_user_id" and "sd_posts"."deleted_at" is null and exists (select * from "sd_comments" where "sd_posts"."id" = "sd_comments"."sd_post_id")) as "posts_count" from "sd_users" where "sd_users"."deleted_at" is null|[]
 func TestDeferredWhere_ScopeExistenceRendersInTheScopesSlice(t *testing.T) {
 	orHas := func() *OrmBuilder {
-		return compiledQuery(t, &deferredOrHasScopeUser{}, Conditions{}).ApplyScope("activeOrPosts", deferredActiveOrPostsScope).(*OrmBuilder)
+		return compiledQuery(t, &deferredOrHasScopeUser{}).ApplyScope("activeOrPosts", deferredActiveOrPostsScope).(*OrmBuilder)
 	}
-	relScope := func() *OrmBuilder { return compiledQuery(t, &deferredRelScopeUser{}, Conditions{}) }
+	relScope := func() *OrmBuilder { return compiledQuery(t, &deferredRelScopeUser{}) }
 
 	runScrCases(t, []scrCase{
 		{"E1 scope where then orWhereHas", orHas().Where("email", "a"),
@@ -440,25 +440,25 @@ func deferredTrashedOnlyScope(q contractsorm.Query) contractsorm.Query { return 
 // the caller's, or one a user scope wrote - renders no where at all and is refused, as an
 // unconstrained statement is.
 func TestDeferredWhere_MassWriteGuardCountsWhatRenders(t *testing.T) {
-	statement, bindings, err := compiledQuery(t, &relUser{}, Conditions{}).WhereHas("Books").(*OrmBuilder).compileUpdate(map[string]any{"name": "x"})
+	statement, bindings, err := compiledQuery(t, &relUser{}).WhereHas("Books").(*OrmBuilder).compileUpdate(map[string]any{"name": "x"})
 	require.NoError(t, err)
 	assert.Equal(t, `update "rel_users" set "name" = ? where exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id")`, statement)
 	assert.Equal(t, []any{"x"}, bindings)
 
-	statement, _, err = compiledQuery(t, &relUser{}, Conditions{}).WhereHas("Books").(*OrmBuilder).compileDelete()
+	statement, _, err = compiledQuery(t, &relUser{}).WhereHas("Books").(*OrmBuilder).compileDelete()
 	require.NoError(t, err)
 	assert.Equal(t, `delete from "rel_users" where exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id")`, statement)
 
-	_, _, err = compiledQuery(t, &relUser{}, Conditions{}).OnlyTrashed().(*OrmBuilder).compileUpdate(map[string]any{"name": "x"})
+	_, _, err = compiledQuery(t, &relUser{}).OnlyTrashed().(*OrmBuilder).compileUpdate(map[string]any{"name": "x"})
 	assert.ErrorIs(t, err, errors.OrmMissingWhereClause)
 
-	_, _, err = compiledQuery(t, &relUser{}, Conditions{}).OnlyTrashed().(*OrmBuilder).compileDelete()
+	_, _, err = compiledQuery(t, &relUser{}).OnlyTrashed().(*OrmBuilder).compileDelete()
 	assert.ErrorIs(t, err, errors.OrmMissingWhereClause)
 
-	_, _, err = compiledQuery(t, &deferredPlainTrashedScopeUser{}, Conditions{}).ApplyScope("trashedOnly", deferredTrashedOnlyScope).(*OrmBuilder).compileUpdate(map[string]any{"name": "x"})
+	_, _, err = compiledQuery(t, &deferredPlainTrashedScopeUser{}).ApplyScope("trashedOnly", deferredTrashedOnlyScope).(*OrmBuilder).compileUpdate(map[string]any{"name": "x"})
 	assert.ErrorIs(t, err, errors.OrmMissingWhereClause)
 
-	_, _, err = compiledQuery(t, &deferredPlainTrashedScopeUser{}, Conditions{}).ApplyScope("trashedOnly", deferredTrashedOnlyScope).(*OrmBuilder).compileDelete()
+	_, _, err = compiledQuery(t, &deferredPlainTrashedScopeUser{}).ApplyScope("trashedOnly", deferredTrashedOnlyScope).(*OrmBuilder).compileDelete()
 	assert.ErrorIs(t, err, errors.OrmMissingWhereClause)
 }
 

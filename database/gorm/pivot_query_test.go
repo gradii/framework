@@ -380,7 +380,7 @@ func TestQueryPivotQuery_Where_InvalidOperatorIsBoundNotConcatenated(t *testing.
 func TestQueryPivotQuery_AlreadyQualifiedColumnNotDoubleQualified(t *testing.T) {
 	pq := pivotScopedQuery(t, "rel_user_roles")
 	pq.Where("rel_user_roles.active", 1).WhereIn("rel_user_roles.scope", []any{"a", "b"})
-	sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+	sql, bindings, err := pq.q.(*OrmBuilder).forTarget(&[]map[string]any{}).compileSelect()
 	require.NoError(t, err)
 	assert.Equal(t, `select * from "rel_user_roles" where "rel_user_roles"."active" = ? and "rel_user_roles"."scope" in (?, ?)`, sql)
 	assert.Equal(t, []any{1, "a", "b"}, bindings)
@@ -396,7 +396,7 @@ func TestQueryPivotQuery_SubqueriesQualifiedAndBare(t *testing.T) {
 			return s.Table("blocked_tiers").Select("tier").Where("reason", "revoked")
 		})
 
-		sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+		sql, bindings, err := pq.q.(*OrmBuilder).forTarget(&[]map[string]any{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
 			`select * from "rel_user_roles" where "rel_user_roles"."scope" = (select "name" from "allowed_scopes" where "active" = ?) and "rel_user_roles"."role_code" in (select "kind" from "subq_items" where "amount" > ? and "subq_items"."deleted_at" is null) and "rel_user_roles"."tier" not in (select "tier" from "blocked_tiers" where "reason" = ?)`,
@@ -416,7 +416,7 @@ func TestQueryPivotQuery_SubqueriesQualifiedAndBare(t *testing.T) {
 			return s.Table("retired_roles").Select("id")
 		})
 
-		sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+		sql, bindings, err := pq.q.(*OrmBuilder).forTarget(&[]map[string]any{}).compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
 			`select * from "rel_user_roles" where "scope" >= (select "min_scope" from "allowed_scopes" where "enabled" = ?) and "role_id" in (select "id" from "active_roles" where "group" = ?) and "role_id" not in (select "id" from "retired_roles")`,
@@ -432,7 +432,7 @@ func TestQueryPivotQuery_SubqueriesQualifiedAndBare(t *testing.T) {
 			invoked = true
 			return s.Table("allowed_scopes").Select("name")
 		})
-		sql, bindings, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+		sql, bindings, err := pq.q.(*OrmBuilder).forTarget(&[]map[string]any{}).compileSelect()
 		require.NoError(t, err)
 		assert.False(t, invoked)
 		assert.Equal(t, `select * from "rel_user_roles" where "rel_user_roles"."scope" = ?`, sql)
@@ -447,7 +447,7 @@ func TestQueryPivotQuery_JsonColumnWithDotsStillQualifies(t *testing.T) {
 	assert.Equal(t, "rel_user_roles.payload->a.b", pq.pivotColumn("rel_user_roles.payload->a.b"))
 
 	pq.WhereIn("role", 123)
-	_, _, err := pq.q.(*OrmBuilder).dest(&[]map[string]any{}).compileSelect()
+	_, _, err := pq.q.(*OrmBuilder).forTarget(&[]map[string]any{}).compileSelect()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.QueryWhereInValuesInvalid)
 }

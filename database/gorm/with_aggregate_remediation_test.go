@@ -674,7 +674,7 @@ func TestRemediation_AggregateSubqueryPreservesExplicitSelectStar(t *testing.T) 
 func TestRemediation_WithAggregateHonorsPreExistingQueryError(t *testing.T) {
 	t.Run("SelectSub error is not masked by WithCount unknown relation", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).SelectSub(12345, "bad").WithCount("NonExistent").(*OrmBuilder)
-		assert.NoError(t, q.conditions.err)
+		assert.ErrorIs(t, q.err(), errors.QuerySubqueryTypeInvalid)
 		assert.Empty(t, q.query.State().Columns)
 		_, _, err := q.compileSelect()
 		assert.ErrorIs(t, err, errors.QuerySubqueryTypeInvalid)
@@ -682,21 +682,21 @@ func TestRemediation_WithAggregateHonorsPreExistingQueryError(t *testing.T) {
 
 	t.Run("WhereIn nil error is not masked by WithCount unknown relation", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).WhereIn("id", nil).WithCount("NonExistent").(*OrmBuilder)
-		assert.NoError(t, q.conditions.err)
+		assert.ErrorIs(t, q.err(), errors.QueryNilValueListNotAllowed)
 		_, _, err := q.compileSelect()
 		assert.ErrorIs(t, err, errors.QueryNilValueListNotAllowed)
 	})
 
 	t.Run("SelectSub error is not masked by WithCount invalid arg", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).SelectSub(12345, "bad").WithCount(999).(*OrmBuilder)
-		assert.NoError(t, q.conditions.err)
+		assert.ErrorIs(t, q.err(), errors.QuerySubqueryTypeInvalid)
 		_, _, err := q.compileSelect()
 		assert.ErrorIs(t, err, errors.QuerySubqueryTypeInvalid)
 	})
 
 	t.Run("SelectSub error is not masked by WithExists unknown relation", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).SelectSub(12345, "bad").WithExists("NonExistent").(*OrmBuilder)
-		assert.NoError(t, q.conditions.err)
+		assert.ErrorIs(t, q.err(), errors.QuerySubqueryTypeInvalid)
 		_, _, err := q.compileSelect()
 		assert.ErrorIs(t, err, errors.QuerySubqueryTypeInvalid)
 	})
@@ -857,30 +857,30 @@ func TestRemediation_WithCountAndWithExistsDedupAndEmptyNames(t *testing.T) {
 
 	t.Run("Empty relation names fail in WithCount and WithExists while WithAggregate empty and zero-arg calls are no-ops", func(t *testing.T) {
 		qCountEmpty := newRelQueryWith(t, &remUser{}).WithCount("").(*OrmBuilder)
-		assert.ErrorIs(t, qCountEmpty.conditions.err, errors.OrmQueryEmptyRelation)
+		assert.ErrorIs(t, qCountEmpty.err(), errors.OrmQueryEmptyRelation)
 
 		qCountEmptyList := newRelQueryWith(t, &remUser{}).WithCount("", "Posts").(*OrmBuilder)
-		assert.ErrorIs(t, qCountEmptyList.conditions.err, errors.OrmQueryEmptyRelation)
+		assert.ErrorIs(t, qCountEmptyList.err(), errors.OrmQueryEmptyRelation)
 		assert.Empty(t, qCountEmptyList.query.State().Columns)
 
 		qExistsEmpty := newRelQueryWith(t, &remUser{}).WithExists("").(*OrmBuilder)
-		assert.ErrorIs(t, qExistsEmpty.conditions.err, errors.OrmQueryEmptyRelation)
+		assert.ErrorIs(t, qExistsEmpty.err(), errors.OrmQueryEmptyRelation)
 
 		qExistsEmptyList := newRelQueryWith(t, &remUser{}).WithExists("", "Posts").(*OrmBuilder)
-		assert.ErrorIs(t, qExistsEmptyList.conditions.err, errors.OrmQueryEmptyRelation)
+		assert.ErrorIs(t, qExistsEmptyList.err(), errors.OrmQueryEmptyRelation)
 		assert.Empty(t, qExistsEmptyList.query.State().Columns)
 
 		// Scalar empty string on WithAggregate and empty variadic WithCount/WithExists remain no-ops.
 		qAggNoop := newRelQueryWith(t, &remUser{}).WithAggregate("", "*", "count").(*OrmBuilder)
-		assert.NoError(t, qAggNoop.conditions.err)
+		assert.NoError(t, qAggNoop.err())
 		assert.Empty(t, qAggNoop.query.State().Columns)
 
 		qCountNoop := newRelQueryWith(t, &remUser{}).WithCount().(*OrmBuilder)
-		assert.NoError(t, qCountNoop.conditions.err)
+		assert.NoError(t, qCountNoop.err())
 		assert.Empty(t, qCountNoop.query.State().Columns)
 
 		qExistsNoop := newRelQueryWith(t, &remUser{}).WithExists().(*OrmBuilder)
-		assert.NoError(t, qExistsNoop.conditions.err)
+		assert.NoError(t, qExistsNoop.err())
 		assert.Empty(t, qExistsNoop.query.State().Columns)
 	})
 }
@@ -944,15 +944,15 @@ func TestRemediation_WithAggregateNilSafety(t *testing.T) {
 		{
 			name: "nil query and nil queryGrammar",
 			build: func() *OrmBuilder {
-				return &OrmBuilder{conditions: Conditions{model: &remUser{}}}
+				return &OrmBuilder{model: &remUser{}}
 			},
 		},
 		{
 			name: "query with nil grammar and nil queryGrammar",
 			build: func() *OrmBuilder {
 				return &OrmBuilder{
-					query:      querybuilder.NewBuilder(nil),
-					conditions: Conditions{model: &remUser{}},
+					query: querybuilder.NewBuilder(nil),
+					model: &remUser{},
 				}
 			},
 		},
@@ -962,7 +962,7 @@ func TestRemediation_WithAggregateNilSafety(t *testing.T) {
 				return &OrmBuilder{
 					query:        querybuilder.NewBuilder(nil),
 					queryGrammar: grammar,
-					conditions:   Conditions{model: &remUser{}},
+					model:        &remUser{},
 				}
 			},
 		},
@@ -970,8 +970,8 @@ func TestRemediation_WithAggregateNilSafety(t *testing.T) {
 			name: "non-nil query with grammar and nil queryGrammar",
 			build: func() *OrmBuilder {
 				return &OrmBuilder{
-					query:      querybuilder.NewBuilder(grammar),
-					conditions: Conditions{model: &remUser{}},
+					query: querybuilder.NewBuilder(grammar),
+					model: &remUser{},
 				}
 			},
 		},
@@ -981,13 +981,13 @@ func TestRemediation_WithAggregateNilSafety(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.NotPanics(t, func() {
 				gotCount := tc.build().WithCount("Posts").(*OrmBuilder)
-				assert.ErrorIs(t, gotCount.conditions.err, errors.DatabaseDialectComponentsMissing)
+				assert.ErrorIs(t, gotCount.err(), errors.DatabaseDialectComponentsMissing)
 
 				gotExists := tc.build().WithExists("Posts").(*OrmBuilder)
-				assert.ErrorIs(t, gotExists.conditions.err, errors.DatabaseDialectComponentsMissing)
+				assert.ErrorIs(t, gotExists.err(), errors.DatabaseDialectComponentsMissing)
 
 				gotAgg := tc.build().WithAggregate("Posts", "id", "max").(*OrmBuilder)
-				assert.ErrorIs(t, gotAgg.conditions.err, errors.DatabaseDialectComponentsMissing)
+				assert.ErrorIs(t, gotAgg.err(), errors.DatabaseDialectComponentsMissing)
 			})
 		})
 	}

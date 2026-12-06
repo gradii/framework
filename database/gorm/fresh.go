@@ -52,7 +52,7 @@ func (r *OrmBuilder) Fresh(model any, dest any, with ...string) error {
 	}
 	_ = keys
 
-	query = query.buildConditions()
+	query = query.bindConnection()
 
 	statement, bindings, err := query.compileSelect()
 	if err != nil {
@@ -92,7 +92,7 @@ func (r *OrmBuilder) Refresh(model any) error {
 		return nil
 	}
 
-	query = query.buildConditions()
+	query = query.bindConnection()
 
 	statement, bindings, err := query.compileSelect()
 	if err != nil {

@@ -95,11 +95,10 @@ func TestLoadThrough_ReadsAreCompiled(t *testing.T) {
 
 		// No model is attached, so the child starts from the through table alone and inherits none of
 		// the parent query's state — the same shape the fresh GORM session had.
-		assert.Nil(t, child.conditions.model)
-		assert.Nil(t, child.conditions.dest)
-		assert.False(t, child.conditions.withTrashed)
-		assert.Empty(t, child.conditions.removedScopes)
-		assert.Empty(t, child.conditions.scopes)
+		assert.Nil(t, child.model)
+		assert.Nil(t, child.onDelete)
+		assert.Empty(t, child.removedScopes)
+		assert.Empty(t, child.scopes)
 		assert.Len(t, child.query.State().Wheres, 1)
 		assert.Equal(t, []any{desc.FirstKey, desc.SecondLocalKey}, child.query.Selects())
 	})
@@ -115,7 +114,7 @@ func TestLoadThrough_ReadsAreCompiled(t *testing.T) {
 		chunk := []any{uint(7)}
 		child := q.relatedChild(desc.RelatedTable, desc.ThroughTable+"."+desc.FirstKey, chunk)
 		child.query.JoinRaw(q.throughJoinFragment(desc), nil, "inner")
-		child.conditions.throughRead = &throughReadConfig{
+		child.ensureRelationState().through = &throughReadConfig{
 			relatedTable: desc.RelatedTable,
 			throughTable: desc.ThroughTable,
 			firstKey:     desc.FirstKey,
@@ -150,7 +149,7 @@ func TestLoadThrough_ReadsAreCompiled(t *testing.T) {
 		chunk := []any{uint(1), uint(2)}
 		child := q.relatedChild(desc.RelatedTable, desc.ThroughTable+"."+desc.FirstKey, chunk)
 		child.query.JoinRaw(q.throughJoinFragment(desc), nil, "inner")
-		child.conditions.throughRead = &throughReadConfig{
+		child.ensureRelationState().through = &throughReadConfig{
 			relatedTable: desc.RelatedTable,
 			throughTable: desc.ThroughTable,
 			firstKey:     desc.FirstKey,

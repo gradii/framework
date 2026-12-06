@@ -218,7 +218,7 @@ func (r *OrmBuilder) selectAndOmitColumns(schema *modelSchema) (map[string]bool,
 			}
 		}
 	}
-	for _, column := range r.conditions.omit {
+	for _, column := range r.omit {
 		columns[resolveColumn(schema, column)] = false
 	}
 

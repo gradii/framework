@@ -65,9 +65,10 @@ func newWithZeroQuery(t *testing.T, model any) (*OrmBuilder, *recordingSQLDriver
 	sqlDB := sql.OpenDB(recordingConnector{driver: recorder})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: model}
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, nil)
+	q.model = model
 
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, &conditions, nil), recorder
+	return q, recorder
 }
 
 // Model::save runs performUpdate only for a model with something to write; the clean branch fires

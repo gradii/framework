@@ -51,6 +51,7 @@ type State struct {
 	IsJoinClause     bool
 	RawSQL           string
 	RawSQLSet        bool
+	RawBindings      []any
 }
 
 // BindingTypes fixes the order of positional binding groups.

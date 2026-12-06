@@ -22,7 +22,7 @@ import (
 )
 
 func TestWhereNot_NegatesOneColumnValuePair(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("a", 1).WhereNot("b", 2).(*OrmBuilder)
+	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).WhereNot("b", 2).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := query.compileSelect()
@@ -33,7 +33,7 @@ func TestWhereNot_NegatesOneColumnValuePair(t *testing.T) {
 }
 
 func TestOrWhereNot_NegatesUnderTheOrConnector(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("a", 1).OrWhereNot("b", 2).(*OrmBuilder)
+	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).OrWhereNot("b", 2).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := query.compileSelect()
@@ -44,7 +44,7 @@ func TestOrWhereNot_NegatesUnderTheOrConnector(t *testing.T) {
 }
 
 func TestWhereNot_CallbackRendersOneNegatedGroup(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("a", 1).
+	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).
 		WhereNot(func(query contractsorm.Query) contractsorm.Query {
 			return query.Where("b", 2).OrWhere("c", 3)
 		}).(*OrmBuilder)
@@ -58,7 +58,7 @@ func TestWhereNot_CallbackRendersOneNegatedGroup(t *testing.T) {
 }
 
 func TestWhereNot_ArrayNegatesEveryColumnInsideTheGroup(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("a", 1).
+	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).
 		WhereNot(map[string]any{"b": 2, "c": 3}).(*OrmBuilder)
 	require.True(t, ok)
 
@@ -70,7 +70,7 @@ func TestWhereNot_ArrayNegatesEveryColumnInsideTheGroup(t *testing.T) {
 }
 
 func TestOrWhereNot_ArrayNegatesEveryColumnUnderTheOrConnector(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("a", 1).
+	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).
 		OrWhereNot(map[string]any{"b": 2, "c": 3}).(*OrmBuilder)
 	require.True(t, ok)
 
@@ -82,7 +82,7 @@ func TestOrWhereNot_ArrayNegatesEveryColumnUnderTheOrConnector(t *testing.T) {
 }
 
 func TestWhereNot_OrderedPairArrayNegatesEachEntry(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("a", 1).
+	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).
 		WhereNot([]any{[]any{"foo", 1}, []any{"bar", "<", 2}}).(*OrmBuilder)
 	require.True(t, ok)
 
@@ -94,7 +94,7 @@ func TestWhereNot_OrderedPairArrayNegatesEachEntry(t *testing.T) {
 }
 
 func TestWhereNot_EmptyArrayAddsNoClause(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).Where("a", 1).
+	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).
 		WhereNot(map[string]any{}).(*OrmBuilder)
 	require.True(t, ok)
 
@@ -110,7 +110,7 @@ func TestWhereNot_EmptyArrayAddsNoClause(t *testing.T) {
 // `select * from "users" where not (not "b" = ? and not "c" = ?)` and, for orWhereNot,
 // `select * from "users" where not (not "b" = ? or not "c" = ?)`.
 func TestWhereNot_ArrayAsFirstClauseStripsOnlyTheConnector(t *testing.T) {
-	query, ok := compiledQuery(t, &relUser{}, Conditions{}).WhereNot(map[string]any{"b": 2, "c": 3}).(*OrmBuilder)
+	query, ok := compiledQuery(t, &relUser{}).WhereNot(map[string]any{"b": 2, "c": 3}).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err := query.compileSelect()
@@ -119,7 +119,7 @@ func TestWhereNot_ArrayAsFirstClauseStripsOnlyTheConnector(t *testing.T) {
 	assert.Equal(t, `select * from "rel_users" where not (not "b" = ? and not "c" = ?)`, statement)
 	assert.Equal(t, []any{2, 3}, bindings)
 
-	query, ok = compiledQuery(t, &relUser{}, Conditions{}).OrWhereNot(map[string]any{"b": 2, "c": 3}).(*OrmBuilder)
+	query, ok = compiledQuery(t, &relUser{}).OrWhereNot(map[string]any{"b": 2, "c": 3}).(*OrmBuilder)
 	require.True(t, ok)
 
 	statement, bindings, err = query.compileSelect()

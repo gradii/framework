@@ -30,7 +30,7 @@ func (withoutTimestampsUser) TableName() string { return "review_timestamps" }
 // Mirrors HasTimestamps::withoutTimestamps.
 func TestWithoutTimestampsSuspendsAndRestores(t *testing.T) {
 	model := &withoutTimestampsUser{ID: 1, Label: "seed"}
-	query := compiledQuery(t, model, Conditions{})
+	query := compiledQuery(t, model)
 
 	assignments, err := query.updateAssignments(map[string]any{"label": "first"})
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestWithoutTimestampsSuspendsAndRestores(t *testing.T) {
 func TestWithoutTimestampsPerInstanceFlag(t *testing.T) {
 	flagged := &withoutTimestampsUser{ID: 1}
 	flagged.Disabled = true
-	query := compiledQuery(t, flagged, Conditions{})
+	query := compiledQuery(t, flagged)
 
 	assert.False(t, query.UsesTimestamps())
 
@@ -92,7 +92,7 @@ func TestWithoutTimestampsPerInstanceFlag(t *testing.T) {
 
 	flaggedInsert := &withoutTimestampsUser{Label: "new"}
 	flaggedInsert.Disabled = true
-	records, err := compiledQuery(t, flaggedInsert, Conditions{}).insertRecords(flaggedInsert)
+	records, err := compiledQuery(t, flaggedInsert).insertRecords(flaggedInsert)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 	assert.NotContains(t, records[0], "created_at")
@@ -100,7 +100,7 @@ func TestWithoutTimestampsPerInstanceFlag(t *testing.T) {
 
 	// A model that does not carry the flag keeps stamping.
 	plain := &withoutTimestampsUser{Label: "new"}
-	stamped, err := compiledQuery(t, plain, Conditions{}).insertRecords(plain)
+	stamped, err := compiledQuery(t, plain).insertRecords(plain)
 	require.NoError(t, err)
 	require.Len(t, stamped, 1)
 	assert.Contains(t, stamped[0], "created_at")
@@ -112,7 +112,7 @@ func TestWithoutTimestampsPerInstanceFlag(t *testing.T) {
 func TestWithoutTimestampsUpsertSkipsTheUpdatedAtColumn(t *testing.T) {
 	flagged := &withoutTimestampsUser{ID: 1}
 	flagged.Disabled = true
-	query := compiledQuery(t, flagged, Conditions{})
+	query := compiledQuery(t, flagged)
 
 	records := []map[string]any{{"label": "row"}}
 
@@ -135,7 +135,7 @@ func TestWithoutTimestampsUpsertSkipsTheUpdatedAtColumn(t *testing.T) {
 func TestWithoutTimestampsTouchTouchesNothing(t *testing.T) {
 	flagged := &withoutTimestampsUser{ID: 1}
 	flagged.Disabled = true
-	query := compiledQuery(t, flagged, Conditions{}).Where("id", 1).(*OrmBuilder)
+	query := compiledQuery(t, flagged).Where("id", 1).(*OrmBuilder)
 
 	result, err := query.Touch()
 	require.NoError(t, err)

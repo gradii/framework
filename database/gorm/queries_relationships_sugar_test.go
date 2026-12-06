@@ -27,12 +27,12 @@ func compileSugar(t *testing.T, query contractsorm.Query) (string, []any) {
 func TestWhereRelationIsWhereHasWithOneWhere(t *testing.T) {
 	const exists = `select * from "rel_users" where exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id" and "title" %s ?)`
 
-	pair := compiledQuery(t, &relUser{}, Conditions{}).WhereRelation("Books", "title", "Go")
+	pair := compiledQuery(t, &relUser{}).WhereRelation("Books", "title", "Go")
 	statement, bindings := compileSugar(t, pair)
 	assert.Equal(t, fmt.Sprintf(exists, "="), statement)
 	assert.Equal(t, []any{"Go"}, bindings)
 
-	triple := compiledQuery(t, &relUser{}, Conditions{}).WhereRelation("Books", "title", "!=", "Go")
+	triple := compiledQuery(t, &relUser{}).WhereRelation("Books", "title", "!=", "Go")
 	statement, bindings = compileSugar(t, triple)
 	assert.Equal(t, fmt.Sprintf(exists, "!="), statement)
 	assert.Equal(t, []any{"Go"}, bindings)
@@ -40,7 +40,7 @@ func TestWhereRelationIsWhereHasWithOneWhere(t *testing.T) {
 
 // A callback in place of the column constrains the related rows freely, as the Closure branch does.
 func TestWhereRelationAcceptsACallback(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).WhereRelation("Books", func(q contractsorm.Query) contractsorm.Query {
+	query := compiledQuery(t, &relUser{}).WhereRelation("Books", func(q contractsorm.Query) contractsorm.Query {
 		return q.Where("title", "Go").Where("user_id", 1)
 	})
 
@@ -51,17 +51,17 @@ func TestWhereRelationAcceptsACallback(t *testing.T) {
 
 // The or / doesn't-have variants change only the conjunction and the existence test.
 func TestWhereRelationVariants(t *testing.T) {
-	or := compiledQuery(t, &relUser{}, Conditions{}).Where("id", 1).OrWhereRelation("Books", "title", "Go")
+	or := compiledQuery(t, &relUser{}).Where("id", 1).OrWhereRelation("Books", "title", "Go")
 	statement, bindings := compileSugar(t, or)
 	assert.Equal(t, `select * from "rel_users" where "id" = ? or exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id" and "title" = ?)`, statement)
 	assert.Equal(t, []any{1, "Go"}, bindings)
 
-	doesnt := compiledQuery(t, &relUser{}, Conditions{}).WhereDoesntHaveRelation("Books", "title", "Go")
+	doesnt := compiledQuery(t, &relUser{}).WhereDoesntHaveRelation("Books", "title", "Go")
 	statement, bindings = compileSugar(t, doesnt)
 	assert.Equal(t, `select * from "rel_users" where not exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id" and "title" = ?)`, statement)
 	assert.Equal(t, []any{"Go"}, bindings)
 
-	orDoesnt := compiledQuery(t, &relUser{}, Conditions{}).Where("id", 1).OrWhereDoesntHaveRelation("Books", "title", "Go")
+	orDoesnt := compiledQuery(t, &relUser{}).Where("id", 1).OrWhereDoesntHaveRelation("Books", "title", "Go")
 	statement, bindings = compileSugar(t, orDoesnt)
 	assert.Equal(t, `select * from "rel_users" where "id" = ? or not exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id" and "title" = ?)`, statement)
 	assert.Equal(t, []any{1, "Go"}, bindings)
@@ -73,33 +73,33 @@ func TestWhereRelationVariants(t *testing.T) {
 // QueriesRelationships::withWhereHas.
 func TestWithWhereHasConstrainsAndEagerLoads(t *testing.T) {
 	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "Go") }
-	query := compiledQuery(t, &relUser{}, Conditions{}).WithWhereHas("Books", callback).(*OrmBuilder)
+	query := compiledQuery(t, &relUser{}).WithWhereHas("Books", callback).(*OrmBuilder)
 
 	statement, bindings, err := query.compileSelect()
 	require.NoError(t, err)
 	assert.Equal(t, `select * from "rel_users" where exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id" and "title" = ?)`, statement)
 	assert.Equal(t, []any{"Go"}, bindings)
 
-	require.Len(t, query.conditions.eagerLoad, 1)
-	assert.Equal(t, "Books", query.conditions.eagerLoad[0].Relation)
-	assert.NotNil(t, query.conditions.eagerLoad[0].Callback, "the eager load carries the same constraint")
+	require.Len(t, query.eagerLoad, 1)
+	assert.Equal(t, "Books", query.eagerLoad[0].Relation)
+	assert.NotNil(t, query.eagerLoad[0].Callback, "the eager load carries the same constraint")
 }
 
 // A column list on the relation ("Books:id,title") applies to the eager load alone, as
 // Str::before($relation, ':') strips it from the whereHas.
 func TestWithWhereHasStripsTheColumnListFromTheExistenceCheck(t *testing.T) {
-	query := compiledQuery(t, &relUser{}, Conditions{}).WithWhereHas("Books:id,title").(*OrmBuilder)
+	query := compiledQuery(t, &relUser{}).WithWhereHas("Books:id,title").(*OrmBuilder)
 
 	statement, _, err := query.compileSelect()
 	require.NoError(t, err)
 	assert.Equal(t, `select * from "rel_users" where exists (select * from "rel_books" where "rel_users"."id" = "rel_books"."user_id")`, statement)
 
-	require.Len(t, query.conditions.eagerLoad, 1)
-	assert.Equal(t, "Books", query.conditions.eagerLoad[0].Relation)
-	require.NotNil(t, query.conditions.eagerLoad[0].Callback)
+	require.Len(t, query.eagerLoad, 1)
+	assert.Equal(t, "Books", query.eagerLoad[0].Relation)
+	require.NotNil(t, query.eagerLoad[0].Callback)
 
-	child := compiledQuery(t, &relBook{}, Conditions{})
-	query.conditions.eagerLoad[0].Callback(child)
+	child := compiledQuery(t, &relBook{})
+	query.eagerLoad[0].Callback(child)
 	childSQL, _, err := child.compileSelect()
 	require.NoError(t, err)
 	assert.Equal(t, `select "id", "title" from "rel_books"`, childSQL)
@@ -110,17 +110,17 @@ func TestWithWhereHasStripsTheColumnListFromTheExistenceCheck(t *testing.T) {
 // whereBelongsTo matches the parent's foreign key against the related models' owner keys with an
 // IN list, qualified by the parent table. Mirrors QueriesRelationships::whereBelongsTo.
 func TestWhereBelongsToMatchesTheForeignKey(t *testing.T) {
-	one := compiledQuery(t, &relBook{}, Conditions{}).WhereBelongsTo(&relUser{ID: 7}, "Author")
+	one := compiledQuery(t, &relBook{}).WhereBelongsTo(&relUser{ID: 7}, "Author")
 	statement, bindings := compileSugar(t, one)
 	assert.Equal(t, `select * from "rel_books" where "rel_books"."author_id" in (?)`, statement)
 	assert.Equal(t, []any{uint(7)}, bindings)
 
-	many := compiledQuery(t, &relBook{}, Conditions{}).WhereBelongsTo([]*relUser{{ID: 7}, {ID: 8}}, "Author")
+	many := compiledQuery(t, &relBook{}).WhereBelongsTo([]*relUser{{ID: 7}, {ID: 8}}, "Author")
 	statement, bindings = compileSugar(t, many)
 	assert.Equal(t, `select * from "rel_books" where "rel_books"."author_id" in (?, ?)`, statement)
 	assert.Equal(t, []any{uint(7), uint(8)}, bindings)
 
-	or := compiledQuery(t, &relBook{}, Conditions{}).Where("id", 1).OrWhereBelongsTo(&relUser{ID: 7}, "Author")
+	or := compiledQuery(t, &relBook{}).Where("id", 1).OrWhereBelongsTo(&relUser{ID: 7}, "Author")
 	statement, bindings = compileSugar(t, or)
 	assert.Equal(t, `select * from "rel_books" where "id" = ? or "rel_books"."author_id" in (?)`, statement)
 	assert.Equal(t, []any{1, uint(7)}, bindings)
@@ -129,7 +129,7 @@ func TestWhereBelongsToMatchesTheForeignKey(t *testing.T) {
 // The relation defaults to the related model's type name, which is how the PHP method derives it
 // from class_basename($related).
 func TestWhereBelongsToDefaultsTheRelationToTheModelName(t *testing.T) {
-	query := compiledQuery(t, &belongsToPost{}, Conditions{}).WhereBelongsTo(&relUser{ID: 7})
+	query := compiledQuery(t, &belongsToPost{}).WhereBelongsTo(&relUser{ID: 7})
 
 	statement, bindings := compileSugar(t, query)
 	assert.Equal(t, `select * from "belongs_to_posts" where "belongs_to_posts"."rel_user_id" in (?)`, statement)
@@ -138,15 +138,15 @@ func TestWhereBelongsToDefaultsTheRelationToTheModelName(t *testing.T) {
 
 // An empty collection and a relation that is not a BelongsTo are refused, as the PHP method throws.
 func TestWhereBelongsToRefusesBadInput(t *testing.T) {
-	empty := compiledQuery(t, &relBook{}, Conditions{}).WhereBelongsTo([]*relUser{}, "Author").(*OrmBuilder)
+	empty := compiledQuery(t, &relBook{}).WhereBelongsTo([]*relUser{}, "Author").(*OrmBuilder)
 	_, _, err := empty.compileSelect()
 	assert.ErrorIs(t, err, errors.OrmWhereBelongsToEmpty)
 
-	notBelongsTo := compiledQuery(t, &relUser{}, Conditions{}).WhereBelongsTo(&relBook{ID: 1}, "Books").(*OrmBuilder)
+	notBelongsTo := compiledQuery(t, &relUser{}).WhereBelongsTo(&relBook{ID: 1}, "Books").(*OrmBuilder)
 	_, _, err = notBelongsTo.compileSelect()
 	assert.ErrorIs(t, err, errors.OrmWhereBelongsToNotBelongsTo)
 
-	unknown := compiledQuery(t, &relBook{}, Conditions{}).WhereBelongsTo(&relUser{ID: 7}, "Missing").(*OrmBuilder)
+	unknown := compiledQuery(t, &relBook{}).WhereBelongsTo(&relUser{ID: 7}, "Missing").(*OrmBuilder)
 	_, _, err = unknown.compileSelect()
 	assert.ErrorIs(t, err, errors.OrmRelationNotFound)
 }

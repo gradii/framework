@@ -17,27 +17,26 @@ import (
 // carry orm.DeletedAt, which implements none of those clause interfaces, so the
 // decision is made here and the statement is compiled by database/query.
 
-// deleteOrSoftDelete removes rows, rewriting the statement into a soft-delete update when the model
-// declares the framework's soft-delete type.
-func (r *OrmBuilder) deleteOrSoftDelete() (*contractsdb.Result, error) {
-	column, ok := r.softDeleteColumn()
-	if !ok {
-		return r.execDelete()
+// deleteOrSoftDelete removes rows, dispatching to r.onDelete when set (mirroring Eloquent's
+// Builder::$onDelete) or rewriting the statement into a soft-delete update when the model declares
+// the framework's soft-delete type.
+func (r *OrmBuilder) deleteOrSoftDelete(origModel, dest any) (*contractsdb.Result, error) {
+	if r.onDelete != nil {
+		return r.onDelete(r, origModel, dest)
 	}
 
-	// The update is scoped the way a delete is, by the destination's key, because Delete(&user)
-	// names the row through its destination rather than through Model().
-	return r.updateScoped(map[string]any{column: r.softDeleteValue()}, true)
+	column, ok := r.softDeleteColumn()
+	if !ok {
+		return r.execDeleteWith(origModel, dest)
+	}
+
+	return r.updateScopedWith(map[string]any{column: r.softDeleteValue()}, origModel, dest, true)
 }
 
 // softDeleteColumn returns the column a soft delete stamps, when this query's delete is rewritten
 // into one.
-//
-// The rewrite is skipped when the caller asked for the trashed rows too, when the statement was
-// unscoped, and when the model declares GORM's own soft-delete type, whose clause interfaces still
-// decide that case.
 func (r *OrmBuilder) softDeleteColumn() (string, bool) {
-	if r.conditions.withTrashed || !r.usesFrameworkSoftDelete() {
+	if r.unscopedDelete || !r.usesFrameworkSoftDelete() {
 		return "", false
 	}
 
@@ -56,8 +55,17 @@ func (r *OrmBuilder) softDeleteValue() databaseorm.DeletedAt {
 }
 
 // execDelete compiles the query as a delete and runs it.
-func (r *OrmBuilder) execDelete() (*contractsdb.Result, error) {
-	statement, bindings, err := r.compileDelete()
+func (r *OrmBuilder) execDelete(dests ...any) (*contractsdb.Result, error) {
+	var dest any
+	if len(dests) > 0 {
+		dest = dests[0]
+	}
+
+	return r.execDeleteWith(r.model, dest)
+}
+
+func (r *OrmBuilder) execDeleteWith(origModel, dest any) (*contractsdb.Result, error) {
+	statement, bindings, err := r.compileDeleteWith(origModel, dest)
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +75,8 @@ func (r *OrmBuilder) execDelete() (*contractsdb.Result, error) {
 
 // execForceDelete compiles the query as a hard delete with all scopes skipped (matching Laravel's
 // Eloquent\Builder::forceDelete -> $this->query->delete()) and runs it.
-func (r *OrmBuilder) execForceDelete() (*contractsdb.Result, error) {
-	statement, bindings, err := r.compileForceDelete()
+func (r *OrmBuilder) execForceDelete(origModel, dest any) (*contractsdb.Result, error) {
+	statement, bindings, err := r.compileForceDeleteWith(origModel, dest)
 	if err != nil {
 		return nil, err
 	}
@@ -77,42 +85,29 @@ func (r *OrmBuilder) execForceDelete() (*contractsdb.Result, error) {
 }
 
 // hasWhereConditions reports whether the statement the builder compiles constrains the rows it
-// addresses: by a rendered where clause — the caller's own, a mounted scope's, a resolved
-// relationship existence condition, or the model's soft-delete predicate — or a raw statement.
-//
-// Because resolveDeferredWheres has already run on builder before this check is consulted, any
-// deferred clause that resolved to no predicates (such as an empty WhereHasMorph target list or
-// OnlyTrashed on a non-soft-delete model) leaves State().Wheres empty and is properly refused.
+// addresses: by a rendered where clause or a raw statement.
 func (r *OrmBuilder) hasWhereConditions(builder *querybuilder.Builder) bool {
-	return len(builder.State().Wheres) > 0 || r.conditions.raw != nil
+	return len(builder.State().Wheres) > 0 || builder.State().RawSQLSet
 }
 
 // applyUpdateKeyWhere scopes an update to the row its model identifies.
-//
-// GORM added this itself while building the assignments: when the query addressed a model carrying a
-// key and the values being written were not that same model, the key joined the where clause. That is
-// what makes `Model(user).Update(...)` touch one row, and what `Update("name", "x")` relied on.
-func (r *OrmBuilder) applyUpdateKeyWhere(builder *querybuilder.Builder) bool {
-	if r.conditions.model == nil || sameModel(r.conditions.dest, r.conditions.model) {
+func (r *OrmBuilder) applyUpdateKeyWhere(builder *querybuilder.Builder, origModel, dest any) bool {
+	if origModel == nil || sameModel(dest, origModel) {
 		return false
 	}
 
-	return r.applyKeyWhere(builder, r.conditions.model)
+	return r.applyKeyWhere(builder, origModel)
 }
 
 // applyDeleteKeyWhere scopes a delete to the rows its destination and its model identify.
-//
-// A delete is named two ways, and GORM honoured both: `Delete(&user)` names the row through the
-// destination, while `Model(user).Delete()` names it through the model. The destination is applied
-// first, and the model joins it only when it is a different value.
-func (r *OrmBuilder) applyDeleteKeyWhere(builder *querybuilder.Builder) bool {
+func (r *OrmBuilder) applyDeleteKeyWhere(builder *querybuilder.Builder, origModel, dest any) bool {
 	applied := false
 
-	if r.conditions.dest != nil {
-		applied = r.applyKeyWhere(builder, r.conditions.dest)
+	if dest != nil {
+		applied = r.applyKeyWhere(builder, dest)
 	}
-	if r.conditions.model != nil && !sameModel(r.conditions.dest, r.conditions.model) {
-		applied = r.applyKeyWhere(builder, r.conditions.model) || applied
+	if origModel != nil && !sameModel(dest, origModel) {
+		applied = r.applyKeyWhere(builder, origModel) || applied
 	}
 
 	return applied

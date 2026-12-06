@@ -176,7 +176,7 @@ func ofmClosureRegressionRead(t *testing.T, relation string, dest any) *OrmBuild
 	built, ok := ormBuilderOf(query.Related(&ofmClosureRegressionUser{ID: 7}, relation))
 	require.True(t, ok)
 
-	return built.dest(dest)
+	return built.forTarget(dest)
 }
 
 func assertOfmClosureRegressionSQL(t *testing.T, built *OrmBuilder, wantSQL string, wantBindings []any) {

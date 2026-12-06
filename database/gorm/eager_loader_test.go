@@ -124,7 +124,7 @@ func TestExtractKeysDeduplicatesAndSkipsZero(t *testing.T) {
 	idField := s.FieldsByDBName["id"]
 	assert.NotNil(t, idField)
 
-	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, &Conditions{}, nil)
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, nil)
 
 	parents := []reflect.Value{
 		reflect.ValueOf(relUser{ID: 1}),
@@ -252,7 +252,7 @@ func TestApplyEagerLoadsNothingQueued(t *testing.T) {
 
 func TestApplyEagerLoadsEmptyDest(t *testing.T) {
 	q := newRelQuery(t)
-	q.conditions.eagerLoad = []eagerLoadEntry{{Relation: "Books"}}
+	q.eagerLoad = []eagerLoadEntry{{Relation: "Books"}}
 	users := &[]relUser{}
 	err := q.applyEagerLoads(users)
 	assert.NoError(t, err)
@@ -515,7 +515,7 @@ func TestExtractKeys_EmptyInput(t *testing.T) {
 	assert.NoError(t, err)
 	idField := s.FieldsByDBName["id"]
 
-	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, &Conditions{}, nil)
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, nil)
 	keys := extractKeys(q, []reflect.Value{}, idField)
 	assert.Empty(t, keys)
 }
@@ -532,7 +532,7 @@ func TestNewSampleModel_WithPointer(t *testing.T) {
 
 func TestApplyEagerLoads_WithNilDest(t *testing.T) {
 	q := newRelQuery(t)
-	q.conditions.eagerLoad = []eagerLoadEntry{{Relation: "Books"}}
+	q.eagerLoad = []eagerLoadEntry{{Relation: "Books"}}
 	err := q.applyEagerLoads(nil)
 	assert.NoError(t, err)
 }
@@ -746,8 +746,9 @@ func newRecordingRelQuery(t *testing.T, model any) (*OrmBuilder, *recordingSQLDr
 	sqlDB := sql.OpenDB(recordingConnector{driver: recordDriver})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: model}
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, &conditions, nil), recordDriver
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, nil)
+	q.model = model
+	return q, recordDriver
 }
 
 // driverBindings maps a chunk of keys to the driver.Value slice database/sql hands the driver: an
@@ -861,11 +862,10 @@ func TestLoadBelongsTo_ChildQueryIsCompiled(t *testing.T) {
 		ref := desc.References[0]
 
 		child := q.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.PrimaryColumn, []any{uint(5)})
-		assert.Nil(t, child.conditions.model)
-		assert.Nil(t, child.conditions.dest)
-		assert.False(t, child.conditions.withTrashed)
-		assert.Empty(t, child.conditions.removedScopes)
-		assert.Empty(t, child.conditions.scopes)
+		assert.Nil(t, child.model)
+		assert.Nil(t, child.onDelete)
+		assert.Empty(t, child.removedScopes)
+		assert.Empty(t, child.scopes)
 		assert.Len(t, child.query.State().Wheres, 1)
 	})
 }
@@ -981,11 +981,10 @@ func TestLoadHasOneOrMany_ChildQueryIsCompiled(t *testing.T) {
 		ref := desc.References[0]
 
 		child := q.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.ForeignColumn, []any{uint(3)})
-		assert.Nil(t, child.conditions.model)
-		assert.Nil(t, child.conditions.dest)
-		assert.False(t, child.conditions.withTrashed)
-		assert.Empty(t, child.conditions.removedScopes)
-		assert.Empty(t, child.conditions.scopes)
+		assert.Nil(t, child.model)
+		assert.Nil(t, child.onDelete)
+		assert.Empty(t, child.removedScopes)
+		assert.Empty(t, child.scopes)
 		assert.Len(t, child.query.State().Wheres, 1)
 	})
 }
@@ -1103,11 +1102,10 @@ func TestLoadMorph_ChildQueryIsCompiled(t *testing.T) {
 
 		child := q.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.ForeignColumn, []any{uint(9)}).
 			Where(desc.RelatedTable+"."+desc.MorphTypeColumn, desc.MorphValue).(*OrmBuilder)
-		assert.Nil(t, child.conditions.model)
-		assert.Nil(t, child.conditions.dest)
-		assert.False(t, child.conditions.withTrashed)
-		assert.Empty(t, child.conditions.removedScopes)
-		assert.Empty(t, child.conditions.scopes)
+		assert.Nil(t, child.model)
+		assert.Nil(t, child.onDelete)
+		assert.Empty(t, child.removedScopes)
+		assert.Empty(t, child.scopes)
 		assert.Len(t, child.query.State().Wheres, 2)
 	})
 }
@@ -1323,11 +1321,10 @@ func TestLoadMorphTo_BucketChildQueryIsCompiled(t *testing.T) {
 	t.Run("bucket child carries no inherited conditions", func(t *testing.T) {
 		q := newRelQueryWith(t, &morphImage{})
 		child := q.relatedChild("morph_parent_like_posts", "morph_parent_like_posts.id", []any{uint(5)})
-		assert.Nil(t, child.conditions.model)
-		assert.Nil(t, child.conditions.dest)
-		assert.False(t, child.conditions.withTrashed)
-		assert.Empty(t, child.conditions.removedScopes)
-		assert.Empty(t, child.conditions.scopes)
+		assert.Nil(t, child.model)
+		assert.Nil(t, child.onDelete)
+		assert.Empty(t, child.removedScopes)
+		assert.Empty(t, child.scopes)
 		assert.Len(t, child.query.State().Wheres, 1)
 	})
 }
@@ -1399,11 +1396,10 @@ func TestLoadMany2Many_ReadsAreCompiled(t *testing.T) {
 
 		// No model is attached, so the child starts from the pivot table alone and inherits none of
 		// the parent query's state — the same shape the fresh GORM session had.
-		assert.Nil(t, child.conditions.model)
-		assert.Nil(t, child.conditions.dest)
-		assert.False(t, child.conditions.withTrashed)
-		assert.Empty(t, child.conditions.removedScopes)
-		assert.Empty(t, child.conditions.scopes)
+		assert.Nil(t, child.model)
+		assert.Nil(t, child.onDelete)
+		assert.Empty(t, child.removedScopes)
+		assert.Empty(t, child.scopes)
 		assert.Len(t, child.query.State().Wheres, 1)
 		assert.Len(t, child.query.Selects(), 2)
 	})
@@ -1870,7 +1866,7 @@ func TestLoadRelatedRows_PrunesToRequestedColumns(t *testing.T) {
 	t.Run("Books:title without foreign key selects only title (1:1 Eloquent)", func(t *testing.T) {
 		q, recorder := newRecordingRelQuery(t, &relUser{})
 		q = q.With("Books:title").(*OrmBuilder)
-		require.NotNil(t, q.conditions.eagerLoad[0].Callback)
+		require.NotNil(t, q.eagerLoad[0].Callback)
 
 		recorder.returnRows(`from "rel_users"`, []string{"id", "name"},
 			[]driver.Value{int64(1), "Ada"},

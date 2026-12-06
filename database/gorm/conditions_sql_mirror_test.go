@@ -73,9 +73,10 @@ func newMirrorQuery(t *testing.T) (*OrmBuilder, *recordingSQLDriver) {
 	sqlDB := sql.OpenDB(recordingConnector{driver: recorder})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	conditions := Conditions{model: &mirrorUser{}}
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, nil)
+	q.model = &mirrorUser{}
 
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, &conditions, nil), recorder
+	return q, recorder
 }
 
 // --- byte-identity pins (captured on the unmodified tree) -------------------------------------

@@ -16,20 +16,23 @@ import (
 // newCursorQuery builds a query over a model whose compiled statements are recorded by the in-package
 // stub driver, so a facade test can assert the SQL CursorPaginate emits without a live database. The
 // connection names MySQL, which is the grammar the identifiers below are pinned against.
-func newCursorQuery(t *testing.T, conditions Conditions) (*OrmBuilder, *recordingSQLDriver) {
+func newCursorQuery(t *testing.T, model any) (*OrmBuilder, *recordingSQLDriver) {
 	t.Helper()
 
 	recorder := &recordingSQLDriver{}
 	sqlDB := sql.OpenDB(recordingConnector{driver: recorder})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "mysql"}, sqlDB, nil, nil, nil, nil, &conditions, nil, mysqlTestComponents()), recorder
+	q := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "mysql"}, sqlDB, nil, nil, nil, nil, nil, mysqlTestComponents())
+	q.model = model
+
+	return q, recorder
 }
 
 // TestCursorPaginateFirstPage pins the statement a first page compiles to: the query's ORDER BY, and
 // the perPage+1 probe limit, with no keyset predicate and no cursor.
 func TestCursorPaginateFirstPage(t *testing.T) {
-	query, recorder := newCursorQuery(t, Conditions{model: &relUser{}})
+	query, recorder := newCursorQuery(t, &relUser{})
 	query = query.OrderBy("id").(*OrmBuilder)
 
 	var items []map[string]any
@@ -48,7 +51,7 @@ func TestCursorPaginateFirstPage(t *testing.T) {
 // TestCursorPaginateWithCursor pins the keyset predicate the ORM compiles for an encoded cursor: the
 // single comparison for a one-column order, ahead of the ORDER BY and the probe limit.
 func TestCursorPaginateWithCursor(t *testing.T) {
-	query, recorder := newCursorQuery(t, Conditions{model: &relUser{}})
+	query, recorder := newCursorQuery(t, &relUser{})
 	query = query.OrderBy("id").(*OrmBuilder)
 
 	encoded, err := querybuilder.NewCursor(querybuilder.CursorParameters{{Column: "id", Value: 5}}, true).Encode()
@@ -68,7 +71,7 @@ func TestCursorPaginateWithCursor(t *testing.T) {
 // TestCursorPaginateRejectsAMalformedCursor pins that a non-empty cursor which cannot be decoded is
 // refused rather than silently restarting at the first page.
 func TestCursorPaginateRejectsAMalformedCursor(t *testing.T) {
-	query, _ := newCursorQuery(t, Conditions{model: &relUser{}})
+	query, _ := newCursorQuery(t, &relUser{})
 	query = query.OrderBy("id").(*OrmBuilder)
 
 	var items []map[string]any
@@ -79,7 +82,7 @@ func TestCursorPaginateRejectsAMalformedCursor(t *testing.T) {
 
 // TestCursorPaginateRequiresAnOrder pins that a query with no ORDER BY cannot be keyset-paginated.
 func TestCursorPaginateRequiresAnOrder(t *testing.T) {
-	query, _ := newCursorQuery(t, Conditions{model: &relUser{}})
+	query, _ := newCursorQuery(t, &relUser{})
 
 	var items []map[string]any
 

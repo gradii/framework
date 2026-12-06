@@ -81,12 +81,12 @@ func newFillInsertTestQuery(t *testing.T, model any) (*OrmBuilder, *recordingSQL
 	sqlDB := sql.OpenDB(recordingConnector{driver: recorder})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
-	var conds Conditions
+	q := NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, nil)
 	if model != nil {
-		conds.model = model
+		q.model = model
 	}
 
-	return NewOrmBuilder(context.Background(), nil, contractsdatabase.Config{}, sqlDB, nil, nil, nil, nil, &conds, nil), recorder
+	return q, recorder
 }
 
 func TestFillAndInsert_TimestampsExplicitNullAndPrecedence(t *testing.T) {
@@ -230,7 +230,7 @@ func TestFillAndInsertGetId_AndHasUlidsCreateAndMakeDefaults(t *testing.T) {
 	qModelLess, _ := newFillInsertTestQuery(t, nil)
 	_, err = qModelLess.FillAndInsert([]fiUuidModel{{Name: "NoLeak", UUID: "11111111-1111-7111-8111-111111111111"}})
 	require.NoError(t, err)
-	assert.Nil(t, qModelLess.conditions.model, "FillAndInsert must not mutate receiver conditions.model")
+	assert.Nil(t, qModelLess.model, "FillAndInsert must not mutate receiver model")
 }
 
 func TestFillAndInsert_Errors(t *testing.T) {
