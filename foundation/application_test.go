@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"html/template"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/stats"
 
+	frameworkconfig "github.com/gradii/framework/config"
 	"github.com/gradii/framework/contracts/binding"
 	"github.com/gradii/framework/contracts/console"
 	"github.com/gradii/framework/contracts/database/schema"
@@ -27,14 +30,17 @@ import (
 	"github.com/gradii/framework/contracts/queue"
 	"github.com/gradii/framework/contracts/schedule"
 	"github.com/gradii/framework/contracts/validation"
+	consolepkg "github.com/gradii/framework/foundation/console"
 	foundationjson "github.com/gradii/framework/foundation/json"
 	mocksconfig "github.com/gradii/framework/mocks/config"
 	mocksconsole "github.com/gradii/framework/mocks/console"
+	mocksevent "github.com/gradii/framework/mocks/event"
 	mocksfoundation "github.com/gradii/framework/mocks/foundation"
 	mocksgrpc "github.com/gradii/framework/mocks/grpc"
 	mocksroute "github.com/gradii/framework/mocks/route"
 	mocksview "github.com/gradii/framework/mocks/view"
 	"github.com/gradii/framework/support"
+	"github.com/gradii/framework/support/color"
 )
 
 type ApplicationTestSuite struct {
@@ -199,6 +205,41 @@ func (s *ApplicationTestSuite) TestConfigureCommands() {
 			tt.setup()
 		})
 	}
+}
+
+func (s *ApplicationTestSuite) TestBuild() {
+	hooks := map[string][]console.CommandHook{"migrate": {mocksconsole.NewCommandHook(s.T())}}
+
+	mockConfig := mocksconfig.NewConfig(s.T())
+	mockConfig.EXPECT().GetString("app.timezone", "UTC").Return("UTC").Once()
+	mockConfig.EXPECT().GetStringSlice("app.disabled_runners", []string{}).Return([]string{}).Once()
+	s.app.Instance(binding.Config, mockConfig)
+
+	mockArtisan := mocksconsole.NewArtisan(s.T())
+	mockArtisan.EXPECT().Register(mock.Anything).Return().Once()
+	mockArtisan.EXPECT().Run(os.Args, true).Return(nil).Once()
+	s.app.Instance(binding.Artisan, mockArtisan)
+
+	mockRepo := mocksfoundation.NewProviderRepository(s.T())
+	mockRepo.EXPECT().Register(s.app).Run(func(_ foundation.Application) {
+		// The console provider reads the hooks while registering, so Build
+		// must have run the WithCommandHooks callback by now.
+		s.Equal(hooks, s.app.CommandHooks())
+	}).Return(nil).Once()
+	mockRepo.EXPECT().Boot(s.app).Return().Once()
+	mockRepo.EXPECT().GetBooted().Return([]foundation.ServiceProvider{}).Once()
+	s.app.providerRepository = mockRepo
+
+	builder := NewApplicationBuilder(s.app)
+	builder.commandHooks = func() map[string][]console.CommandHook { return hooks }
+	s.app.builder = builder
+	s.app.SetJson(foundationjson.New())
+
+	built := s.app.Build()
+	defer s.app.cancel()
+
+	s.Same(s.app, built)
+	s.Equal(hooks, s.app.CommandHooks())
 }
 
 func (s *ApplicationTestSuite) TestDefaultCommandsRegistersMaintenanceCommandsWithRouteFacade() {
@@ -424,6 +465,15 @@ func (s *ApplicationTestSuite) TestConfigureEventListeners() {
 				s.app.configureEventListeners() // Should not panic
 			},
 		},
+		{
+			name: "with empty entries",
+			setup: func() {
+				builder := NewApplicationBuilder(s.app)
+				builder.eventListeners = func() []event.Entry { return nil }
+				s.app.builder = builder
+				s.app.configureEventListeners() // Should not panic
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -432,6 +482,105 @@ func (s *ApplicationTestSuite) TestConfigureEventListeners() {
 			tt.setup()
 		})
 	}
+}
+
+func (s *ApplicationTestSuite) TestConfigureEventListeners_WithEventListeners() {
+	s.Run("entries reach Listen in order", func() {
+		s.SetupTest()
+
+		listener := mocksevent.NewListener(s.T())
+		deprecatedEvent := mocksevent.NewEvent(s.T())
+		eventToListeners := map[event.Event][]event.Listener{deprecatedEvent: {listener}}
+
+		eventFacade := mocksevent.NewInstance(s.T())
+		register := eventFacade.EXPECT().Register(eventToListeners).Return().Once()
+		first := eventFacade.EXPECT().Listen(mock.MatchedBy(func(entry event.Entry) bool {
+			return entry.Name == "order.shipped" && len(entry.Listeners) == 1
+		})).Return(nil).Once().NotBefore(register)
+		eventFacade.EXPECT().Listen(mock.MatchedBy(func(entry event.Entry) bool {
+			return entry.Name == "user.*" && len(entry.Listeners) == 1
+		})).Return(nil).Once().NotBefore(first)
+		s.app.Instance(binding.Event, eventFacade)
+
+		builder := NewApplicationBuilder(s.app)
+		builder.eventToListeners = func() map[event.Event][]event.Listener {
+			return eventToListeners
+		}
+		builder.eventListeners = func() []event.Entry {
+			return []event.Entry{
+				event.OnName("order.shipped", listener),
+				event.OnName("user.*", listener),
+			}
+		}
+		s.app.builder = builder
+
+		s.app.configureEventListeners()
+	})
+
+	s.Run("an entry error is reported and Build keeps going", func() {
+		s.SetupTest()
+
+		listener := mocksevent.NewListener(s.T())
+		eventFacade := mocksevent.NewInstance(s.T())
+		eventFacade.EXPECT().Listen(mock.MatchedBy(func(entry event.Entry) bool {
+			return entry.Event != nil && len(entry.Funcs) == 1
+		})).Return(errors.New("boom")).Once()
+		eventFacade.EXPECT().Listen(mock.MatchedBy(func(entry event.Entry) bool {
+			return entry.Name == "user.*"
+		})).Return(nil).Once()
+		s.app.Instance(binding.Event, eventFacade)
+
+		builder := NewApplicationBuilder(s.app)
+		builder.eventListeners = func() []event.Entry {
+			return []event.Entry{
+				event.Func(&orderShippedEvent{}, nil),
+				event.OnName("user.*", listener),
+			}
+		}
+		s.app.builder = builder
+
+		output := color.CaptureOutput(func(io.Writer) {
+			s.app.configureEventListeners()
+		})
+
+		s.Contains(output, "failed to register event listeners: boom")
+	})
+
+	s.Run("the name closure form reaches Listen", func() {
+		s.SetupTest()
+
+		eventFacade := mocksevent.NewInstance(s.T())
+		// testify cannot compare func values, so match the form instead.
+		eventFacade.EXPECT().Listen(mock.MatchedBy(func(entry event.Entry) bool {
+			return entry.Name == "order.*" && len(entry.Funcs) == 1
+		})).Return(nil).Once()
+		s.app.Instance(binding.Event, eventFacade)
+
+		builder := NewApplicationBuilder(s.app)
+		builder.eventListeners = func() []event.Entry {
+			return []event.Entry{event.FuncName("order.*", func(evt any, args ...any) error { return nil })}
+		}
+		s.app.builder = builder
+
+		s.app.configureEventListeners()
+	})
+
+	s.Run("no event facade is reported once", func() {
+		s.SetupTest()
+
+		listener := mocksevent.NewListener(s.T())
+		builder := NewApplicationBuilder(s.app)
+		builder.eventListeners = func() []event.Entry {
+			return []event.Entry{event.OnName("order.shipped", listener)}
+		}
+		s.app.builder = builder
+
+		output := color.CaptureOutput(func(io.Writer) {
+			s.app.configureEventListeners()
+		})
+
+		s.Contains(output, "Event facade not found")
+	})
 }
 
 func (s *ApplicationTestSuite) TestConfigureGrpc() {
@@ -1740,4 +1889,190 @@ func (s *ApplicationTestSuite) TestConfigureViews() {
 			tt.setup()
 		})
 	}
+}
+
+const refreshProbeBinding = "refresh.probe"
+
+func (s *ApplicationTestSuite) TestFlushProviderState() {
+	tests := []struct {
+		name  string
+		setup func(first, second *mocksfoundation.ServiceProviderWithFlushState, plain *mocksfoundation.ServiceProvider) []foundation.ServiceProvider
+	}{
+		{
+			name: "flushes the booted providers in reverse boot order",
+			setup: func(first, second *mocksfoundation.ServiceProviderWithFlushState, plain *mocksfoundation.ServiceProvider) []foundation.ServiceProvider {
+				mock.InOrder(
+					second.EXPECT().FlushState(s.app).Return().Once(),
+					first.EXPECT().FlushState(s.app).Return().Once(),
+				)
+
+				return []foundation.ServiceProvider{first, plain, second}
+			},
+		},
+		{
+			name: "does nothing when no provider is booted",
+			setup: func(*mocksfoundation.ServiceProviderWithFlushState, *mocksfoundation.ServiceProviderWithFlushState, *mocksfoundation.ServiceProvider) []foundation.ServiceProvider {
+				return nil
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			first := mocksfoundation.NewServiceProviderWithFlushState(s.T())
+			second := mocksfoundation.NewServiceProviderWithFlushState(s.T())
+			plain := mocksfoundation.NewServiceProvider(s.T())
+
+			repository := mocksfoundation.NewProviderRepository(s.T())
+			repository.EXPECT().GetBooted().Return(tt.setup(first, second, plain)).Once()
+			s.app.providerRepository = repository
+
+			s.app.flushProviderState()
+		})
+	}
+}
+
+// newRefreshApp builds the application with a real provider repository and the real base providers.
+func (s *ApplicationTestSuite) newRefreshApp(providers ...foundation.ServiceProvider) {
+	previousApp := App
+	previousArgs := os.Args
+	s.T().Cleanup(func() {
+		App = previousApp
+		os.Args = previousArgs
+	})
+	os.Args = []string{"test"}
+	s.T().Setenv("APP_KEY", strings.Repeat("a", 32))
+
+	// Fresh keeps the config instance only when it is already cached.
+	s.app.Instance(binding.Config, frameworkconfig.NewApplication(filepath.Join(s.T().TempDir(), ".env")))
+	s.NotNil(s.app.MakeConfig())
+
+	s.app.providerRepository = NewProviderRepository()
+	s.app.SetJson(foundationjson.New())
+	s.app.RegisterBaseServiceProviders()
+
+	builder := NewApplicationBuilder(s.app)
+	builder.WithProviders(func() []foundation.ServiceProvider { return providers })
+	s.app.builder = builder
+
+	s.app.Singleton(refreshProbeBinding, func(foundation.Application) (any, error) {
+		return new(int), nil
+	})
+	_, err := s.app.Make(refreshProbeBinding)
+	s.NoError(err)
+
+	s.app.Build()
+}
+
+func (s *ApplicationTestSuite) TestRefresh() {
+	tests := []struct {
+		name    string
+		expect  func(flusher *mocksfoundation.ServiceProviderWithFlushState, plain *mocksfoundation.ServiceProvider)
+		refresh func(booted int)
+	}{
+		{
+			name: "flushes the booted providers after dropping the instances and before any provider registers again",
+			expect: func(flusher *mocksfoundation.ServiceProviderWithFlushState, plain *mocksfoundation.ServiceProvider) {
+				flush := flusher.EXPECT().FlushState(s.app).Run(func(foundation.Application) {
+					_, cached := s.app.instances.Load(refreshProbeBinding)
+					s.False(cached)
+				}).Once()
+				mock.InOrder(
+					flush,
+					flusher.EXPECT().Register(s.app).Return().Once(),
+					flusher.EXPECT().Boot(s.app).Return().Once(),
+				)
+				mock.InOrder(
+					flush,
+					plain.EXPECT().Register(s.app).Return().Once(),
+					plain.EXPECT().Boot(s.app).Return().Once(),
+				)
+			},
+			refresh: func(int) { s.app.Refresh() },
+		},
+		{
+			name: "aborts the refresh when a hook panics",
+			expect: func(flusher *mocksfoundation.ServiceProviderWithFlushState, _ *mocksfoundation.ServiceProvider) {
+				flusher.EXPECT().FlushState(s.app).Run(func(foundation.Application) { panic("flush failed") }).Once()
+			},
+			refresh: func(booted int) {
+				s.PanicsWithValue("flush failed", s.app.Refresh)
+				s.Len(s.app.providerRepository.GetBooted(), booted)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.SetupTest()
+			flusher := mocksfoundation.NewServiceProviderWithFlushState(s.T())
+			plain := mocksfoundation.NewServiceProvider(s.T())
+
+			// The first build registers and boots both providers, in no fixed order.
+			flusher.EXPECT().Register(s.app).Return().Once()
+			flusher.EXPECT().Boot(s.app).Return().Once()
+			plain.EXPECT().Register(s.app).Return().Once()
+			plain.EXPECT().Boot(s.app).Return().Once()
+			tt.expect(flusher, plain)
+
+			s.newRefreshApp(flusher, plain)
+			tt.refresh(len(s.app.providerRepository.GetBooted()))
+		})
+	}
+}
+
+func (s *ApplicationTestSuite) TestRefresh_FlushesAboutState() {
+	consolepkg.FlushAboutState()
+	s.T().Cleanup(consolepkg.FlushAboutState)
+
+	provider := mocksfoundation.NewServiceProvider(s.T())
+	provider.EXPECT().Register(s.app).Return().Times(2)
+	provider.EXPECT().Boot(s.app).Run(func(app foundation.Application) {
+		app.About("Refresh Test", []foundation.AboutItem{{Key: "Refresh Entry", Value: "present"}})
+	}).Times(2)
+
+	s.newRefreshApp(provider)
+	s.app.Refresh()
+
+	artisan := s.app.MakeArtisan()
+	s.NotNil(artisan)
+
+	output := color.CaptureOutput(func(io.Writer) {
+		s.NoError(artisan.Call("about"))
+	})
+
+	s.Equal(1, strings.Count(output, "Refresh Entry"), output)
+}
+
+func (s *ApplicationTestSuite) TestFresh_DoesNotFlushState() {
+	provider := mocksfoundation.NewServiceProviderWithFlushState(s.T())
+	provider.EXPECT().Register(s.app).Return().Once()
+	provider.EXPECT().Boot(s.app).Return().Once()
+
+	s.newRefreshApp(provider)
+	s.app.Fresh()
+	s.app.Fresh(refreshProbeBinding)
+}
+
+func (s *ApplicationTestSuite) TestRestart_FlushesStateThroughRefresh() {
+	provider := mocksfoundation.NewServiceProviderWithFlushState(s.T())
+	mock.InOrder(
+		provider.EXPECT().Register(s.app).Return().Once(),
+		provider.EXPECT().Boot(s.app).Return().Once(),
+		provider.EXPECT().FlushState(s.app).Return().Once(),
+		provider.EXPECT().Register(s.app).Return().Once(),
+		provider.EXPECT().Boot(s.app).Return().Once(),
+	)
+
+	s.newRefreshApp(provider)
+
+	s.NoError(s.app.Restart())
+}
+
+// orderShippedEvent lets the Handle registration resolve an event type in the
+// ConfigureEventListeners tests.
+type orderShippedEvent struct{}
+
+func (r *orderShippedEvent) Handle(args []event.Arg) ([]event.Arg, error) {
+	return args, nil
 }

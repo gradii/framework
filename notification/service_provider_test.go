@@ -8,6 +8,7 @@ import (
 
 	"github.com/gradii/framework/contracts/binding"
 	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	contractsnotification "github.com/gradii/framework/contracts/notification"
 	"github.com/gradii/framework/errors"
 	mocksorm "github.com/gradii/framework/mocks/database/orm"
 	mocksfoundation "github.com/gradii/framework/mocks/foundation"
@@ -123,6 +124,11 @@ func TestServiceProviderRegister(t *testing.T) {
 
 			assert.NoError(t, err)
 			assert.IsType(t, &Manager{}, instance)
+
+			// The database channel resolves the Orm through the application on every delivery.
+			callbackApp.EXPECT().MakeOrm().Return(nil).Once()
+			channel := instance.(*Manager).Channel(contractsnotification.ChannelDatabase).(contractsnotification.ResolvableChannel)
+			assert.Equal(t, errors.OrmFacadeNotSet.SetModule(errors.ModuleNotification), channel.Deliver("1", []byte("{}")))
 		}).Once()
 
 		provider.Register(app)

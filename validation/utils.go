@@ -490,6 +490,13 @@ func collectKeys(data any, prefix string, keys *[]string) {
 	}
 }
 
+// wildcardPattern converts a dotted wildcard field into an anchored regexp.
+// A wildcard matches an empty segment, so "items.*.price" also covers "items..price".
+func wildcardPattern(field string) string {
+	pattern := "^" + regexp.QuoteMeta(field) + "$"
+	return strings.ReplaceAll(pattern, `\*`, `[^.]*`)
+}
+
 // expandWildcardFields expands wildcard (*) patterns in field keys to concrete data paths.
 // If keepUnmatched is true, patterns with no matching data keys are kept as-is.
 func expandWildcardFields[T any](fields map[string]T, dataKeys []string, keepUnmatched bool) map[string]T {
@@ -501,9 +508,7 @@ func expandWildcardFields[T any](fields map[string]T, dataKeys []string, keepUnm
 			continue
 		}
 
-		pattern := "^" + regexp.QuoteMeta(field) + "$"
-		pattern = strings.ReplaceAll(pattern, `\*`, `[^.]+`)
-		re, err := compilePattern(pattern)
+		re, err := compilePattern(wildcardPattern(field))
 		if err != nil {
 			expanded[field] = value
 			continue
@@ -647,6 +652,22 @@ func getSize(val any, attrType string) (float64, bool) {
 		s := fmt.Sprintf("%v", val)
 		return float64(utf8.RuneCountInString(s)), true
 	}
+}
+
+// plainNumberRegex matches the decimal number syntax only. strconv.ParseFloat
+// also accepts "NaN", "Inf", "Infinity", hexadecimal floats ("0x1p4") and
+// underscores ("1_0"), which are not numbers in form input.
+var plainNumberRegex = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// parsePlainFloat parses s as a decimal number and ignores surrounding spaces.
+// It rejects the extra forms strconv.ParseFloat accepts, so every numeric rule
+// agrees on what a number is.
+func parsePlainFloat(s string) (float64, error) {
+	s = strings.TrimSpace(s)
+	if !plainNumberRegex.MatchString(s) {
+		return 0, strconv.ErrSyntax
+	}
+	return strconv.ParseFloat(s, 64)
 }
 
 // parseDateValue attempts to parse a date from a value or field reference.

@@ -16,6 +16,8 @@ import (
 
 	mock "github.com/stretchr/testify/mock"
 
+	module "github.com/gradii/framework/contracts/module"
+
 	queue "github.com/gradii/framework/contracts/queue"
 
 	schedule "github.com/gradii/framework/contracts/schedule"
@@ -135,6 +137,54 @@ func (_c *ApplicationBuilder_WithCallback_Call) Return(_a0 foundation.Applicatio
 }
 
 func (_c *ApplicationBuilder_WithCallback_Call) RunAndReturn(run func(func()) foundation.ApplicationBuilder) *ApplicationBuilder_WithCallback_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithCommandHooks provides a mock function with given fields: _a0
+func (_m *ApplicationBuilder) WithCommandHooks(_a0 func() map[string][]console.CommandHook) foundation.ApplicationBuilder {
+	ret := _m.Called(_a0)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithCommandHooks")
+	}
+
+	var r0 foundation.ApplicationBuilder
+	if rf, ok := ret.Get(0).(func(func() map[string][]console.CommandHook) foundation.ApplicationBuilder); ok {
+		r0 = rf(_a0)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(foundation.ApplicationBuilder)
+		}
+	}
+
+	return r0
+}
+
+// ApplicationBuilder_WithCommandHooks_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithCommandHooks'
+type ApplicationBuilder_WithCommandHooks_Call struct {
+	*mock.Call
+}
+
+// WithCommandHooks is a helper method to define mock.On call
+//   - _a0 func() map[string][]console.CommandHook
+func (_e *ApplicationBuilder_Expecter) WithCommandHooks(_a0 interface{}) *ApplicationBuilder_WithCommandHooks_Call {
+	return &ApplicationBuilder_WithCommandHooks_Call{Call: _e.mock.On("WithCommandHooks", _a0)}
+}
+
+func (_c *ApplicationBuilder_WithCommandHooks_Call) Run(run func(_a0 func() map[string][]console.CommandHook)) *ApplicationBuilder_WithCommandHooks_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(func() map[string][]console.CommandHook))
+	})
+	return _c
+}
+
+func (_c *ApplicationBuilder_WithCommandHooks_Call) Return(_a0 foundation.ApplicationBuilder) *ApplicationBuilder_WithCommandHooks_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *ApplicationBuilder_WithCommandHooks_Call) RunAndReturn(run func(func() map[string][]console.CommandHook) foundation.ApplicationBuilder) *ApplicationBuilder_WithCommandHooks_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -279,6 +329,54 @@ func (_c *ApplicationBuilder_WithConfig_Call) Return(_a0 foundation.ApplicationB
 }
 
 func (_c *ApplicationBuilder_WithConfig_Call) RunAndReturn(run func(func()) foundation.ApplicationBuilder) *ApplicationBuilder_WithConfig_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithEventListeners provides a mock function with given fields: _a0
+func (_m *ApplicationBuilder) WithEventListeners(_a0 func() []event.Entry) foundation.ApplicationBuilder {
+	ret := _m.Called(_a0)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithEventListeners")
+	}
+
+	var r0 foundation.ApplicationBuilder
+	if rf, ok := ret.Get(0).(func(func() []event.Entry) foundation.ApplicationBuilder); ok {
+		r0 = rf(_a0)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(foundation.ApplicationBuilder)
+		}
+	}
+
+	return r0
+}
+
+// ApplicationBuilder_WithEventListeners_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithEventListeners'
+type ApplicationBuilder_WithEventListeners_Call struct {
+	*mock.Call
+}
+
+// WithEventListeners is a helper method to define mock.On call
+//   - _a0 func() []event.Entry
+func (_e *ApplicationBuilder_Expecter) WithEventListeners(_a0 interface{}) *ApplicationBuilder_WithEventListeners_Call {
+	return &ApplicationBuilder_WithEventListeners_Call{Call: _e.mock.On("WithEventListeners", _a0)}
+}
+
+func (_c *ApplicationBuilder_WithEventListeners_Call) Run(run func(_a0 func() []event.Entry)) *ApplicationBuilder_WithEventListeners_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(func() []event.Entry))
+	})
+	return _c
+}
+
+func (_c *ApplicationBuilder_WithEventListeners_Call) Return(_a0 foundation.ApplicationBuilder) *ApplicationBuilder_WithEventListeners_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *ApplicationBuilder_WithEventListeners_Call) RunAndReturn(run func(func() []event.Entry) foundation.ApplicationBuilder) *ApplicationBuilder_WithEventListeners_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -855,6 +953,54 @@ func (_c *ApplicationBuilder_WithMigrations_Call) Return(_a0 foundation.Applicat
 }
 
 func (_c *ApplicationBuilder_WithMigrations_Call) RunAndReturn(run func(func() []schema.Migration) foundation.ApplicationBuilder) *ApplicationBuilder_WithMigrations_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithModules provides a mock function with given fields: _a0
+func (_m *ApplicationBuilder) WithModules(_a0 func() []module.Module) foundation.ApplicationBuilder {
+	ret := _m.Called(_a0)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithModules")
+	}
+
+	var r0 foundation.ApplicationBuilder
+	if rf, ok := ret.Get(0).(func(func() []module.Module) foundation.ApplicationBuilder); ok {
+		r0 = rf(_a0)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(foundation.ApplicationBuilder)
+		}
+	}
+
+	return r0
+}
+
+// ApplicationBuilder_WithModules_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithModules'
+type ApplicationBuilder_WithModules_Call struct {
+	*mock.Call
+}
+
+// WithModules is a helper method to define mock.On call
+//   - _a0 func() []module.Module
+func (_e *ApplicationBuilder_Expecter) WithModules(_a0 interface{}) *ApplicationBuilder_WithModules_Call {
+	return &ApplicationBuilder_WithModules_Call{Call: _e.mock.On("WithModules", _a0)}
+}
+
+func (_c *ApplicationBuilder_WithModules_Call) Run(run func(_a0 func() []module.Module)) *ApplicationBuilder_WithModules_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(func() []module.Module))
+	})
+	return _c
+}
+
+func (_c *ApplicationBuilder_WithModules_Call) Return(_a0 foundation.ApplicationBuilder) *ApplicationBuilder_WithModules_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *ApplicationBuilder_WithModules_Call) RunAndReturn(run func(func() []module.Module) foundation.ApplicationBuilder) *ApplicationBuilder_WithModules_Call {
 	_c.Call.Return(run)
 	return _c
 }

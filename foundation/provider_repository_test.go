@@ -1,6 +1,7 @@
 package foundation
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -35,9 +36,38 @@ func (s *ProviderRepositoryTestSuite) TestAdd() {
 
 	s.Equal(providers, s.repository.providers)
 	s.Len(s.repository.states, 2)
-	s.Contains(s.repository.states, s.repository.getProviderName(providerA))
-	s.Contains(s.repository.states, s.repository.getProviderName(providerB))
+	s.Contains(s.repository.states, s.repository.providerKey(providerA))
+	s.Contains(s.repository.states, s.repository.providerKey(providerB))
 	s.False(s.repository.sortedValid)
+}
+
+// ServiceProvider shares its short type name, *foundation.ServiceProvider, with the
+// generated mock in mocks/foundation.
+type ServiceProvider struct{}
+
+func (r *ServiceProvider) Register(foundation.Application) {}
+func (r *ServiceProvider) Boot(foundation.Application)     {}
+
+func (s *ProviderRepositoryTestSuite) TestAdd_SameTypeNameInDifferentPackages() {
+	// Both are *foundation.ServiceProvider by %T; each must keep its own state.
+	localProvider := &ServiceProvider{}
+	mockProvider := mocksfoundation.NewServiceProvider(s.T())
+	s.Require().Equal(s.repository.getProviderName(localProvider), s.repository.getProviderName(mockProvider))
+
+	s.repository.Add([]foundation.ServiceProvider{localProvider, mockProvider})
+
+	s.Len(s.repository.providers, 2)
+	s.Len(s.repository.states, 2)
+	s.Equal("*github.com/gradii/framework/foundation.ServiceProvider", s.repository.providerKey(localProvider))
+	s.Equal("*github.com/gradii/framework/mocks/foundation.ServiceProvider", s.repository.providerKey(mockProvider))
+}
+
+// A type without a name of its own is keyed by its %T form.
+func (s *ProviderRepositoryTestSuite) TestProviderKey_UnnamedType() {
+	provider := struct{ foundation.ServiceProvider }{}
+
+	s.Equal("struct { foundation.ServiceProvider }", s.repository.providerKey(provider))
+	s.Equal("*struct { foundation.ServiceProvider }", s.repository.providerKey(&provider))
 }
 
 func (s *ProviderRepositoryTestSuite) TestAdd_Duplicates() {
@@ -63,7 +93,7 @@ func (s *ProviderRepositoryTestSuite) TestBoot() {
 	mockProvider.EXPECT().Boot(s.mockApp).Return().Once()
 	s.repository.Boot(s.mockApp)
 
-	s.True(s.repository.states[s.repository.getProviderName(mockProvider)].booted)
+	s.True(s.repository.states[s.repository.providerKey(mockProvider)].booted)
 }
 
 func (s *ProviderRepositoryTestSuite) TestBoot_Idempotency() {
@@ -78,7 +108,7 @@ func (s *ProviderRepositoryTestSuite) TestBoot_Idempotency() {
 	s.repository.Boot(s.mockApp)
 	s.repository.Boot(s.mockApp)
 
-	s.True(s.repository.states[s.repository.getProviderName(mockProvider)].booted)
+	s.True(s.repository.states[s.repository.providerKey(mockProvider)].booted)
 	mockProvider.AssertExpectations(s.T())
 }
 
@@ -88,8 +118,8 @@ func (s *ProviderRepositoryTestSuite) TestGetBooted() {
 
 	s.repository.Add([]foundation.ServiceProvider{providerA, providerB})
 
-	keyA := s.repository.getProviderName(providerA)
-	keyB := s.repository.getProviderName(providerB)
+	keyA := s.repository.providerKey(providerA)
+	keyB := s.repository.providerKey(providerB)
 
 	s.NotEqual(keyA, keyB)
 
@@ -106,6 +136,89 @@ func (s *ProviderRepositoryTestSuite) TestGetBooted() {
 
 	s.True(s.repository.states[keyA].booted)
 	s.False(s.repository.states[keyB].booted)
+}
+
+func (s *ProviderRepositoryTestSuite) TestGetBooted_Order() {
+	var bootLog []foundation.ServiceProvider
+
+	providerA := &bootRecordingProvider[markerA]{log: &bootLog}
+	providerB := &bootRecordingProvider[markerB]{log: &bootLog}
+	providerC := &bootRecordingProvider[markerC]{log: &bootLog}
+
+	boot := func(providers ...foundation.ServiceProvider) {
+		s.repository.Add(providers)
+		s.repository.Register(s.mockApp)
+		s.repository.Boot(s.mockApp)
+	}
+
+	tests := []struct {
+		name   string
+		setup  func()
+		assert func()
+	}{
+		{
+			name:  "returns the providers in the order they booted, on every call",
+			setup: func() { boot(providerA, providerB, providerC) },
+			assert: func() {
+				s.Len(bootLog, 3)
+				for range 20 {
+					s.Equal(bootLog, s.repository.GetBooted())
+				}
+			},
+		},
+		{
+			name:  "returns a copy that survives a change and a reset",
+			setup: func() { boot(providerA, providerB) },
+			assert: func() {
+				expected := slices.Clone(bootLog)
+
+				booted := s.repository.GetBooted()
+				booted[0] = nil
+				s.Equal(expected, s.repository.GetBooted())
+
+				held := s.repository.GetBooted()
+				s.repository.Reset()
+				s.Equal(expected, held)
+			},
+		},
+		{
+			name: "excludes a provider that registered after the boot",
+			setup: func() {
+				boot(providerA)
+				s.repository.Add([]foundation.ServiceProvider{providerB})
+				s.repository.Register(s.mockApp)
+			},
+			assert: func() {
+				s.Equal([]foundation.ServiceProvider{providerA}, s.repository.GetBooted())
+			},
+		},
+		{
+			name:  "is empty after a reset and follows the next boot order",
+			setup: func() { boot(providerA, providerB) },
+			assert: func() {
+				s.Len(s.repository.GetBooted(), 2)
+
+				s.repository.Reset()
+				s.Empty(s.repository.GetBooted())
+
+				bootLog = nil
+				boot(providerB, providerA)
+
+				s.Len(bootLog, 2)
+				s.Equal(bootLog, s.repository.GetBooted())
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.SetupTest()
+			bootLog = nil
+
+			tt.setup()
+			tt.assert()
+		})
+	}
 }
 
 func (s *ProviderRepositoryTestSuite) TestLoadFromConfig_Success() {
@@ -162,8 +275,8 @@ func (s *ProviderRepositoryTestSuite) TestRegister() {
 	processed := s.repository.Register(s.mockApp)
 
 	s.Equal([]foundation.ServiceProvider{mockProvider}, processed)
-	s.True(s.repository.states[s.repository.getProviderName(mockProvider)].registered)
-	s.False(s.repository.states[s.repository.getProviderName(mockProvider)].booted)
+	s.True(s.repository.states[s.repository.providerKey(mockProvider)].registered)
+	s.False(s.repository.states[s.repository.providerKey(mockProvider)].booted)
 }
 
 func (s *ProviderRepositoryTestSuite) TestRegister_Idempotency() {
@@ -175,7 +288,7 @@ func (s *ProviderRepositoryTestSuite) TestRegister_Idempotency() {
 	s.repository.Register(s.mockApp)
 	s.repository.Register(s.mockApp)
 
-	s.True(s.repository.states[s.repository.getProviderName(mockProvider)].registered)
+	s.True(s.repository.states[s.repository.providerKey(mockProvider)].registered)
 	mockProvider.AssertExpectations(s.T())
 }
 
@@ -654,6 +767,22 @@ func isTopologicalOrder(providers []foundation.ServiceProvider, sorted []foundat
 	}
 
 	return true
+}
+
+type markerA struct{}
+type markerB struct{}
+type markerC struct{}
+
+// bootRecordingProvider appends itself to a shared log when Boot runs. The type
+// parameter gives each instantiation a distinct type name, which the repository
+// uses as the provider key.
+type bootRecordingProvider[T any] struct {
+	log *[]foundation.ServiceProvider
+}
+
+func (r *bootRecordingProvider[T]) Register(_ foundation.Application) {}
+func (r *bootRecordingProvider[T]) Boot(_ foundation.Application) {
+	*r.log = append(*r.log, r)
 }
 
 type AServiceProvider struct{}

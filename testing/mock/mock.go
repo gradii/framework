@@ -36,6 +36,7 @@ import (
 	mockstranslation "github.com/gradii/framework/mocks/translation"
 	mocksvalidate "github.com/gradii/framework/mocks/validation"
 	mocksview "github.com/gradii/framework/mocks/view"
+	mocksvite "github.com/gradii/framework/mocks/vite"
 	"github.com/gradii/framework/testing/utils"
 )
 
@@ -336,4 +337,11 @@ func (r *factory) View() *mocksview.View {
 	r.app.EXPECT().MakeView().Return(mockView)
 
 	return mockView
+}
+
+func (r *factory) Vite() *mocksvite.Vite {
+	mockVite := &mocksvite.Vite{}
+	r.app.EXPECT().MakeVite().Return(mockVite)
+
+	return mockVite
 }

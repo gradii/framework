@@ -21,6 +21,7 @@ func TestModelMakeCommand(t *testing.T) {
 
 	modelMakeCommand := NewModelMakeCommand(mockArtisan, mockSchema)
 	mockContext := mocksconsole.NewContext(t)
+	mockContext.EXPECT().Option("module").Return("").Maybe()
 
 	// Test: Empty model name
 	mockContext.EXPECT().Argument(0).Return("").Once()

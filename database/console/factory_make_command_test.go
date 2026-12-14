@@ -14,6 +14,7 @@ import (
 func TestFactoryMakeCommand(t *testing.T) {
 	factoryMakeCommand := &FactoryMakeCommand{}
 	mockContext := mocksconsole.NewContext(t)
+	mockContext.EXPECT().Option("module").Return("").Maybe()
 	mockContext.EXPECT().Argument(0).Return("").Once()
 	mockContext.EXPECT().Ask("Enter the factory name", mock.Anything).Return("", errors.New("the factory name cannot be empty")).Once()
 	mockContext.EXPECT().Error("the factory name cannot be empty").Once()

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,10 +11,12 @@ import (
 	"github.com/gradii/framework/contracts/http"
 	"github.com/gradii/framework/errors"
 	mocksorm "github.com/gradii/framework/mocks/database/orm"
+	mocksfoundation "github.com/gradii/framework/mocks/foundation"
 )
 
 type OrmUserProviderTestSuite struct {
 	suite.Suite
+	mockApp     *mocksfoundation.Application
 	mockContext http.Context
 	mockOrm     *mocksorm.Orm
 	mockDB      *mocksorm.Query
@@ -29,7 +32,8 @@ func (s *OrmUserProviderTestSuite) SetupTest() {
 	s.mockOrm = mocksorm.NewOrm(s.T())
 	s.mockDB = mocksorm.NewQuery(s.T())
 
-	ormFacade = s.mockOrm
+	s.mockApp = useApplication(s.T())
+	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
 
 	provider, err := NewOrmUserProvider(s.mockContext)
 	s.Require().Nil(err)
@@ -37,7 +41,7 @@ func (s *OrmUserProviderTestSuite) SetupTest() {
 }
 
 func (s *OrmUserProviderTestSuite) TestNewOrmUserProvider_WithNilOrmFacade() {
-	ormFacade = nil
+	s.mockApp.EXPECT().MakeOrm().Return(nil).Once()
 	provider, err := NewOrmUserProvider(s.mockContext)
 	s.Nil(provider)
 	s.ErrorIs(err, errors.OrmFacadeNotSet)
@@ -61,7 +65,7 @@ func (s *OrmUserProviderTestSuite) TestRetriveByID() {
 	}
 	user := &User{}
 
-	s.mockOrm.EXPECT().WithContext(s.mockContext).Return(s.mockOrm).Once()
+	s.mockOrm.EXPECT().WithContext(s.mockContext.Context()).Return(s.mockOrm).Once()
 	s.mockOrm.EXPECT().Query().Return(s.mockDB).Once()
 	s.mockDB.EXPECT().FindOrFail(user, mock.Anything).Return(nil).Once()
 
@@ -76,10 +80,29 @@ func (s *OrmUserProviderTestSuite) TestRetriveByID_WithError() {
 	}
 	user := &User{}
 
-	s.mockOrm.EXPECT().WithContext(s.mockContext).Return(s.mockOrm).Once()
+	s.mockOrm.EXPECT().WithContext(s.mockContext.Context()).Return(s.mockOrm).Once()
 	s.mockOrm.EXPECT().Query().Return(s.mockDB).Once()
 	s.mockDB.EXPECT().FindOrFail(user, mock.Anything).Return(assert.AnError).Once()
 
 	err := s.provider.RetriveByID(user, 1)
 	s.EqualError(err, assert.AnError.Error())
+}
+
+func (s *OrmUserProviderTestSuite) TestRetriveByID_DoesNotPassHttpContext() {
+	type User struct {
+		ID uint `gorm:"primaryKey"`
+	}
+	user := &User{}
+
+	type contextKey struct{}
+	s.mockContext.WithContext(context.WithValue(context.Background(), contextKey{}, "value"))
+	s.mockOrm.EXPECT().WithContext(mock.MatchedBy(func(ctx context.Context) bool {
+		_, isHttpContext := ctx.(http.Context)
+
+		return !isHttpContext && ctx.Value(contextKey{}) == "value"
+	})).Return(s.mockOrm).Once()
+	s.mockOrm.EXPECT().Query().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().FindOrFail(user, mock.Anything).Return(nil).Once()
+
+	s.Nil(s.provider.RetriveByID(user, 1))
 }

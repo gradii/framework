@@ -24,6 +24,7 @@ import (
 	"github.com/gradii/framework/contracts/http/client"
 	"github.com/gradii/framework/contracts/log"
 	"github.com/gradii/framework/contracts/mail"
+	"github.com/gradii/framework/contracts/module"
 	"github.com/gradii/framework/contracts/notification"
 	"github.com/gradii/framework/contracts/process"
 	"github.com/gradii/framework/contracts/queue"
@@ -35,6 +36,7 @@ import (
 	"github.com/gradii/framework/contracts/translation"
 	"github.com/gradii/framework/contracts/validation"
 	"github.com/gradii/framework/contracts/view"
+	"github.com/gradii/framework/contracts/vite"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/foundation"
 )
@@ -111,6 +113,11 @@ func Mail() mail.Mail {
 	return App().MakeMail()
 }
 
+// Module returns the module registry; nil without foundation.Setup().
+func Module() module.Registry {
+	return App().MakeModule()
+}
+
 func Notification() notification.Manager {
 	return App().MakeNotification()
 }
@@ -169,4 +176,8 @@ func Validation() validation.Validation {
 
 func View() view.View {
 	return App().MakeView()
+}
+
+func Vite() vite.Vite {
+	return App().MakeVite()
 }

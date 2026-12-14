@@ -23,6 +23,7 @@ import (
 	"github.com/gradii/framework/contracts/http/client"
 	"github.com/gradii/framework/contracts/log"
 	"github.com/gradii/framework/contracts/mail"
+	"github.com/gradii/framework/contracts/module"
 	"github.com/gradii/framework/contracts/notification"
 	"github.com/gradii/framework/contracts/process"
 	"github.com/gradii/framework/contracts/queue"
@@ -34,6 +35,7 @@ import (
 	"github.com/gradii/framework/contracts/translation"
 	"github.com/gradii/framework/contracts/validation"
 	"github.com/gradii/framework/contracts/view"
+	"github.com/gradii/framework/contracts/vite"
 )
 
 type Runner interface {
@@ -70,6 +72,9 @@ type Application interface {
 	// CommandsFilter returns the positive-list of command signatures to keep
 	// (set via WithCommandsFilter). nil means no filter.
 	CommandsFilter() []string
+	// CommandHooks returns the hooks that run around Artisan commands, keyed by
+	// command signature or '*' pattern (set via WithCommandHooks).
+	CommandHooks() map[string][]console.CommandHook
 	// Context gets the application context.
 	Context() context.Context
 	// GetJson get the JSON implementation.
@@ -82,6 +87,10 @@ type Application interface {
 	// Publishes register the given paths to be published by the "vendor:publish" command.
 	Publishes(packageName string, paths map[string]string, groups ...string)
 	// Refresh reboots facades after changing config, if you want to restart the runners as well, please use the Restart method.
+	// It drops the container instances, calls FlushState on every booted provider that implements
+	// ServiceProviderWithFlushState, and then builds the application again.
+	// Refresh must run in a single goroutine, while no runner, request handler, or other goroutine
+	// uses the state that is flushed, because flushing can close resources such as connections.
 	Refresh()
 	// Restart restarts the application.
 	Restart() error
@@ -176,6 +185,8 @@ type Application interface {
 	MakeLog() log.Log
 	// MakeMail resolves the mail instance.
 	MakeMail() mail.Mail
+	// MakeModule resolves the module registry; nil without foundation.Setup().
+	MakeModule() module.Registry
 	// MakeNotification resolves the notification instance.
 	MakeNotification() notification.Manager
 	// MakeOrm resolves the orm instance.
@@ -204,6 +215,8 @@ type Application interface {
 	MakeValidation() validation.Validation
 	// MakeView resolves the view instance.
 	MakeView() view.View
+	// MakeVite resolves the vite instance.
+	MakeVite() vite.Vite
 	// MakeSeeder resolves the seeder instance.
 	MakeSeeder() seeder.Facade
 	// MakeWith resolves the given type with the given parameters from the container.

@@ -12,6 +12,7 @@ import (
 	"github.com/gradii/framework/contracts/database/seeder"
 	"github.com/gradii/framework/contracts/event"
 	"github.com/gradii/framework/contracts/foundation/configuration"
+	"github.com/gradii/framework/contracts/module"
 	"github.com/gradii/framework/contracts/queue"
 	"github.com/gradii/framework/contracts/schedule"
 	"github.com/gradii/framework/contracts/validation"
@@ -22,6 +23,12 @@ type ApplicationBuilder interface {
 	Create() Application
 	// WithCallback sets a callback function to be called during application creation.
 	WithCallback(func()) ApplicationBuilder
+	// WithCommandHooks registers a callback that returns the hooks to run
+	// around Artisan commands, keyed by command signature or '*' pattern,
+	// matched like WithCommandsFilter. The broadest matching key wraps the
+	// others: "*", then other '*' patterns, then the exact signature. See
+	// console.CommandHook.
+	WithCommandHooks(func() map[string][]console.CommandHook) ApplicationBuilder
 	// WithCommands sets the application's commands.
 	WithCommands(func() []console.Command) ApplicationBuilder
 	// WithCommandsFilter registers a callback that returns the positive list of
@@ -42,7 +49,17 @@ type ApplicationBuilder interface {
 	WithCommandsFilter(func() []string) ApplicationBuilder
 	// WithConfig sets a callback function to configure the application.
 	WithConfig(func()) ApplicationBuilder
+	// WithEventListeners registers listeners with the event module's Listen
+	// flow. Build each entry with event.On or event.Func for an event value,
+	// and with event.OnName or event.FuncName for a name or wildcard pattern
+	// such as "user.*". The callback runs once at Build() time, after every
+	// service provider has booted, so it may use facades. Module
+	// ProvidesEventListeners contributions register first, then the callback's
+	// entries in slice order, after the deprecated WithEvents.
+	WithEventListeners(func() []event.Entry) ApplicationBuilder
 	// WithEvents sets event listeners for the application.
+	//
+	// Deprecated: Use WithEventListeners instead, WithEvents will be removed in a future version.
 	WithEvents(func() map[event.Event][]event.Listener) ApplicationBuilder
 	// WithFilters sets the application's validation filters.
 	WithFilters(func() []validation.Filter) ApplicationBuilder
@@ -70,6 +87,9 @@ type ApplicationBuilder interface {
 	WithMiddleware(func(handler configuration.Middleware)) ApplicationBuilder
 	// WithMigrations registers the database migrations.
 	WithMigrations(func() []schema.Migration) ApplicationBuilder
+	// WithModules registers the modules (bootstrap/modules.go). Their contributions
+	// are merged into each Build() step after the application's own.
+	WithModules(func() []module.Module) ApplicationBuilder
 	// WithPaths sets custom paths for the application.
 	WithPaths(func(paths configuration.Paths)) ApplicationBuilder
 	// WithProviders registers and boots custom service providers.

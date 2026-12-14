@@ -11,7 +11,6 @@ import (
 	contractsfoundation "github.com/gradii/framework/contracts/foundation"
 	"github.com/gradii/framework/errors"
 	mocksconfig "github.com/gradii/framework/mocks/config"
-	mocksconsole "github.com/gradii/framework/mocks/console"
 	mocksfoundation "github.com/gradii/framework/mocks/foundation"
 	mocksroute "github.com/gradii/framework/mocks/route"
 )
@@ -68,13 +67,11 @@ func TestServiceProviderRegister(t *testing.T) {
 func TestServiceProviderBoot(t *testing.T) {
 	provider := &ServiceProvider{}
 	app := mocksfoundation.NewApplication(t)
-	artisan := mocksconsole.NewArtisan(t)
 	route := mocksroute.NewRoute(t)
 
-	app.EXPECT().MakeArtisan().Return(artisan).Once()
 	app.EXPECT().MakeRoute().Return(route).Once()
-	artisan.EXPECT().Register(mock.MatchedBy(func(commands []contractsconsole.Command) bool {
-		return len(commands) == 1 && commands[0] != nil
+	app.EXPECT().Commands(mock.MatchedBy(func(commands []contractsconsole.Command) bool {
+		return len(commands) == 1 && commands[0] != nil && commands[0].Signature() == "route:list"
 	})).Once()
 
 	provider.Boot(app)

@@ -14,6 +14,7 @@ import (
 func TestObserverMakeCommand(t *testing.T) {
 	observerMakeCommand := &ObserverMakeCommand{}
 	mockContext := mocksconsole.NewContext(t)
+	mockContext.EXPECT().Option("module").Return("").Maybe()
 	mockContext.EXPECT().Argument(0).Return("").Once()
 	mockContext.EXPECT().Ask("Enter the observer name", mock.Anything).Return("", errors.New("the observer name cannot be empty")).Once()
 	mockContext.EXPECT().Error("the observer name cannot be empty").Once()

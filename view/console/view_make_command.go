@@ -1,12 +1,15 @@
 package console
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/gradii/framework/contracts/config"
 	"github.com/gradii/framework/contracts/console"
 	"github.com/gradii/framework/contracts/console/command"
 	"github.com/gradii/framework/errors"
+	"github.com/gradii/framework/support"
+	supportconsole "github.com/gradii/framework/support/console"
 	"github.com/gradii/framework/support/file"
 	"github.com/gradii/framework/support/path"
 )
@@ -45,16 +48,21 @@ func (r *ViewMakeCommand) Extend() command.Extend {
 				Aliases: []string{"f"},
 				Usage:   "Create the view even if it already exists",
 			},
+			supportconsole.ModuleFlag(),
 		},
 	}
 }
 
 // Handle Execute the console command.
 func (r *ViewMakeCommand) Handle(ctx console.Context) error {
-	viewName := ctx.Argument(0)
+	supportconsole.HandleEach(ctx, r.makeOne)
+
+	return nil
+}
+
+func (r *ViewMakeCommand) makeOne(ctx console.Context, viewName string) error {
 	if viewName == "" {
-		ctx.Error(errors.ConsoleEmptyFieldValue.Args("view name").Error())
-		return nil
+		return errors.ConsoleEmptyFieldValue.Args("view name")
 	}
 
 	// Get the view extension from configuration
@@ -65,17 +73,25 @@ func (r *ViewMakeCommand) Handle(ctx console.Context) error {
 		viewName = viewName + viewExtension
 	}
 
-	filePath := path.View(viewName)
+	// A module view "index.tmpl" is rendered as "<module>/index.tmpl".
+	filePath, definition := path.View(viewName), viewName
+	moduleName, moduleDir, err := supportconsole.Module(ctx)
+	if err != nil {
+		return err
+	}
+	if moduleDir != "" {
+		filePath = path.Base(filepath.FromSlash(supportconsole.ModuleRoot(moduleDir, support.Config.Paths.Views)), viewName)
+		definition = moduleName + "/" + viewName
+	}
 
 	// Check if file already exists
 	if file.Exists(filePath) && !ctx.OptionBool("force") {
-		ctx.Error(errors.ConsoleFileAlreadyExists.Args(filePath).Error())
-		return nil
+		return errors.ConsoleFileAlreadyExists.Args(filePath)
 	}
 
 	// Create the view file
 	stub := r.getStub()
-	content := r.populateStub(stub, viewName)
+	content := r.populateStub(stub, definition)
 
 	if err := file.PutContent(filePath, content); err != nil {
 		return err

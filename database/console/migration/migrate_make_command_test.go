@@ -24,6 +24,7 @@ func TestMigrateMakeCommand(t *testing.T) {
 	beforeEach := func() {
 		mockApp = mocksfoundation.NewApplication(t)
 		mockContext = mocksconsole.NewContext(t)
+		mockContext.EXPECT().Option("module").Return("").Maybe()
 		mockMigrator = mocksmigration.NewMigrator(t)
 	}
 
@@ -183,6 +184,7 @@ func Boot() contractsfoundation.Application {
 
 	t.Run("Bootstrap setup - successful registration", func(t *testing.T) {
 		mockContext = mocksconsole.NewContext(t)
+		mockContext.EXPECT().Option("module").Return("").Maybe()
 		mockMigrator = mocksmigration.NewMigrator(t)
 		mockApp := mocksfoundation.NewApplication(t)
 
@@ -219,6 +221,7 @@ func Boot() {
 		assert.NoError(t, file.PutContent("bootstrap/app.go", invalidBootstrapContent))
 
 		mockContext = mocksconsole.NewContext(t)
+		mockContext.EXPECT().Option("module").Return("").Maybe()
 		mockMigrator = mocksmigration.NewMigrator(t)
 		mockApp := mocksfoundation.NewApplication(t)
 

@@ -18,6 +18,7 @@ import (
 	contractsevent "github.com/gradii/framework/contracts/event"
 	contractsfoundation "github.com/gradii/framework/contracts/foundation"
 	contractsconfiguration "github.com/gradii/framework/contracts/foundation/configuration"
+	"github.com/gradii/framework/contracts/module"
 	"github.com/gradii/framework/contracts/queue"
 	"github.com/gradii/framework/contracts/schedule"
 	"github.com/gradii/framework/contracts/validation"
@@ -25,6 +26,7 @@ import (
 	mocksschema "github.com/gradii/framework/mocks/database/schema"
 	mocksseeder "github.com/gradii/framework/mocks/database/seeder"
 	mocksfoundation "github.com/gradii/framework/mocks/foundation"
+	mocksmodule "github.com/gradii/framework/mocks/module"
 	mocksqueue "github.com/gradii/framework/mocks/queue"
 	mocksschedule "github.com/gradii/framework/mocks/schedule"
 	mocksvalidation "github.com/gradii/framework/mocks/validation"
@@ -100,7 +102,30 @@ func (s *ApplicationBuilderTestSuite) TestWithCommands() {
 	s.Same(command, commands[0])
 }
 
+func (s *ApplicationBuilderTestSuite) TestWithEventListeners() {
+	entries := []contractsevent.Entry{
+		contractsevent.OnName("order.shipped", &orderShippedListener{}),
+	}
+
+	builder := s.builder.WithEventListeners(func() []contractsevent.Entry {
+		return entries
+	})
+
+	s.NotNil(builder)
+	s.Require().NotNil(s.builder.eventListeners)
+	got := s.builder.eventListeners()
+	s.Len(got, 1)
+	s.Equal("order.shipped", got[0].Name)
+}
+
+type orderShippedListener struct{}
+
+func (r *orderShippedListener) Signature() string                      { return "order_shipped" }
+func (r *orderShippedListener) Queue(args ...any) contractsevent.Queue { return contractsevent.Queue{} }
+func (r *orderShippedListener) Handle(any, ...any) error               { return nil }
+
 func (s *ApplicationBuilderTestSuite) TestWithEvents() {
+	//nolint:staticcheck // The deprecated method is still supported.
 	builder := s.builder.WithEvents(func() map[contractsevent.Event][]contractsevent.Listener {
 		return nil
 	})
@@ -125,6 +150,18 @@ func (s *ApplicationBuilderTestSuite) TestWithPaths() {
 
 	s.NotNil(builder)
 	s.NotNil(s.builder.paths)
+}
+
+func (s *ApplicationBuilderTestSuite) TestWithModules() {
+	mockModule := mocksmodule.NewModule(s.T())
+
+	builder := s.builder.WithModules(func() []module.Module {
+		return []module.Module{mockModule}
+	})
+
+	s.NotNil(builder)
+	s.Require().NotNil(s.builder.modules)
+	s.Equal([]module.Module{mockModule}, s.builder.modules())
 }
 
 func (s *ApplicationBuilderTestSuite) TestWithMigrations() {
@@ -313,6 +350,17 @@ func (s *ApplicationBuilderTestSuite) TestWithCommandsFilterNil() {
 
 	s.NotNil(builder)
 	s.Nil(s.builder.commandsFilter)
+}
+
+func (s *ApplicationBuilderTestSuite) TestWithCommandHooks() {
+	hooks := map[string][]contractsconsole.CommandHook{"migrate": {mocksconsole.NewCommandHook(s.T())}}
+	builder := s.builder.WithCommandHooks(func() map[string][]contractsconsole.CommandHook {
+		return hooks
+	})
+
+	s.NotNil(builder)
+	s.NotNil(s.builder.commandHooks)
+	s.Equal(hooks, s.builder.commandHooks())
 }
 
 type mockStatsHandler struct{ stats.Handler }

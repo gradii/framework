@@ -17,6 +17,7 @@ var (
 	ModuleLog          = "log"
 	ModuleMail         = "mail"
 	ModuleMigration    = "migration"
+	ModuleModule       = "module"
 	ModuleNotification = "notification"
 	ModuleOrm          = "orm"
 	ModulePackages     = "packages"
@@ -30,4 +31,5 @@ var (
 	ModuleTelemetry    = "telemetry"
 	ModuleTesting      = "testing"
 	ModuleView         = "view"
+	ModuleVite         = "vite"
 )

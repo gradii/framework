@@ -17,6 +17,7 @@ const (
 	Lang         = "goravel.lang"
 	Log          = "goravel.log"
 	Mail         = "goravel.mail"
+	Module       = "goravel.module"
 	Notification = "goravel.notification"
 	Orm          = "goravel.orm"
 	Process      = "goravel.process"
@@ -32,6 +33,7 @@ const (
 	Testing      = "goravel.testing"
 	Validation   = "goravel.validation"
 	View         = "goravel.view"
+	Vite         = "goravel.vite"
 )
 
 type Relationship struct {
@@ -280,7 +282,6 @@ var (
 			PkgPath:     "github.com/gradii/framework/queue",
 			Dependencies: []string{
 				Config,
-				Cache,
 				DB,
 				Log,
 				Schema,
@@ -439,6 +440,14 @@ var (
 		View: {
 			Description: "Provides a simple yet powerful templating engine.",
 			PkgPath:     "github.com/gradii/framework/view",
+		},
+		Vite: {
+			Description: "Resolves assets built by Vite into the tags that load them.",
+			PkgPath:     "github.com/gradii/framework/vite",
+			Dependencies: []string{
+				Config,
+				View,
+			},
 		},
 	}
 )

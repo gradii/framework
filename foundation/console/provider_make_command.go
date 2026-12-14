@@ -41,35 +41,45 @@ func (r *ProviderMakeCommand) Extend() command.Extend {
 				Aliases: []string{"f"},
 				Usage:   "Create the provider even if it already exists",
 			},
+			supportconsole.ModuleFlag(),
 		},
 	}
 }
 
 // Handle Execute the console command.
 func (r *ProviderMakeCommand) Handle(ctx console.Context) error {
-	make, err := supportconsole.NewMake(ctx, "provider", ctx.Argument(0), support.Config.Paths.Providers)
+	supportconsole.HandleEach(ctx, r.makeOne)
+
+	return nil
+}
+
+func (r *ProviderMakeCommand) makeOne(ctx console.Context, name string) error {
+	make, err := supportconsole.NewMake(ctx, "provider", name, support.Config.Paths.Providers)
 	if err != nil {
-		ctx.Error(err.Error())
-		return nil
+		return err
 	}
 
 	stub := r.getStub()
 
 	if err := file.PutContent(make.GetFilePath(), r.populateStub(stub, make.GetPackageName(), make.GetStructName())); err != nil {
-		ctx.Error(err.Error())
-		return nil
+		return err
 	}
 
 	ctx.Success("Provider created successfully")
 
-	if env.IsBootstrapSetup() {
-		if err := modify.AddProvider(make.GetPackageImportPath(), fmt.Sprintf("&%s.%s{}", make.GetPackageName(), make.GetStructName())); err != nil {
-			ctx.Error(errors.ProviderRegisterFailed.Args(make.GetStructName(), err).Error())
-			return nil
-		}
-
-		ctx.Success("Provider registered successfully")
+	provider := fmt.Sprintf("&%s.%s{}", make.GetPackageName(), make.GetStructName())
+	if dir := make.GetModuleDir(); dir != "" {
+		err = modify.AddToModule(dir, "ServiceProviders", make.GetPackageImportPath(), provider)
+	} else if env.IsBootstrapSetup() {
+		err = modify.AddProvider(make.GetPackageImportPath(), provider)
+	} else {
+		return nil
 	}
+	if err != nil {
+		return errors.ProviderRegisterFailed.Args(make.GetStructName(), err)
+	}
+
+	ctx.Success("Provider registered successfully")
 
 	return nil
 }

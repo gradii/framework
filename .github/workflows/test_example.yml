@@ -53,7 +53,7 @@ jobs:
 
       - name: Run tests
         working-directory: example
-        run: go test -timeout 10m -run "^TestMainTestSuite$" . ./app/...
+        run: go test -timeout 20m . ./app/...
 
   integration:
     strategy:
@@ -98,4 +98,9 @@ jobs:
 
       - name: Run tests
         working-directory: example
-        run: go test -timeout 10m ./tests/...
+        env:
+          # otel v1.48 retries connection-refused for the exporter's 10s timeout
+          # on every app restart, while a live local collector flushes in well
+          # under 1s.
+          OTEL_SHUTDOWN_TIMEOUT: 1s
+        run: go test -timeout 20m ./tests/...

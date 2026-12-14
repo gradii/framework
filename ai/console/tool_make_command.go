@@ -34,21 +34,26 @@ func (r *ToolMakeCommand) Extend() command.Extend {
 				Aliases: []string{"f"},
 				Usage:   "Create the tool even if it already exists",
 			},
+			supportconsole.ModuleFlag(),
 		},
 	}
 }
 
 // Handle Execute the console command.
 func (r *ToolMakeCommand) Handle(ctx console.Context) error {
-	make, err := supportconsole.NewMake(ctx, "tool", ctx.Argument(0), support.Config.Paths.Tools)
+	supportconsole.HandleEach(ctx, r.makeOne)
+
+	return nil
+}
+
+func (r *ToolMakeCommand) makeOne(ctx console.Context, name string) error {
+	make, err := supportconsole.NewMake(ctx, "tool", name, support.Config.Paths.Tools)
 	if err != nil {
-		ctx.Error(err.Error())
-		return nil
+		return err
 	}
 
 	if err := file.PutContent(make.GetFilePath(), r.populateStub(r.getStub(), make.GetPackageName(), make.GetStructName())); err != nil {
-		ctx.Error(err.Error())
-		return nil
+		return err
 	}
 
 	ctx.Success("Tool created successfully")

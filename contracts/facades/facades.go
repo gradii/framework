@@ -19,6 +19,7 @@ const (
 	Lang         = "Lang"
 	Log          = "Log"
 	Mail         = "Mail"
+	Module       = "Module"
 	Notification = "Notification"
 	Process      = "Process"
 	Orm          = "Orm"
@@ -34,6 +35,7 @@ const (
 	Testing      = "Testing"
 	Validation   = "Validation"
 	View         = "View"
+	Vite         = "Vite"
 )
 
 var FacadeToBinding = map[string]string{
@@ -53,6 +55,7 @@ var FacadeToBinding = map[string]string{
 	Lang:         binding.Lang,
 	Log:          binding.Log,
 	Mail:         binding.Mail,
+	Module:       binding.Module,
 	Notification: binding.Notification,
 	Orm:          binding.Orm,
 	Process:      binding.Process,
@@ -68,4 +71,5 @@ var FacadeToBinding = map[string]string{
 	Testing:      binding.Testing,
 	Validation:   binding.Validation,
 	View:         binding.View,
+	Vite:         binding.Vite,
 }

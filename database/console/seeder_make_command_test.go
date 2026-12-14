@@ -36,6 +36,7 @@ func TestSeederMakeCommand(t *testing.T) {
 	seederMakeCommand := &SeederMakeCommand{app: mockApp}
 
 	mockContext := mocksconsole.NewContext(t)
+	mockContext.EXPECT().Option("module").Return("").Maybe()
 	mockContext.EXPECT().Argument(0).Return("").Once()
 	mockContext.EXPECT().Ask("Enter the seeder name", mock.Anything).Return("", errors.New("the seeder name cannot be empty")).Once()
 	mockContext.EXPECT().Error("the seeder name cannot be empty").Once()
@@ -105,6 +106,7 @@ func Boot() contractsfoundation.Application {
 
 	t.Run("Bootstrap setup - successful registration", func(t *testing.T) {
 		mockContext = mocksconsole.NewContext(t)
+		mockContext.EXPECT().Option("module").Return("").Maybe()
 		mockApp = mocksfoundation.NewApplication(t)
 
 		mockContext.EXPECT().Argument(0).Return("UserSeeder").Once()
@@ -142,6 +144,7 @@ func Boot() {
 		assert.NoError(t, file.PutContent("bootstrap/app.go", invalidBootstrapContent))
 
 		mockContext = mocksconsole.NewContext(t)
+		mockContext.EXPECT().Option("module").Return("").Maybe()
 		mockApp = mocksfoundation.NewApplication(t)
 
 		mockContext.EXPECT().Argument(0).Return("PostSeeder").Once()

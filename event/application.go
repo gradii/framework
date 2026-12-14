@@ -13,6 +13,8 @@ var _ event.Instance = (*Application)(nil)
 
 type Application struct {
 	events     map[event.Event][]event.Listener
+	eventTypes *eventTypeRegistry
+	fake       *Fake
 	listeners  map[string][]*listener
 	queue      contractsqueue.Queue
 	registered map[string]any
@@ -21,11 +23,23 @@ type Application struct {
 }
 
 func NewApplication(queue contractsqueue.Queue) *Application {
-	return &Application{
+	app := &Application{
+		eventTypes: newEventTypeRegistry(),
 		listeners:  make(map[string][]*listener),
 		queue:      queue,
 		registered: make(map[string]any),
 	}
+	app.fake = newFake(app)
+
+	return app
+}
+
+// Fake starts faking the given targets, every event when there is none, see
+// event.Instance.
+func (app *Application) Fake(targets ...any) event.Fake {
+	app.fake.enable(targets)
+
+	return app.fake
 }
 
 // GetEvents returns a copy of the events registered through Register.
@@ -61,7 +75,11 @@ func (app *Application) Job(e event.Event, args []event.Arg) event.Task {
 		return newFailedTask(err)
 	}
 
-	return newTask(app.queue, args, e, app.prepareListeners(name))
+	// The fake is consulted when the task is dispatched, like Dispatch does.
+	task := newTask(app.queue, args, e, app.prepareListeners(name))
+	task.fake = app.fake
+
+	return task
 }
 
 // Register registers events and their listeners, the listeners are also
@@ -94,8 +112,7 @@ func (app *Application) Register(events map[event.Event][]event.Listener) {
 		for _, l := range listeners {
 			// The job resolves the signature, asking the listener again would call
 			// into it twice for every registration.
-			job := newQueueJob(l)
-			reg.listeners = append(reg.listeners, newLegacyListener(l, job.Signature()))
+			reg.listeners = append(reg.listeners, newLegacyListener(l, e, newQueueJob(l, e, app.eventTypes)))
 		}
 
 		regs = append(regs, reg)

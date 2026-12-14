@@ -28,6 +28,7 @@ import (
 	contractshttpclient "github.com/gradii/framework/contracts/http/client"
 	contractslog "github.com/gradii/framework/contracts/log"
 	contractsmail "github.com/gradii/framework/contracts/mail"
+	contractsmodule "github.com/gradii/framework/contracts/module"
 	contractsnotification "github.com/gradii/framework/contracts/notification"
 	contractsprocess "github.com/gradii/framework/contracts/process"
 	contractsqueue "github.com/gradii/framework/contracts/queue"
@@ -39,6 +40,7 @@ import (
 	contractstranslation "github.com/gradii/framework/contracts/translation"
 	contractsvalidation "github.com/gradii/framework/contracts/validation"
 	contractsview "github.com/gradii/framework/contracts/view"
+	contractsvite "github.com/gradii/framework/contracts/vite"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/color"
 )
@@ -282,6 +284,17 @@ func (r *Container) MakeMail() contractsmail.Mail {
 
 	return instance.(contractsmail.Mail)
 }
+
+func (r *Container) MakeModule() contractsmodule.Registry {
+	instance, err := r.Make(facades.FacadeToBinding[facades.Module])
+	if err != nil {
+		logMakeErrorIfNeeded(err)
+		return nil
+	}
+
+	return instance.(contractsmodule.Registry)
+}
+
 func (r *Container) MakeNotification() contractsnotification.Manager {
 	instance, err := r.Make(facades.FacadeToBinding[facades.Notification])
 	if err != nil {
@@ -440,6 +453,16 @@ func (r *Container) MakeView() contractsview.View {
 	}
 
 	return instance.(contractsview.View)
+}
+
+func (r *Container) MakeVite() contractsvite.Vite {
+	instance, err := r.Make(facades.FacadeToBinding[facades.Vite])
+	if err != nil {
+		logMakeErrorIfNeeded(err)
+		return nil
+	}
+
+	return instance.(contractsvite.Vite)
 }
 
 func (r *Container) MakeWith(key any, parameters map[string]any) (any, error) {

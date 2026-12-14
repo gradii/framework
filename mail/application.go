@@ -32,6 +32,7 @@ type Application struct {
 	config   config.Config
 	queue    contractsqueue.Queue
 	template mail.Template
+	fake     *Fake
 }
 
 func NewApplication(config config.Config, queue contractsqueue.Queue) (*Application, error) {
@@ -97,6 +98,16 @@ func (r *Application) queueMessage(message message, mailable ...mail.Mailable) e
 		return err
 	}
 
+	if r.fake.isEnabled() {
+		recorded := r.recordableMessage(params, mailable)
+		if len(mailable) > 0 {
+			recorded.Queue = mailable[0].Queue()
+		}
+		r.fake.recordQueued(recorded)
+
+		return nil
+	}
+
 	job := r.queue.Job(NewSendMailJob(r.config), []contractsqueue.Arg{
 		{
 			Type:  "string",
@@ -160,17 +171,71 @@ func (r *Application) sendMessage(message message, mailable ...mail.Mailable) er
 		return err
 	}
 
+	if r.fake.isEnabled() {
+		r.fake.recordSent(r.recordableMessage(params, mailable))
+
+		return nil
+	}
+
 	return SendMail(r.config, params)
+}
+
+// Fake records the mails sent or queued through the Mail facade instead of
+// delivering them, until Reset is called on the returned Fake. Calling it
+// again while faking keeps the mails recorded so far.
+//
+// The service provider gives every Application it resolves the same Fake;
+// an Application built directly with NewApplication gets its own on the
+// first call.
+func (r *Application) Fake() mail.Fake {
+	if r.fake == nil {
+		r.fake = NewFake()
+	}
+	r.fake.enable()
+
+	return r.fake
+}
+
+// recordableMessage builds the mail the fake records, with the same default
+// sender SendMail would use.
+func (r *Application) recordableMessage(params Params, mailable []mail.Mailable) mail.Message {
+	msg := mail.Message{
+		Subject:     params.Subject,
+		Html:        params.HTML,
+		Text:        params.Text,
+		From:        sender(r.config, params),
+		To:          params.To,
+		Cc:          params.CC,
+		Bcc:         params.BCC,
+		Attachments: params.Attachments,
+		Headers:     params.Headers,
+	}
+
+	if len(mailable) > 0 {
+		msg.Mailable = mailable[0]
+	}
+
+	return msg
+}
+
+// sender returns the sender of the mail, falling back to mail.from.* when
+// none was set.
+func sender(config config.Config, params Params) mail.Address {
+	if params.FromAddress != "" || config == nil {
+		return mail.Address{Address: params.FromAddress, Name: params.FromName}
+	}
+
+	return mail.Address{
+		Address: config.GetString("mail.from.address"),
+		Name:    config.GetString("mail.from.name"),
+	}
 }
 
 func SendMail(config config.Config, params Params) error {
 	e := NewEmail()
-	fromAddress, fromName := params.FromAddress, params.FromName
-	if fromAddress == "" {
-		fromAddress, fromName = config.GetString("mail.from.address"), config.GetString("mail.from.name")
-	}
+	from := sender(config, params)
 
-	e.From = fmt.Sprintf("%s <%s>", fromName, fromAddress)
+	e.From = fmt.Sprintf("%s <%s>", from.Name, from.Address)
 	e.To = params.To
 	if len(params.BCC) > 0 {
 		e.Bcc = params.BCC

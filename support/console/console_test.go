@@ -1,6 +1,7 @@
 package console
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,9 +12,14 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/gradii/framework/contracts/console"
+	"github.com/gradii/framework/contracts/console/command"
+	contractsmodule "github.com/gradii/framework/contracts/module"
 	"github.com/gradii/framework/errors"
 	mocksconsole "github.com/gradii/framework/mocks/console"
+	"github.com/gradii/framework/module"
 	"github.com/gradii/framework/support/color"
+	"github.com/gradii/framework/support/env"
 	"github.com/gradii/framework/support/file"
 )
 
@@ -139,6 +145,7 @@ func TestNewMake(t *testing.T) {
 			setup: func() {
 				name = "Uppercase"
 				assert.Nil(t, file.PutContent(filepath.Join(root, "uppercase.go"), ""))
+				mockCtx.EXPECT().Option("module").Return("").Once()
 				mockCtx.EXPECT().OptionBool("force").Return(false).Once()
 			},
 			expectMake:  nil,
@@ -149,6 +156,7 @@ func TestNewMake(t *testing.T) {
 			setup: func() {
 				name = "Uppercase"
 				assert.Nil(t, file.PutContent(filepath.Join(root, "uppercase.go"), ""))
+				mockCtx.EXPECT().Option("module").Return("").Once()
 				mockCtx.EXPECT().OptionBool("force").Return(true).Once()
 			},
 			expectMake:  &Make{name: "Lowercase", root: root},
@@ -158,6 +166,7 @@ func TestNewMake(t *testing.T) {
 			name: "Happy path - name is not empty",
 			setup: func() {
 				name = "Lowercase"
+				mockCtx.EXPECT().Option("module").Return("").Once()
 				mockCtx.On("OptionBool", "force").Return(false).Once()
 			},
 			expectMake:  &Make{name: "Lowercase", root: root},
@@ -176,6 +185,110 @@ func TestNewMake(t *testing.T) {
 				assert.NotNil(t, m)
 				assert.Nil(t, file.Remove("app"))
 			}
+		})
+	}
+}
+
+// testModule sets its own directory, so it is a module of the application.
+type testModule struct {
+	name string
+	path string
+}
+
+func (r *testModule) Name() string { return r.name }
+func (r *testModule) Path() string { return r.path }
+
+func TestNewMakeInModule(t *testing.T) {
+	registry := module.NewRegistry("")
+	// *flag.FlagSet has Name() and lives outside the application: a third-party module.
+	assert.NoError(t, registry.Register(
+		&testModule{name: "blog-posts", path: "modules/blog-posts"},
+		flag.NewFlagSet("shop", flag.ContinueOnError),
+	))
+
+	tests := []struct {
+		name        string
+		module      string
+		registry    contractsmodule.Registry
+		root        string
+		expectRoot  string
+		expectError error
+	}{
+		{name: "app directory is dropped", module: "blog-posts", registry: registry, root: "app/http/controllers", expectRoot: "modules/blog-posts/http/controllers"},
+		{name: "name is converted to kebab case", module: "BlogPosts", registry: registry, root: "app/models", expectRoot: "modules/blog-posts/models"},
+		{name: "other directories keep their shape", module: "blog-posts", registry: registry, root: "database/migrations", expectRoot: "modules/blog-posts/database/migrations"},
+		{name: "unknown module", module: "news", registry: registry, root: "app/models", expectError: errors.ModuleNotFound.Args("news")},
+		{name: "third-party module", module: "shop", registry: registry, root: "app/models", expectError: errors.ModuleNotLocal.Args("shop")},
+		{name: "no registry", module: "blog-posts", root: "app/models", expectError: errors.ModuleRegistryNotSet},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			module.SetDefault(test.registry)
+			defer module.SetDefault(nil)
+
+			mockCtx := mocksconsole.NewContext(t)
+			mockCtx.EXPECT().Option("module").Return(test.module).Once()
+			if test.expectError == nil {
+				mockCtx.EXPECT().OptionBool("force").Return(false).Once()
+			}
+
+			m, err := NewMake(mockCtx, "model", "admin/User", test.root)
+			if test.expectError != nil {
+				assert.Equal(t, test.expectError, err)
+				assert.Nil(t, m)
+
+				return
+			}
+
+			pwd, _ := os.Getwd()
+			assert.NoError(t, err)
+			assert.Equal(t, "modules/blog-posts", m.GetModuleDir())
+			assert.Equal(t, filepath.Join(pwd, filepath.FromSlash(test.expectRoot), "admin", "user.go"), m.GetFilePath())
+			assert.Equal(t, env.MainPath()+"/"+test.expectRoot+"/admin", m.GetPackageImportPath())
+			assert.Equal(t, "admin", m.GetPackageName())
+		})
+	}
+}
+
+func TestModuleRoot(t *testing.T) {
+	assert.Equal(t, "modules/blog/http/controllers", ModuleRoot("modules/blog", "app/http/controllers"))
+	assert.Equal(t, "modules/blog", ModuleRoot("modules/blog", "app"))
+	assert.Equal(t, "modules/blog/application/models", ModuleRoot("modules/blog", "application/models"))
+	assert.Equal(t, "modules/blog/tests", ModuleRoot("modules/blog", filepath.Join("tests")))
+}
+
+func TestHandleEach(t *testing.T) {
+	tests := []struct {
+		name      string
+		arguments []string
+		failOn    string
+		wantNames []string
+	}{
+		{name: "runs makeOne for every name", arguments: []string{"User", "Post"}, wantNames: []string{"User", "Post"}},
+		{name: "continues after a failure", arguments: []string{"User", "Post", "Comment"}, failOn: "Post", wantNames: []string{"User", "Post", "Comment"}},
+		{name: "returns a single empty name when no arguments are given", wantNames: []string{""}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mockCtx := mocksconsole.NewContext(t)
+			mockCtx.EXPECT().Arguments().Return(test.arguments).Once()
+			if test.failOn != "" {
+				mockCtx.EXPECT().Error(assert.AnError.Error()).Once()
+			}
+
+			var names []string
+			HandleEach(mockCtx, func(_ console.Context, name string) error {
+				names = append(names, name)
+				if test.failOn != "" && name == test.failOn {
+					return assert.AnError
+				}
+
+				return nil
+			})
+
+			assert.Equal(t, test.wantNames, names)
 		})
 	}
 }
@@ -266,4 +379,12 @@ func TestTwoColumnDetail(t *testing.T) {
 			assert.Equal(t, tt.output, TwoColumnDetail(tt.first, tt.second))
 		})
 	}
+}
+
+func TestModuleFlag(t *testing.T) {
+	moduleFlag, ok := ModuleFlag().(*command.StringFlag)
+
+	assert.True(t, ok)
+	assert.Equal(t, "module", moduleFlag.Name)
+	assert.NotEmpty(t, moduleFlag.Usage)
 }

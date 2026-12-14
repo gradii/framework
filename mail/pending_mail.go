@@ -42,6 +42,10 @@ func (r *PendingMail) Content(content mail.Content) mail.Mail {
 	return r
 }
 
+func (r *PendingMail) Fake() mail.Fake {
+	return r.mailer.Fake()
+}
+
 func (r *PendingMail) From(address mail.Address) mail.Mail {
 	r.message.params.FromAddress = address.Address
 	r.message.params.FromName = address.Name

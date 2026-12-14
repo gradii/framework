@@ -40,34 +40,40 @@ func (r *JobMakeCommand) Extend() command.Extend {
 				Aliases: []string{"f"},
 				Usage:   "Create the job even if it already exists",
 			},
+			supportconsole.ModuleFlag(),
 		},
 	}
 }
 
 // Handle Execute the console command.
 func (r *JobMakeCommand) Handle(ctx console.Context) error {
-	make, err := supportconsole.NewMake(ctx, "job", ctx.Argument(0), support.Config.Paths.Jobs)
+	supportconsole.HandleEach(ctx, r.makeOne)
+
+	return nil
+}
+
+func (r *JobMakeCommand) makeOne(ctx console.Context, name string) error {
+	make, err := supportconsole.NewMake(ctx, "job", name, support.Config.Paths.Jobs)
 	if err != nil {
-		ctx.Error(err.Error())
-		return nil
+		return err
 	}
 
 	if err := file.PutContent(make.GetFilePath(), r.populateStub(r.getStub(), make.GetPackageName(), make.GetStructName(), make.GetSignature())); err != nil {
-		ctx.Error(err.Error())
-		return nil
+		return err
 	}
 
 	ctx.Success("Job created successfully")
 
-	if env.IsBootstrapSetup() {
+	if dir := make.GetModuleDir(); dir != "" {
+		err = modify.AddToModule(dir, "Jobs", make.GetPackageImportPath(), fmt.Sprintf("&%s.%s{}", make.GetPackageName(), make.GetStructName()))
+	} else if env.IsBootstrapSetup() {
 		err = modify.AddJob(make.GetPackageImportPath(), fmt.Sprintf("&%s.%s{}", make.GetPackageName(), make.GetStructName()))
 	} else {
 		err = r.registerInKernel(make)
 	}
 
 	if err != nil {
-		ctx.Error(errors.QueueJobRegisterFailed.Args(err).Error())
-		return nil
+		return errors.QueueJobRegisterFailed.Args(err)
 	}
 
 	ctx.Success("Job registered successfully")

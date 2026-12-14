@@ -13,6 +13,7 @@ import (
 	"github.com/gradii/framework/contracts/event"
 	"github.com/gradii/framework/contracts/foundation"
 	contractsconfiguration "github.com/gradii/framework/contracts/foundation/configuration"
+	"github.com/gradii/framework/contracts/module"
 	"github.com/gradii/framework/contracts/queue"
 	"github.com/gradii/framework/contracts/schedule"
 	"github.com/gradii/framework/contracts/validation"
@@ -25,10 +26,12 @@ func Setup() foundation.ApplicationBuilder {
 type ApplicationBuilder struct {
 	app                        foundation.Application
 	callback                   func()
+	commandHooks               func() map[string][]console.CommandHook
 	commands                   func() []console.Command
 	config                     func()
 	configuredServiceProviders func() []foundation.ServiceProvider
 	commandsFilter             func() []string
+	eventListeners             func() []event.Entry
 	eventToListeners           func() map[event.Event][]event.Listener
 	filters                    func() []validation.Filter
 	grpcClientCredentials      func() map[string]credentials.TransportCredentials
@@ -41,6 +44,7 @@ type ApplicationBuilder struct {
 	jobs                       func() []queue.Job
 	middleware                 func(middleware contractsconfiguration.Middleware)
 	migrations                 func() []schema.Migration
+	modules                    func() []module.Module
 	paths                      func(paths contractsconfiguration.Paths)
 	routes                     func()
 	rules                      func() []validation.Rule
@@ -62,6 +66,20 @@ func (r *ApplicationBuilder) Create() foundation.Application {
 
 func (r *ApplicationBuilder) WithCallback(callback func()) foundation.ApplicationBuilder {
 	r.callback = callback
+
+	return r
+}
+
+// WithCommandHooks registers a callback that returns the hooks to run around
+// Artisan commands, keyed by command signature or '*' pattern, matched like
+// WithCommandsFilter. The callback runs once at Build() time and the map
+// reaches the Artisan application when the console provider constructs it.
+// For a command, the hooks of every matching key run, broadest key outermost:
+// "*" first, then the other '*' patterns from fewest to most literal
+// characters, then the exact signature; hooks in slice order within a key.
+// Before hooks run first to last and After hooks last to first.
+func (r *ApplicationBuilder) WithCommandHooks(fn func() map[string][]console.CommandHook) foundation.ApplicationBuilder {
+	r.commandHooks = fn
 
 	return r
 }
@@ -99,6 +117,21 @@ func (r *ApplicationBuilder) WithConfig(fn func()) foundation.ApplicationBuilder
 	return r
 }
 
+// WithEventListeners registers listeners with the event module's Listen flow,
+// one entry per event.On, event.Func, event.OnName or event.FuncName call. The
+// callback runs once at Build() time, after every service provider has booted,
+// so it may use facades. Module ProvidesEventListeners contributions register
+// first, then the callback's entries in slice order, after the deprecated
+// WithEvents.
+func (r *ApplicationBuilder) WithEventListeners(fn func() []event.Entry) foundation.ApplicationBuilder {
+	r.eventListeners = fn
+
+	return r
+}
+
+// WithEvents sets event listeners for the application.
+//
+// Deprecated: Use WithEventListeners instead, WithEvents will be removed in a future version.
 func (r *ApplicationBuilder) WithEvents(fn func() map[event.Event][]event.Listener) foundation.ApplicationBuilder {
 	r.eventToListeners = fn
 
@@ -167,6 +200,12 @@ func (r *ApplicationBuilder) WithMiddleware(fn func(handler contractsconfigurati
 
 func (r *ApplicationBuilder) WithMigrations(fn func() []schema.Migration) foundation.ApplicationBuilder {
 	r.migrations = fn
+
+	return r
+}
+
+func (r *ApplicationBuilder) WithModules(fn func() []module.Module) foundation.ApplicationBuilder {
+	r.modules = fn
 
 	return r
 }

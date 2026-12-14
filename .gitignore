@@ -4,6 +4,7 @@
 /vendor
 coverage.out
 .opencode
+/tmp
 # SQLite scratch databases the tests module creates per run
 tests/goravel_*
 

@@ -3,8 +3,10 @@ package modify
 import (
 	"bytes"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/dave/dst"
@@ -291,6 +293,646 @@ func Commands() []console.Command {
 				commandsContent, err := supportfile.GetContent(commandsFile)
 				assert.NoError(t, err)
 				assert.Equal(t, tt.expectedCommands, commandsContent)
+			}
+		})
+	}
+}
+
+func TestAddCommandHook(t *testing.T) {
+	tests := []struct {
+		name            string
+		appContent      string
+		declFiles       map[string]string // extra files written under the bootstrap dir
+		expectedDecl    map[string]string // expected content of declFiles after the call
+		pkg             string
+		key             string
+		hook            string
+		expectedApp     string
+		wantRegistered  bool
+		wantErr         string
+		addTwice        bool
+		hookOccurrences int // when set, asserts how often hook appears in app.go
+	}{
+		{
+			name: "add hook when WithCommandHooks doesn't exist",
+			appContent: `package bootstrap
+
+import (
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: true,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]console.CommandHook {
+			return map[string][]console.CommandHook{
+				"migrate": {
+					&hooks.AuditLog{},
+				},
+			}
+		}).Create()
+}
+`,
+		},
+		{
+			name: "add hook to the existing WithCommandHooks entry of the same key",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]console.CommandHook {
+			return map[string][]console.CommandHook{
+				"migrate": {
+					&hooks.Existing{},
+				},
+			}
+		}).Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: true,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]console.CommandHook {
+			return map[string][]console.CommandHook{
+				"migrate": {
+					&hooks.Existing{},
+					&hooks.AuditLog{},
+				},
+			}
+		}).Create()
+}
+`,
+		},
+		{
+			name: "add hook as a new WithCommandHooks map entry",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]console.CommandHook {
+			return map[string][]console.CommandHook{
+				"migrate": {
+					&hooks.Existing{},
+				},
+			}
+		}).Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "make:*",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: true,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]console.CommandHook {
+			return map[string][]console.CommandHook{
+				"migrate": {
+					&hooks.Existing{},
+				},
+				"make:*": {
+					&hooks.AuditLog{},
+				},
+			}
+		}).Create()
+}
+`,
+		},
+		{
+			name: "keep one entry when the hook is already registered under the key",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]console.CommandHook {
+			return map[string][]console.CommandHook{
+				"migrate": {
+					&hooks.AuditLog{},
+				},
+			}
+		}).Create()
+}
+`,
+			pkg:             "goravel/app/console/hooks",
+			key:             "migrate",
+			hook:            "&hooks.AuditLog{}",
+			wantRegistered:  true,
+			hookOccurrences: 1,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]console.CommandHook {
+			return map[string][]console.CommandHook{
+				"migrate": {
+					&hooks.AuditLog{},
+				},
+			}
+		}).Create()
+}
+`,
+		},
+		{
+			name: "spell the hook type with the local name of an aliased console import",
+			appContent: `package bootstrap
+
+import (
+	contractsconsole "github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: true,
+			expectedApp: `package bootstrap
+
+import (
+	contractsconsole "github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().
+		WithCommandHooks(func() map[string][]contractsconsole.CommandHook {
+			return map[string][]contractsconsole.CommandHook{
+				"migrate": {
+					&hooks.AuditLog{},
+				},
+			}
+		}).Create()
+}
+`,
+		},
+		{
+			name: "report an error without touching imports when the hooks argument is a call",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return nil
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks()).Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: false,
+			wantErr:        "could not be edited",
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return nil
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks()).Create()
+}
+`,
+		},
+		{
+			name: "report an error without touching imports when the hooks argument is a selector",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(hooks.CommandHooks).Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: false,
+			wantErr:        "could not be edited",
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(hooks.CommandHooks).Create()
+}
+`,
+		},
+		{
+			name: "report an error when the named function does not return a map literal",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return nil
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: false,
+			wantErr:        "could not be edited",
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return nil
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+		},
+		{
+			name: "add hook to a named function declared in app.go",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{
+		"migrate": {
+			&hooks.Existing{},
+		},
+	}
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: true,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{
+		"migrate": {
+			&hooks.Existing{},
+			&hooks.AuditLog{},
+		},
+	}
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+		},
+		{
+			name: "add hook to a named function declared in a sibling file",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+			declFiles: map[string]string{
+				"command_hooks.go": `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{}
+}
+`,
+			},
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: true,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+			expectedDecl: map[string]string{
+				"command_hooks.go": `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	"goravel/app/console/hooks"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{
+		"migrate": {
+			&hooks.AuditLog{},
+		},
+	}
+}
+`,
+			},
+		},
+		{
+			name: "add hook to a func-valued var in a sibling file",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+			declFiles: map[string]string{
+				"command_hooks.go": `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+)
+
+var commandHooks = func() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{}
+}
+`,
+			},
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: true,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+			expectedDecl: map[string]string{
+				"command_hooks.go": `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	"goravel/app/console/hooks"
+)
+
+var commandHooks = func() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{
+		"migrate": {
+			&hooks.AuditLog{},
+		},
+	}
+}
+`,
+			},
+		},
+		{
+			name: "keep one entry when the named function is registered twice",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{}
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+			pkg:             "goravel/app/console/hooks",
+			key:             "migrate",
+			hook:            "&hooks.AuditLog{}",
+			wantRegistered:  true,
+			addTwice:        true,
+			hookOccurrences: 1,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/console"
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/app/console/hooks"
+)
+
+func commandHooks() map[string][]console.CommandHook {
+	return map[string][]console.CommandHook{
+		"migrate": {
+			&hooks.AuditLog{},
+		},
+	}
+}
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithCommandHooks(commandHooks).Create()
+}
+`,
+		},
+		{
+			name: "skip app.go without foundation.Setup() chain",
+			appContent: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() foundation.Application {
+	return foundation.NewApplication()
+}
+`,
+			pkg:            "goravel/app/console/hooks",
+			key:            "migrate",
+			hook:           "&hooks.AuditLog{}",
+			wantRegistered: false,
+			expectedApp: `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() foundation.Application {
+	return foundation.NewApplication()
+}
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bootstrapDir := support.Config.Paths.Bootstrap
+			appFile := filepath.Join(bootstrapDir, "app.go")
+
+			assert.NoError(t, supportfile.PutContent(appFile, tt.appContent))
+			for name, content := range tt.declFiles {
+				assert.NoError(t, supportfile.PutContent(filepath.Join(bootstrapDir, name), content))
+			}
+			defer func() {
+				assert.NoError(t, supportfile.Remove(bootstrapDir))
+			}()
+
+			for attempt := 0; ; attempt++ {
+				registered, err := AddCommandHook(tt.pkg, tt.key, tt.hook)
+				if tt.wantErr != "" {
+					assert.ErrorContains(t, err, tt.wantErr)
+				} else {
+					assert.NoError(t, err)
+				}
+				assert.Equal(t, tt.wantRegistered, registered)
+
+				if !tt.addTwice || attempt == 1 {
+					break
+				}
+			}
+
+			appContent, err := supportfile.GetContent(appFile)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expectedApp, appContent)
+
+			for name, expected := range tt.expectedDecl {
+				content, err := supportfile.GetContent(filepath.Join(bootstrapDir, name))
+				assert.NoError(t, err)
+				assert.Equal(t, expected, content)
+			}
+
+			if tt.hookOccurrences > 0 {
+				assert.Equal(t, tt.hookOccurrences, strings.Count(appContent, tt.hook))
 			}
 		})
 	}
@@ -4318,4 +4960,322 @@ var _ = map[string]any{
 }
 `, buf.String())
 
+}
+
+func TestModules(t *testing.T) {
+	bootstrapDir := support.Config.Paths.Bootstrap
+	appFile := filepath.Join(bootstrapDir, "app.go")
+	modulesFile := filepath.Join(bootstrapDir, "modules.go")
+	defer func() {
+		assert.NoError(t, supportfile.Remove(bootstrapDir))
+	}()
+
+	assert.NoError(t, supportfile.PutContent(appFile, `package bootstrap
+
+import (
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+	"goravel/config"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().WithConfig(config.Boot).Start()
+}
+`))
+
+	assert.NoError(t, InitModules())
+	content, err := supportfile.GetContent(modulesFile)
+	assert.NoError(t, err)
+	assert.Equal(t, ModulesStub(), content)
+	assert.True(t, supportfile.Contain(appFile, "WithModules(Modules)"))
+
+	assert.NoError(t, AddModule("goravel/modules/blog", "&blog.Module{}"))
+	assert.NoError(t, AddModule("blogposts goravel/modules/blog-posts", "&blogposts.Module{}"))
+	// Adding a listed module again is a no-op.
+	assert.NoError(t, AddModule("goravel/modules/blog", "&blog.Module{}"))
+
+	content, err = supportfile.GetContent(modulesFile)
+	assert.NoError(t, err)
+	assert.Equal(t, `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/module"
+
+	"goravel/modules/blog"
+	blogposts "goravel/modules/blog-posts"
+)
+
+func Modules() []module.Module {
+	return []module.Module{
+		&blog.Module{},
+		&blogposts.Module{},
+	}
+}
+`, content)
+
+	assert.NoError(t, RemoveModule("goravel/modules/blog", "&blog.Module{}"))
+	content, err = supportfile.GetContent(modulesFile)
+	assert.NoError(t, err)
+	assert.Equal(t, `package bootstrap
+
+import (
+	"github.com/gradii/framework/contracts/module"
+
+	blogposts "goravel/modules/blog-posts"
+)
+
+func Modules() []module.Module {
+	return []module.Module{
+		&blogposts.Module{},
+	}
+}
+`, content)
+}
+
+func TestAddToModule(t *testing.T) {
+	dir := "modules/blog"
+	moduleFile := filepath.Join(dir, "module.go")
+	defer func() {
+		assert.NoError(t, supportfile.Remove("modules"))
+	}()
+
+	assert.ErrorIs(t, AddToModule(dir, "Migrations", "goravel/modules/blog/database/migrations", "&migrations.Posts{}"), errors.PackageModuleStructNotFound)
+
+	assert.NoError(t, supportfile.PutContent(moduleFile, `package blog
+
+import (
+	"embed"
+	"io/fs"
+
+	"goravel/modules/blog/routes"
+)
+
+type Module struct{}
+
+func (m *Module) Name() string {
+	return "blog"
+}
+`))
+
+	assert.ErrorIs(t, AddToModule(dir, "Rules", "goravel/modules/blog/rules", "&rules.Slug{}"), errors.PackageModuleMethodUnsupported)
+
+	// The method is appended, then extended; a duplicate item is a no-op.
+	assert.NoError(t, AddToModule(dir, "Migrations", "goravel/modules/blog/database/migrations", "&migrations.Posts{}"))
+	assert.NoError(t, AddToModule(dir, "Migrations", "goravel/modules/blog/database/migrations", "&migrations.Comments{}"))
+	assert.NoError(t, AddToModule(dir, "Migrations", "goravel/modules/blog/database/migrations", "&migrations.Posts{}"))
+	assert.NoError(t, AddToModule(dir, "ServiceProviders", "goravel/modules/blog/providers", "&providers.BlogServiceProvider{}"))
+
+	content, err := supportfile.GetContent(moduleFile)
+	assert.NoError(t, err)
+	assert.Equal(t, `package blog
+
+import (
+	"embed"
+	"io/fs"
+
+	"github.com/gradii/framework/contracts/database/schema"
+	"github.com/gradii/framework/contracts/foundation"
+
+	"goravel/modules/blog/database/migrations"
+	"goravel/modules/blog/providers"
+	"goravel/modules/blog/routes"
+)
+
+type Module struct{}
+
+func (m *Module) Name() string {
+	return "blog"
+}
+
+func (m *Module) Migrations() []schema.Migration {
+	return []schema.Migration{
+		&migrations.Posts{},
+		&migrations.Comments{},
+	}
+}
+
+func (m *Module) ServiceProviders() []foundation.ServiceProvider {
+	return []foundation.ServiceProvider{
+		&providers.BlogServiceProvider{},
+	}
+}
+`, content)
+
+	// A method declared in another file of the package is edited there.
+	commandsFile := filepath.Join(dir, "commands.go")
+	assert.NoError(t, supportfile.PutContent(commandsFile, `package blog
+
+import (
+	"github.com/gradii/framework/contracts/console"
+)
+
+func (m *Module) Commands() []console.Command {
+	return []console.Command{}
+}
+`))
+	assert.NoError(t, AddToModule(dir, "Commands", "goravel/modules/blog/console/commands", "&commands.Publish{}"))
+
+	content, err = supportfile.GetContent(commandsFile)
+	assert.NoError(t, err)
+	assert.Equal(t, `package blog
+
+import (
+	"github.com/gradii/framework/contracts/console"
+
+	"goravel/modules/blog/console/commands"
+)
+
+func (m *Module) Commands() []console.Command {
+	return []console.Command{
+		&commands.Publish{},
+	}
+}
+`, content)
+	assert.False(t, supportfile.Contain(moduleFile, "Commands()"))
+
+	// A method that does not return a slice literal cannot be edited.
+	assert.NoError(t, supportfile.PutContent(filepath.Join(dir, "jobs.go"), `package blog
+
+import "github.com/gradii/framework/contracts/queue"
+
+func (m *Module) Jobs() []queue.Job {
+	return nil
+}
+`))
+	assert.Error(t, AddToModule(dir, "Jobs", "goravel/modules/blog/jobs", "&jobs.Notify{}"))
+}
+
+func TestModules_Failures(t *testing.T) {
+	bootstrapDir := support.Config.Paths.Bootstrap
+	appFile := filepath.Join(bootstrapDir, "app.go")
+	modulesFile := filepath.Join(bootstrapDir, "modules.go")
+	defer func() {
+		assert.NoError(t, supportfile.Remove(bootstrapDir))
+	}()
+
+	// Without bootstrap/app.go there is nothing to wire.
+	assert.Error(t, InitModules())
+	assert.False(t, supportfile.Exists(modulesFile))
+
+	// A file that is not Go cannot be edited, and no modules.go is left behind.
+	assert.NoError(t, supportfile.PutContent(appFile, "package bootstrap\n\nfunc Boot() { return foundation.Setup().Start( }\n"))
+	assert.Error(t, InitModules())
+	assert.False(t, supportfile.Exists(modulesFile))
+
+	// AddModule creates modules.go and wires it when neither exists.
+	assert.NoError(t, supportfile.PutContent(appFile, `package bootstrap
+
+import (
+	contractsfoundation "github.com/gradii/framework/contracts/foundation"
+	"github.com/gradii/framework/foundation"
+)
+
+func Boot() contractsfoundation.Application {
+	return foundation.Setup().Start()
+}
+`))
+	assert.NoError(t, AddModule("goravel/modules/blog", "&blog.Module{}"))
+	assert.True(t, supportfile.Contain(appFile, "WithModules(Modules)"))
+	assert.True(t, supportfile.Contain(modulesFile, "&blog.Module{},"))
+}
+
+func TestAddToModule_Failures(t *testing.T) {
+	defer func() {
+		assert.NoError(t, supportfile.Remove("modules"))
+	}()
+	add := func(dir string) error {
+		return AddToModule(dir, "Jobs", "goravel/"+dir+"/jobs", "&jobs.Notify{}")
+	}
+
+	// The directory name is not a valid glob pattern.
+	assert.ErrorIs(t, add("modules/[blog"), filepath.ErrBadPattern)
+
+	// Test files are skipped, so their Name() does not make a module.
+	assert.NoError(t, supportfile.PutContent("modules/tested/module_test.go", `package tested
+
+type Module struct{}
+
+func (m *Module) Name() string {
+	return "tested"
+}
+`))
+	assert.ErrorIs(t, add("modules/tested"), errors.PackageModuleStructNotFound)
+
+	// Only methods of a plain named type are considered.
+	assert.NoError(t, supportfile.PutContent("modules/generic/module.go", `package generic
+
+type Module[T any] struct{}
+
+func (m *Module[T]) Name() string {
+	return "generic"
+}
+`))
+	assert.ErrorIs(t, add("modules/generic"), errors.PackageModuleStructNotFound)
+
+	// A file that does not parse stops the search.
+	assert.NoError(t, supportfile.PutContent("modules/broken/module.go", "package broken\n\nfunc (m *Module) Name( {\n"))
+	assert.Error(t, add("modules/broken"))
+}
+
+func TestAddToModule_AliasedImport(t *testing.T) {
+	dir := "modules/blog"
+	moduleFile := filepath.Join(dir, "module.go")
+	defer func() {
+		assert.NoError(t, supportfile.Remove("modules"))
+	}()
+
+	assert.NoError(t, supportfile.PutContent(moduleFile, `package blog
+
+type Module struct{}
+
+func (m *Module) Name() string {
+	return "blog"
+}
+`))
+	assert.NoError(t, AddToModule(dir, "Jobs", "blogjobs goravel/modules/blog/jobs", "&blogjobs.Notify{}"))
+
+	content, err := supportfile.GetContent(moduleFile)
+	assert.NoError(t, err)
+	assert.Equal(t, `package blog
+
+import (
+	"github.com/gradii/framework/contracts/queue"
+
+	blogjobs "goravel/modules/blog/jobs"
+)
+
+type Module struct{}
+
+func (m *Module) Name() string {
+	return "blog"
+}
+
+func (m *Module) Jobs() []queue.Job {
+	return []queue.Job{
+		&blogjobs.Notify{},
+	}
+}
+`, content)
+}
+
+func TestAddToModule_ReadOnlyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes read-only files")
+	}
+
+	dir := "modules/blog"
+	moduleFile := filepath.Join(dir, "module.go")
+	source := "package blog\n\ntype Module struct{}\n\nfunc (m *Module) Name() string {\n\treturn \"blog\"\n}\n"
+	defer func() {
+		assert.NoError(t, os.Chmod(moduleFile, 0o644))
+		assert.NoError(t, supportfile.Remove("modules"))
+	}()
+
+	assert.NoError(t, supportfile.PutContent(moduleFile, source))
+	assert.NoError(t, os.Chmod(moduleFile, 0o444))
+
+	assert.Error(t, AddToModule(dir, "Jobs", "goravel/modules/blog/jobs", "&jobs.Notify{}"))
+	content, err := supportfile.GetContent(moduleFile)
+	assert.NoError(t, err)
+	assert.Equal(t, source, content)
 }

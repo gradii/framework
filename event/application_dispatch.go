@@ -22,37 +22,51 @@ var (
 	dispatchModeTask     = dispatchMode{requireListeners: true, stopOnError: true}
 )
 
-// Dispatch fires an event and calls all the listeners registered for it, both
-// the ones registered on the event itself and the ones registered on a matching
-// wildcard pattern. Every listener runs, the returned result carries the errors
-// of the ones that failed.
-func (app *Application) Dispatch(evt any, args ...[]event.Arg) event.Result {
+// Dispatch fires the event value and calls every listener registered under its
+// name, both the ones registered on the event itself and the ones registered on
+// a matching wildcard pattern. Every listener runs, the returned result carries
+// the errors of the ones that failed.
+func (app *Application) Dispatch(evt event.Event, args ...[]event.Arg) event.Result {
 	name, err := getEventName(evt)
 	if err != nil {
 		return newResult([]error{err})
 	}
 
-	// The payload is optional, but only one is ever used, so a second one is a
-	// mistake rather than something to silently drop.
-	if len(args) > 1 {
-		return newResult([]error{errors.EventTooManyPayloads.Args(name, len(args))})
+	return newResult(dispatch(app.queue, app.fake, evt, name, app.prepareListeners(name), firstArgs(args), dispatchModeDispatch))
+}
+
+// DispatchName fires the event registered under name, for the events that carry
+// no value. Its listeners receive the name and args unchanged.
+func (app *Application) DispatchName(name string, args ...[]event.Arg) event.Result {
+	if name == "" {
+		return newResult([]error{errors.EventNameEmpty})
 	}
 
-	var payload []event.Arg
-	if len(args) > 0 {
-		payload = args[0]
+	return newResult(dispatch(app.queue, app.fake, nil, name, app.prepareListeners(name), firstArgs(args), dispatchModeDispatch))
+}
+
+// firstArgs takes the payload of a variadic Dispatch, at most one slice is used,
+// the trade-off queue.Job makes.
+func firstArgs(args [][]event.Arg) []event.Arg {
+	if len(args) == 0 {
+		return nil
 	}
 
-	return newResult(dispatch(app.queue, evt, name, app.prepareListeners(name), payload, dispatchModeDispatch))
+	return args[0]
 }
 
 // dispatch is the single pipeline behind both Dispatch and the deprecated Task.
 // The listeners are snapshotted by the caller, so a listener registering another
-// listener only affects later dispatches.
-func dispatch(queue contractsqueue.Queue, evt any, eventName string, listeners []*listener, args []event.Arg, mode dispatchMode) []error {
+// listener only affects later dispatches. A faked event is recorded instead,
+// whichever entry point dispatched it.
+func dispatch(queue contractsqueue.Queue, fake *Fake, evt event.Event, eventName string, listeners []*listener, args []event.Arg, mode dispatchMode) []error {
+	if fake.record(evt, eventName, args) {
+		return nil
+	}
+
 	if len(listeners) == 0 {
 		if mode.requireListeners {
-			return []error{errors.EventListenerNotBind.Args(evt)}
+			return []error{errors.EventListenerNotBind.Args(dispatchedValue(eventName, evt))}
 		}
 
 		// Without a listener there is nothing to prepare the payload for, so the
@@ -62,8 +76,8 @@ func dispatch(queue contractsqueue.Queue, evt any, eventName string, listeners [
 
 	// An event.Event prepares its own payload before the listeners see it, the
 	// behaviour the deprecated Task has always had.
-	if e, ok := evt.(event.Event); ok {
-		handled, err := handleEvent(e, eventName, args)
+	if evt != nil {
+		handled, err := handleEvent(evt, eventName, args)
 		if err != nil {
 			return []error{err}
 		}
@@ -99,12 +113,18 @@ func handleEvent(e event.Event, eventName string, args []event.Arg) (handled []e
 
 // callListener runs a single listener, a panicking listener fails on its own
 // without breaking the rest of the dispatch.
-func callListener(queue contractsqueue.Queue, l *listener, eventName string, evt any, args []event.Arg) (err error) {
+func callListener(queue contractsqueue.Queue, l *listener, eventName string, evt event.Event, args []event.Arg) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = errors.EventListenerPanic.Args(eventName, r)
 		}
 	}()
+
+	// A listener only sees a value when its registration named one, and a
+	// wildcard pattern names no event at all.
+	if l.wildcard || l.bound == nil {
+		evt = nil
+	}
 
 	var options event.Queue
 	if l.queueOptions != nil {
@@ -112,13 +132,12 @@ func callListener(queue contractsqueue.Queue, l *listener, eventName string, evt
 	}
 
 	if l.job != nil && options.Enable {
-		return dispatchToQueue(queue, l.job, options, queueArgs(eventName, args))
-	}
+		queued, err := queueArgs(eventName, evt, args)
+		if err != nil {
+			return err
+		}
 
-	// Wildcard listeners are registered on a pattern rather than on an event, so
-	// they receive the name of the event that matched.
-	if l.wildcard {
-		return l.handle(eventName, eventName, args)
+		return dispatchToQueue(queue, l.job, options, queued)
 	}
 
 	return l.handle(eventName, evt, args)

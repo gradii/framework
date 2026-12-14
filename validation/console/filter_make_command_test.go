@@ -93,12 +93,13 @@ func Filters() []validation.Filter {
 func TestFilterMakeCommand(t *testing.T) {
 	filterMakeCommand := &FilterMakeCommand{}
 	mockContext := mocksconsole.NewContext(t)
-	mockContext.EXPECT().Argument(0).Return("").Once()
+	mockContext.EXPECT().Arguments().Return([]string{""}).Once()
 	mockContext.EXPECT().Ask("Enter the filter name", mock.Anything).Return("", errors.New("the filter name cannot be empty")).Once()
 	mockContext.EXPECT().Error("the filter name cannot be empty").Once()
 	assert.NoError(t, filterMakeCommand.Handle(mockContext))
 
-	mockContext.EXPECT().Argument(0).Return("Uppercase").Once()
+	mockContext.EXPECT().Arguments().Return([]string{"Uppercase"}).Once()
+	mockContext.EXPECT().Option("module").Return("").Once()
 	mockContext.EXPECT().OptionBool("force").Return(false).Once()
 	mockContext.EXPECT().Success("Filter created successfully").Once()
 	mockContext.EXPECT().Error(mock.MatchedBy(func(msg string) bool {
@@ -107,12 +108,14 @@ func TestFilterMakeCommand(t *testing.T) {
 	assert.NoError(t, filterMakeCommand.Handle(mockContext))
 	assert.True(t, file.Exists("app/filters/uppercase.go"))
 
-	mockContext.On("Argument", 0).Return("Uppercase").Once()
+	mockContext.On("Arguments").Return([]string{"Uppercase"}).Once()
+	mockContext.EXPECT().Option("module").Return("").Once()
 	mockContext.On("OptionBool", "force").Return(false).Once()
 	mockContext.EXPECT().Error("the filter already exists. Use the --force or -f flag to overwrite").Once()
 	assert.NoError(t, filterMakeCommand.Handle(mockContext))
 
-	mockContext.EXPECT().Argument(0).Return("User/Phone").Once()
+	mockContext.EXPECT().Arguments().Return([]string{"User/Phone"}).Once()
+	mockContext.EXPECT().Option("module").Return("").Once()
 	mockContext.EXPECT().OptionBool("force").Return(false).Once()
 	mockContext.EXPECT().Success("Filter created successfully").Once()
 	mockContext.EXPECT().Success("Filter registered successfully").Once()
@@ -182,7 +185,8 @@ func TestFilterMakeCommand_WithBootstrapSetup(t *testing.T) {
 			// Setup mock context
 			filterMakeCommand := &FilterMakeCommand{}
 			mockContext := mocksconsole.NewContext(t)
-			mockContext.EXPECT().Argument(0).Return(tt.filterName).Once()
+			mockContext.EXPECT().Arguments().Return([]string{tt.filterName}).Once()
+			mockContext.EXPECT().Option("module").Return("").Once()
 			mockContext.EXPECT().OptionBool("force").Return(false).Once()
 			mockContext.EXPECT().Success("Filter created successfully").Once()
 
@@ -260,7 +264,8 @@ func TestFilterMakeCommand_WithNonBootstrapSetup(t *testing.T) {
 			// Setup mock context
 			filterMakeCommand := &FilterMakeCommand{}
 			mockContext := mocksconsole.NewContext(t)
-			mockContext.EXPECT().Argument(0).Return(tt.filterName).Once()
+			mockContext.EXPECT().Arguments().Return([]string{tt.filterName}).Once()
+			mockContext.EXPECT().Option("module").Return("").Once()
 			mockContext.EXPECT().OptionBool("force").Return(false).Once()
 			mockContext.EXPECT().Success("Filter created successfully").Once()
 
@@ -319,7 +324,8 @@ func TestFilterMakeCommand_RegistrationError(t *testing.T) {
 		// Setup mock context
 		filterMakeCommand := &FilterMakeCommand{}
 		mockContext := mocksconsole.NewContext(t)
-		mockContext.EXPECT().Argument(0).Return("FailFilter").Once()
+		mockContext.EXPECT().Arguments().Return([]string{"FailFilter"}).Once()
+		mockContext.EXPECT().Option("module").Return("").Once()
 		mockContext.EXPECT().OptionBool("force").Return(false).Once()
 		mockContext.EXPECT().Success("Filter created successfully").Once()
 		mockContext.EXPECT().Error(mock.MatchedBy(func(msg string) bool {
@@ -344,7 +350,8 @@ func TestFilterMakeCommand_RegistrationError(t *testing.T) {
 		// Setup mock context
 		filterMakeCommand := &FilterMakeCommand{}
 		mockContext := mocksconsole.NewContext(t)
-		mockContext.EXPECT().Argument(0).Return("ErrorFilter").Once()
+		mockContext.EXPECT().Arguments().Return([]string{"ErrorFilter"}).Once()
+		mockContext.EXPECT().Option("module").Return("").Once()
 		mockContext.EXPECT().OptionBool("force").Return(false).Once()
 		mockContext.EXPECT().Success("Filter created successfully").Once()
 		mockContext.EXPECT().Error(mock.MatchedBy(func(msg string) bool {
@@ -354,4 +361,50 @@ func TestFilterMakeCommand_RegistrationError(t *testing.T) {
 		// Execute command
 		assert.NoError(t, filterMakeCommand.Handle(mockContext))
 	})
+}
+
+func TestFilterMakeCommand_MultipleNames(t *testing.T) {
+	filterMakeCommand := &FilterMakeCommand{}
+	mockContext := mocksconsole.NewContext(t)
+	defer func() {
+		assert.NoError(t, file.Remove("app"))
+	}()
+
+	assert.NoError(t, file.PutContent("app/providers/validation_service_provider.go", filterValidationServiceProvider))
+
+	mockContext.EXPECT().Arguments().Return([]string{"Uppercase", "Lowercase"}).Once()
+	mockContext.EXPECT().Option("module").Return("").Times(2)
+	mockContext.EXPECT().OptionBool("force").Return(false).Times(2)
+	mockContext.EXPECT().Success("Filter created successfully").Times(2)
+	mockContext.EXPECT().Success("Filter registered successfully").Times(2)
+	assert.NoError(t, filterMakeCommand.Handle(mockContext))
+
+	assert.FileExists(t, "app/filters/uppercase.go")
+	assert.FileExists(t, "app/filters/lowercase.go")
+	assert.True(t, file.Contain("app/providers/validation_service_provider.go", "&filters.Uppercase{}"))
+	assert.True(t, file.Contain("app/providers/validation_service_provider.go", "&filters.Lowercase{}"))
+}
+
+// TestFilterMakeCommand_MultipleNamesPartialFailure covers a failure in the
+// registration step: the filter is written but never registered, and the next
+// name is still processed.
+func TestFilterMakeCommand_MultipleNamesPartialFailure(t *testing.T) {
+	defer func() {
+		assert.NoError(t, file.Remove("app"))
+	}()
+
+	filterMakeCommand := &FilterMakeCommand{}
+	mockContext := mocksconsole.NewContext(t)
+
+	mockContext.EXPECT().Arguments().Return([]string{"Uppercase", "Lowercase"}).Once()
+	mockContext.EXPECT().Option("module").Return("").Times(2)
+	mockContext.EXPECT().OptionBool("force").Return(false).Times(2)
+	mockContext.EXPECT().Success("Filter created successfully").Times(2)
+	mockContext.EXPECT().Error(mock.MatchedBy(func(msg string) bool {
+		return strings.Contains(msg, "filter register failed:")
+	})).Times(2)
+	assert.NoError(t, filterMakeCommand.Handle(mockContext))
+
+	assert.FileExists(t, "app/filters/uppercase.go")
+	assert.FileExists(t, "app/filters/lowercase.go")
 }
