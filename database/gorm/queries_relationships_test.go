@@ -2,12 +2,15 @@ package gorm
 
 import (
 	"context"
+	"database/sql/driver"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	contractsdatabase "github.com/gradii/framework/contracts/database"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	"github.com/gradii/framework/database/orm/morphmap"
 	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/errors"
 )
@@ -175,9 +178,23 @@ func TestMorphFamilyQueueing(t *testing.T) {
 }
 
 func TestHasMorphEmptyTypesError(t *testing.T) {
-	q := newRelQuery(t)
-	got := toQuery(q.HasMorph("X", nil))
-	assert.True(t, errors.Is(got.err(), errors.OrmRelationMorphTypesEmpty))
+	// Mirror QueriesRelationships::hasMorph (QueriesRelationships.php:250-272): relation resolution
+	// runs first, and an empty types list (`nil` or `[]any{}`) compiles `where 0 <operator> <count>`.
+	hasQuery := toQuery(newRelQueryWith(t, &morphImage{}).HasMorph("Imageable", nil))
+	sqlStr, bindings, err := hasQuery.compileSelect()
+	require.NoError(t, err)
+	assert.Equal(t, `select * from "morph_images" where 0 >= ?`, sqlStr)
+	assert.Equal(t, []any{1}, bindings)
+
+	doesntHaveQuery := toQuery(newRelQueryWith(t, &morphImage{}).DoesntHaveMorph("Imageable", []any{}))
+	sqlStr, bindings, err = doesntHaveQuery.compileSelect()
+	require.NoError(t, err)
+	assert.Equal(t, `select * from "morph_images" where 0 < ?`, sqlStr)
+	assert.Equal(t, []any{1}, bindings)
+
+	invalidRelQuery := toQuery(newRelQueryWith(t, &morphImage{}).HasMorph("Nonexistent", nil))
+	_, _, err = invalidRelQuery.compileSelect()
+	require.Error(t, err)
 }
 
 func TestHasMorphInvalidArgError(t *testing.T) {
@@ -481,4 +498,245 @@ func TestFresh(t *testing.T) {
 	assert.Equal(t, q.writer, fresh.writer)
 	assert.Equal(t, q.tx, fresh.tx)
 	assert.Nil(t, fresh.model)
+}
+
+// --- renderHasNested / MorphTo dotted existence parity ---------------------
+
+type qrNestedParent struct {
+	ID        uint64 `gorm:"column:id;primaryKey"`
+	FooID     uint64 `gorm:"column:foo_id"`
+	MorphType string `gorm:"column:morph_type"`
+	MorphID   uint64 `gorm:"column:morph_id"`
+}
+
+func (qrNestedParent) TableName() string { return "qr_parents" }
+
+func (qrNestedParent) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Foo":   contractsorm.BelongsTo{Related: &qrNestedFoo{}, ForeignKey: "foo_id", OwnerKey: "id"},
+		"Morph": contractsorm.MorphTo{Name: "morph", TypeColumn: "morph_type", IDColumn: "morph_id"},
+	}
+}
+
+type qrNestedFoo struct {
+	ID        uint64 `gorm:"column:id;primaryKey"`
+	MorphType string `gorm:"column:morph_type"`
+	MorphID   uint64 `gorm:"column:morph_id"`
+}
+
+func (qrNestedFoo) TableName() string { return "qr_foos" }
+
+func (qrNestedFoo) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Morph": contractsorm.MorphTo{Name: "morph", TypeColumn: "morph_type", IDColumn: "morph_id"},
+		"Bar":   contractsorm.HasMany{Related: &qrNestedBaz{}, ForeignKey: "foo_id"},
+	}
+}
+
+type qrMorphTypeA struct {
+	ID uint64 `gorm:"column:id;primaryKey"`
+}
+
+func (qrMorphTypeA) TableName() string { return "qr_type_as" }
+
+func (qrMorphTypeA) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Baz": contractsorm.HasMany{Related: &qrNestedBaz{}, ForeignKey: "type_a_id"},
+	}
+}
+
+type qrMorphTypeB struct {
+	ID uint64 `gorm:"column:id;primaryKey"`
+}
+
+func (qrMorphTypeB) TableName() string { return "qr_type_bs" }
+
+func (qrMorphTypeB) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Baz": contractsorm.HasMany{Related: &qrNestedBaz{}, ForeignKey: "type_b_id"},
+	}
+}
+
+type qrNestedBaz struct {
+	ID      uint64 `gorm:"column:id;primaryKey"`
+	FooID   uint64 `gorm:"column:foo_id"`
+	TypeAID uint64 `gorm:"column:type_a_id"`
+	TypeBID uint64 `gorm:"column:type_b_id"`
+	Title   string `gorm:"column:title"`
+}
+
+func (qrNestedBaz) TableName() string { return "qr_bazs" }
+
+func (qrNestedBaz) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Bam": contractsorm.HasMany{Related: &qrNestedBam{}, ForeignKey: "baz_id"},
+	}
+}
+
+type qrNestedBam struct {
+	ID    uint64 `gorm:"column:id;primaryKey"`
+	BazID uint64 `gorm:"column:baz_id"`
+	Code  string `gorm:"column:code"`
+}
+
+func (qrNestedBam) TableName() string { return "qr_bams" }
+
+func registerQrMorphTypes(t *testing.T) {
+	t.Helper()
+	morphmap.Reset()
+	t.Cleanup(morphmap.Reset)
+	morphmap.Register(map[string]any{
+		"type_a": &qrMorphTypeA{},
+		"type_b": &qrMorphTypeB{},
+	})
+}
+
+func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
+	registerQrMorphTypes(t)
+
+	orGroupedCb := func(q contractsorm.Query) contractsorm.Query {
+		return q.Where("title", "alpha").OrWhere("title", "beta")
+	}
+
+	cases := []struct {
+		name     string
+		table    string
+		build    func(contractsorm.Query) contractsorm.Query
+		sql      string
+		bindings []any
+	}{
+		{
+			name:  "Has morph.baz across multiple morph types",
+			table: `from "qr_parents"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.Has("Morph.Baz")
+			},
+			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id"))))`,
+			bindings: []any{"type_a", "type_b"},
+		},
+		{
+			name:  "Has morph.baz.bam across multiple morph types",
+			table: `from "qr_parents"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.Has("Morph.Baz.Bam")
+			},
+			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id" and exists (select * from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id")))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id" and exists (select * from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id")))))`,
+			bindings: []any{"type_a", "type_b"},
+		},
+		{
+			name:  "Has morph.baz >= 2 across multiple morph types without slice mutation bug",
+			table: `from "qr_parents"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.Has("Morph.Baz", ">=", 2)
+			},
+			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and (select count(*) from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id") >= 2)) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and (select count(*) from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id") >= 2)))`,
+			bindings: []any{"type_a", "type_b"},
+		},
+		{
+			name:  "Has morph.baz.bam >= 2 across multiple morph types",
+			table: `from "qr_parents"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.Has("Morph.Baz.Bam", ">=", 2)
+			},
+			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id" and (select count(*) from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id") >= 2))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id" and (select count(*) from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id") >= 2))))`,
+			bindings: []any{"type_a", "type_b"},
+		},
+		{
+			name:  "DoesntHave morph.baz negates outer morph alternatives and keeps null fallback",
+			table: `from "qr_parents"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.DoesntHave("Morph.Baz")
+			},
+			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and not exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_parents"."morph_type" = ? and not exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id"))) or "qr_parents"."morph_type" is null)`,
+			bindings: []any{"type_a", "type_b"},
+		},
+		{
+			name:  "Has foo.morph auto-discovers morph types on intermediate model",
+			table: `from "qr_foos"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.Has("Foo.Morph")
+			},
+			sql:      `select * from "qr_parents" where exists (select * from "qr_foos" where "qr_parents"."foo_id" = "qr_foos"."id" and (("qr_foos"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_foos"."morph_id" = "qr_type_as"."id")) or ("qr_foos"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_foos"."morph_id" = "qr_type_bs"."id"))))`,
+			bindings: []any{"type_a", "type_b"},
+		},
+		{
+			name:  "DoesntHave foo.morph.baz negates outer foo while keeping inner morph positive",
+			table: `from "qr_foos"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.DoesntHave("Foo.Morph.Baz")
+			},
+			sql:      `select * from "qr_parents" where not exists (select * from "qr_foos" where "qr_parents"."foo_id" = "qr_foos"."id" and (("qr_foos"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_foos"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_foos"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_foos"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id")))))`,
+			bindings: []any{"type_a", "type_b"},
+		},
+		{
+			name:  "WhereHas morph.baz groups OrWhere inside leaf callback per morph type",
+			table: `from "qr_parents"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.WhereHas("Morph.Baz", orGroupedCb)
+			},
+			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id" and ("title" = ? or "title" = ?)))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id" and ("title" = ? or "title" = ?)))))`,
+			bindings: []any{"type_a", "alpha", "beta", "type_b", "alpha", "beta"},
+		},
+		{
+			name:  "OrHas morph.baz preserves outer or conjunction",
+			table: `from "qr_parents"`,
+			build: func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("id", 7).OrHas("Morph.Baz")
+			},
+			sql:      `select * from "qr_parents" where "id" = ? or (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id"))))`,
+			bindings: []any{7, "type_a", "type_b"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q, recorder := newRecordingRelQuery(t, &qrNestedParent{})
+			recorder.returnRows(tc.table, []string{"morph_type"},
+				[]driver.Value{"type_a"},
+				[]driver.Value{"type_b"},
+			)
+
+			built := toQuery(tc.build(q))
+			for range 2 {
+				sql, bindings, err := built.compileSelect()
+				require.NoError(t, err)
+				assert.Equal(t, tc.sql, sql)
+				assert.Equal(t, tc.bindings, bindings)
+			}
+		})
+	}
+}
+
+func TestHasNested_MalformedDottedPathsErrorEvenOnEmptyMorphTable(t *testing.T) {
+	registerQrMorphTypes(t)
+
+	malformed := []string{
+		"Foo.",
+		"Morph.",
+		".Foo",
+		"Foo..Bar",
+		"Morph..Baz",
+		".",
+		"",
+	}
+
+	for _, path := range malformed {
+		t.Run("path="+path, func(t *testing.T) {
+			// No canned rows are registered on recorder, so any morph-type pluck sees an empty table.
+			q, recorder := newRecordingRelQuery(t, &qrNestedParent{})
+			built := toQuery(q.Has(path))
+
+			_, _, err := built.compileSelect()
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, errors.OrmQueryEmptyRelation), "expected OrmQueryEmptyRelation for %q, got %v", path, err)
+			assert.Equal(t, 0, recorder.count(), "malformed relation path %q must fail before querying distinct morph types", path)
+		})
+	}
+
+	// Contrast: a well-formed dotted morph path on an empty morph table emits Laravel's `where 0 >= ?`.
+	q, _ := newRecordingRelQuery(t, &qrNestedParent{})
+	sql, bindings, err := toQuery(q.Has("Morph.Baz")).compileSelect()
+	require.NoError(t, err)
+	assert.Equal(t, `select * from "qr_parents" where 0 >= ?`, sql)
+	assert.Equal(t, []any{1}, bindings)
 }

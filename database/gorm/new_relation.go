@@ -39,22 +39,27 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 		return r.guardedRelation(err, parent, relation)
 	}
 
+	base := r.forTarget(parent)
+	if r.err() == nil && base.err() != nil {
+		return r.guardedRelation(base.err(), parent, relation)
+	}
+
 	var built contractsorm.Query
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany:
-		built = r.newHasOneOrManyQuery(parent, desc)
+		built = base.newHasOneOrManyQuery(parent, desc)
 	case relKindBelongsTo:
-		built = r.newBelongsToQuery(parent, desc)
+		built = base.newBelongsToQuery(parent, desc)
 	case relKindMorphOne, relKindMorphMany:
-		built = r.newMorphOneOrManyQuery(parent, desc)
+		built = base.newMorphOneOrManyQuery(parent, desc)
 	case relKindMorphTo:
-		built = r.newMorphToQuery(parent, desc)
+		built = base.newMorphToQuery(parent, desc)
 	case relKindMany2Many:
-		built = r.newMany2ManyQuery(parent, desc, false)
+		built = base.newMany2ManyQuery(parent, desc, false)
 	case relKindMorphToMany:
-		built = r.newMany2ManyQuery(parent, desc, true)
+		built = base.newMany2ManyQuery(parent, desc, true)
 	case relKindHasOneThrough, relKindHasManyThrough:
-		built = r.newThroughQuery(parent, desc)
+		built = base.newThroughQuery(parent, desc)
 	default:
 		return r.guardedRelation(errors.OrmRelationUnsupported.Args(relation, fmt.Sprintf("%T", parent), fmt.Sprintf("kind=%d", desc.Kind)), parent, relation)
 	}
@@ -64,7 +69,7 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 		built = desc.OnQuery(built)
 	}
 	if b, ok := built.(*OrmBuilder); ok && b.oneOfMany() != nil {
-		if err := r.applyOneOfManyToReadPath(b, parent, desc); err != nil {
+		if err := b.applyOneOfManyToReadPath(b, parent, desc); err != nil {
 			return r.guardedRelation(err, parent, relation)
 		}
 	}
@@ -352,15 +357,16 @@ func (r *OrmBuilder) newMany2ManyQuery(parent any, desc *relationDescriptor, isM
 		return r.guardedQuery(err)
 	}
 
-	q := r.relatedQuery(desc.RelatedModel).
-		Join(r.tableRef(pivotTable)+" ON "+
-			r.ident(pivotTable, desc.PivotRelatedRef.ForeignColumn)+" = "+
-			r.ident(relatedTable, desc.PivotRelatedRef.PrimaryColumn)).
-		WhereRaw(r.ident(pivotTable, desc.PivotParentRef.ForeignColumn)+" = ?", parentVal)
+	rq := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)
+	q := rq.
+		Join(rq.tableRef(pivotTable)+" ON "+
+			rq.ident(pivotTable, desc.PivotRelatedRef.ForeignColumn)+" = "+
+			rq.ident(relatedTable, desc.PivotRelatedRef.PrimaryColumn)).
+		WhereRaw(rq.ident(pivotTable, desc.PivotParentRef.ForeignColumn)+" = ?", parentVal)
 	if isMorph {
-		q = q.WhereRaw(r.ident(pivotTable, desc.MorphTypeColumn)+" = ?", desc.MorphValue)
+		q = q.WhereRaw(rq.ident(pivotTable, desc.MorphTypeColumn)+" = ?", desc.MorphValue)
 	}
-	built := applyOnPivotQueryToQuery(r.queryGrammar, q, desc)
+	built := applyOnPivotQueryToQuery(rq.queryGrammar, q, desc)
 	// Remember the pivot relation's shape so every read over it renders Laravel's relation read
 	// shape: the select wears the related table's columns plus the pivot columns aliased
 	// pivot_<column> (BelongsToMany::shouldSelect, installed by get()/first()/cursor/ and by
@@ -392,9 +398,10 @@ func (r *OrmBuilder) newThroughQuery(parent any, desc *relationDescriptor) contr
 	if err != nil {
 		return r.guardedQuery(err)
 	}
-	built := r.relatedQuery(desc.RelatedModel).
-		Join(r.throughJoinFragment(desc)).
-		WhereRaw(r.ident(desc.ThroughTable, desc.FirstKey)+" = ?", parentVal)
+	rq := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)
+	built := rq.
+		Join(rq.throughJoinFragment(desc)).
+		WhereRaw(rq.ident(desc.ThroughTable, desc.FirstKey)+" = ?", parentVal)
 	// Remember the through relation's shape so the model-row reads rewrite their select list the
 	// way HasOneOrManyThrough::shouldSelect does: the related table's columns plus the through key
 	// aliased as laravel_through_key, so the joined through row's same-named columns cannot
@@ -412,12 +419,21 @@ func (r *OrmBuilder) newThroughQuery(parent any, desc *relationDescriptor) contr
 
 // --- helpers ---------------------------------------------------------------
 
-// relatedQuery returns a fresh OrmBuilder bound to the given related model, sharing connection /
-// config / context with the receiver. Subsequent unqualified Where("col", v) calls default to
-// the related table's column space.
+// relatedQuery returns a fresh OrmBuilder bound to the given related model, inheriting the
+// receiver's connection / config / context when the related model declares no Connection() of its
+// own and switching onto the related model's declared connection when it does — mirroring
+// Eloquent's HasRelationships::newRelatedInstance and MorphTo::createModelByType. Subsequent
+// unqualified Where("col", v) calls default to the related table's column space.
 func (r *OrmBuilder) relatedQuery(related any) contractsorm.Query {
 	q := r.fresh()
-	return q.Model(related)
+	if err := r.err(); err != nil {
+		q.withError(err)
+	}
+	if related == nil {
+		return q
+	}
+
+	return q.Model(related).(*OrmBuilder).bindConnection()
 }
 
 // guardedQuery returns a fresh OrmBuilder that reports err from whichever terminal runs on it, without a
@@ -429,7 +445,12 @@ func (r *OrmBuilder) guardedQuery(err error) contractsorm.Query {
 // zeroRowQuery returns an OrmBuilder whose Get/First yields no rows: the WHERE evaluates to the
 // guaranteed-false `1 = 0`, so a read still executes that one statement and matches nothing.
 func (r *OrmBuilder) zeroRowQuery() contractsorm.Query {
-	return r.fresh().WhereRaw("1 = 0")
+	q := r.fresh()
+	if err := r.err(); err != nil {
+		q.withError(err)
+	}
+
+	return q.WhereRaw("1 = 0")
 }
 
 // readParentColumn reads the value of the given DB column from parent via GORM's parsed schema.

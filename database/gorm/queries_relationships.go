@@ -554,17 +554,15 @@ func (r *OrmBuilder) queueRelationExistence(relation string, args []any, conjunc
 }
 
 func (r *OrmBuilder) queueMorphExistence(relation string, types []any, args []any, conjunction string, doesntHave bool) contractsorm.Query {
-	if len(types) == 0 {
-		return r.withError(errors.OrmRelationMorphTypesEmpty)
-	}
-
 	// A lone "*" is Laravel's auto-discovery marker: hasMorph compares `$types === ['*']` and
 	// reads the morph values from the parent table itself. The marker is consumed here; the values
 	// are resolved when the clause compiles.
 	morphAuto := false
-	if marker, ok := types[0].(string); ok && marker == "*" && len(types) == 1 {
-		morphAuto = true
-		types = nil
+	if len(types) == 1 {
+		if marker, ok := types[0].(string); ok && marker == "*" {
+			morphAuto = true
+			types = nil
+		}
 	}
 
 	cb, mcb, op, count, err := parseMorphRelationArgs(args)
@@ -586,6 +584,7 @@ func (r *OrmBuilder) queueMorphExistence(relation string, types []any, args []an
 		morphTypes:    types,
 		morphCallback: mcb,
 		morphAuto:     morphAuto,
+		morphExplicit: true,
 	}})
 
 	return r
@@ -1247,8 +1246,12 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 		return errors.OrmQueryEmptyRelation
 	}
 
-	if item.morphAuto || len(item.morphTypes) > 0 {
+	if item.morphAuto || item.morphExplicit || len(item.morphTypes) > 0 {
 		return r.applyMorphRelation(builder, parent, item, boolean, scope)
+	}
+
+	if strings.Contains(item.relation, ".") {
+		return r.renderHasNested(builder, parent, item, boolean, scope)
 	}
 
 	desc, err := relations.ResolveRelation(parent, item.relation)
@@ -1265,19 +1268,6 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 		return r.applyMorphRelation(builder, parent, item, boolean, scope)
 	}
 
-	// hasNested always renders the first segment as a plain exists - not exists for the doesntHave
-	// shape (operator "<", count 1) - and hands the caller's operator/count to the final segment, so
-	// a dotted chain keeps its count comparison on the leaf.
-	leafOperator, leafCount := item.operator, item.count
-	outerOperator, outerCount := item.operator, item.count
-	if desc.Nested != nil {
-		outerOperator, outerCount = ">=", 1
-		if item.operator == "<" && item.count == 1 {
-			outerOperator = "<"
-			leafOperator, leafCount = ">=", 1
-		}
-	}
-
 	// A builder that is itself a self-aliased existence level - a whereHas callback's query inside
 	// getRelationExistenceQueryForSelfRelation, whose model's table was renamed to the alias -
 	// correlates its own existence clauses to the alias, and its from string is the aliased one, so a
@@ -1290,7 +1280,7 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
 	}
 
-	inner, _, err := r.compileExistenceSubqueryIn(desc, item.callback, parentFrom, parentQualifier, leafOperator, leafCount)
+	inner, _, err := r.compileExistenceSubqueryIn(desc, item.callback, parentFrom, parentQualifier, item.operator, item.count)
 	if err != nil {
 		return err
 	}
@@ -1298,7 +1288,61 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 		return nil
 	}
 
-	return applyExistenceClause(builder, inner, outerOperator, outerCount, boolean)
+	return applyExistenceClause(builder, inner, item.operator, item.count, boolean)
+}
+
+// renderHasNested mirrors Laravel's QueriesRelationships::hasNested (QueriesRelationships.php:88-118):
+// every dotted path ("foo.bar", "morph.baz", "morph.baz.bam", "foo.morph", "foo.morph.baz", ...)
+// expands recursively into outer whereHas levels (or a negated outer has when doesntHave is `< 1`)
+// with the caller's callback, operator and count bound at the final segment.
+//
+// Each recursive closure indexes an immutable slice of the remaining segments rather than mutating a
+// shared slice across calls, so a MorphTo level that invokes its callback once per morph type
+// re-runs the full remaining chain cleanly for every count (avoiding PHP's $count === 1 reset guard).
+func (r *OrmBuilder) renderHasNested(builder *querybuilder.Builder, parent any, item relationExistence, boolean string, scope deferredWhereScope) error {
+	segments := strings.Split(item.relation, ".")
+	if slices.Contains(segments, "") {
+		_, err := relations.ResolveRelation(parent, "")
+		return err
+	}
+
+	doesntHave := item.operator == "<" && item.count == 1
+	outerOp := ">="
+	if doesntHave {
+		outerOp = "<"
+	}
+	leafOp, leafCount := item.operator, item.count
+	if doesntHave {
+		leafOp, leafCount = ">=", 1
+	}
+	leafCb := item.callback
+
+	var buildClosure func(rem []string) contractsorm.RelationCallback
+	buildClosure = func(rem []string) contractsorm.RelationCallback {
+		if len(rem) > 1 {
+			head := rem[0]
+			next := buildClosure(rem[1:])
+			return func(q contractsorm.Query) contractsorm.Query {
+				return q.WhereHas(head, next)
+			}
+		}
+		leaf := rem[0]
+		return func(q contractsorm.Query) contractsorm.Query {
+			args := make([]any, 0, 3)
+			if leafCb != nil {
+				args = append(args, leafCb)
+			}
+			args = append(args, leafOp, leafCount)
+			return q.Has(leaf, args...)
+		}
+	}
+
+	return r.renderRelationExistence(builder, relationExistence{
+		relation: segments[0],
+		operator: outerOp,
+		count:    1,
+		callback: buildClosure(segments[1:]),
+	}, boolean, scope)
 }
 
 // applyMorphRelation adds a polymorphic existence condition. Each requested type is a table of its
@@ -1329,6 +1373,12 @@ func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent an
 	case relKindMorphOne, relKindMorphMany, relKindMorphTo:
 	default:
 		return errors.OrmRelationUnsupported.Args(item.relation, fmt.Sprintf("%T", parent), "morph (must be polymorphic relation)")
+	}
+
+	if len(item.morphTypes) == 0 {
+		applySimpleWhere(builder, querybuilder.Expression{Value: "0"}, []any{item.operator, item.count}, boolean)
+
+		return nil
 	}
 
 	// Strict morph mode pre-flight: Laravel's hasMorph resolves every requested type with

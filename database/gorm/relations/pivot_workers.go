@@ -16,7 +16,7 @@ import (
 // detach / sync / toggle / update-existing-pivot engines of Eloquent's InteractsWithPivotTable —
 // ported as free functions over the widened Builder and the RelationInfo projection. The 18
 // *OrmBuilder pivot shells stay where Go method ownership keeps them and forward here one line
-// each; the relation leaves (many2many.go / morph_to_many.go) keep calling the shells through the
+// each; the relation leaves (belongs_to_many.go / morph_to_many.go) keep calling the shells through the
 // Builder interface, so the OrFail transaction wrapper's re-dispatch onto the transaction session
 // (session.AttachRelation, ...) reaches the same forwarders.
 //

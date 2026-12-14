@@ -801,7 +801,7 @@ func TestPivotInsertStatementCarriesEveryColumnARowHolds(t *testing.T) {
 
 // --- the BtM trio dispatch (D1) ------------------------------------------------------------
 
-// The m2m leaf forwards (database/gorm/relations/many2many.go:17/:21/:33 -> the write shells)
+// The m2m leaf forwards (database/gorm/relations/belongs_to_many.go:17/:21/:33 -> the write shells)
 // must reach the shells' m2m branches: before the D1 repair FindOrNew/FirstOrNew/CreateOrFirst on
 // a Many2Many relation stopped at OrmRelationKindNotSupported before doing anything (Laravel's
 // BelongsToMany.php:621/:637/:681 has no such gate). The stub harness has no connection

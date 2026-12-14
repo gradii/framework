@@ -664,6 +664,24 @@ func (r *OrmBuilder) WithAttributes(attributes any, args ...any) contractsorm.Qu
 	return r
 }
 
+// QualifyColumn prefixes column with the model's table, mirroring Laravel's
+// Builder::qualifyColumn() -> Model::qualifyColumn(). A column that already carries a table
+// qualifier is returned unchanged.
+func (r *OrmBuilder) QualifyColumn(column string) string {
+	return r.qualifyColumn(column)
+}
+
+// QualifyColumns qualifies each column with the model's table, mirroring Laravel's
+// Builder::qualifyColumns() -> Model::qualifyColumns().
+func (r *OrmBuilder) QualifyColumns(columns []string) []string {
+	out := make([]string, len(columns))
+	for i, column := range columns {
+		out[i] = r.qualifyColumn(column)
+	}
+
+	return out
+}
+
 // qualifyColumn prefixes a column with the model's table, as Model::qualifyColumn does, so a where
 // written by a shortcut compares the model's own column when the statement also joins another
 // table. A Go field name is resolved to its column first; a name that already carries a table, or a
@@ -675,6 +693,10 @@ func (r *OrmBuilder) qualifyColumn(column string) string {
 
 	schema := r.insertSchema()
 	if schema == nil || schema.Table == "" {
+		if table := r.declaredTable(); table != "" {
+			return r.tableQualifier(table) + "." + column
+		}
+
 		return column
 	}
 

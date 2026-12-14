@@ -58,7 +58,7 @@ import (
 //
 // The envelope, the partition column and the inner select list byte-match. Two differences that are
 // not this branch's, and are pinned elsewhere, stay out of the assertions: the port's many-to-many
-// join renders `ON <pivot>.<related key> = <related>.<key>` (database/gorm/relations/many2many_test.go
+// join renders `ON <pivot>.<related key> = <related>.<key>` (database/gorm/relations/belongs_to_many_test.go
 // mmPlainReadBase), and the eager key list is bound where Laravel's whereIntegerInRaw inlines it.
 
 type existsUser struct {

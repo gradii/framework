@@ -13,7 +13,7 @@ import (
 
 // This file drives the pivot-construction surface — Using / NewPivot / NewExistingPivot (item
 // decide-light-using) — through a real *gorm.OrmBuilder on the recording transport, over the
-// many-to-many fixtures in many2many_test.go. Every behavior was pinned by the oracle (php
+// many-to-many fixtures in belongs_to_many_test.go. Every behavior was pinned by the oracle (php
 // .claude/laravel-oracle/oracle.php /tmp/decide-light-using/using_probe.php, illuminate/database
 // v12.55.1, sqlite; output /tmp/decide-light-using/using_probe.out):
 //

@@ -461,6 +461,10 @@ type relationQuery struct {
 // ormBuilderOf uses to recover the *OrmBuilder behind a relation object.
 func (r *relationQuery) UnwrapBuilder() contractsorm.Query { return r.Builder }
 
+// GetQuery returns the underlying Eloquent query builder this relation wraps, mirroring Laravel's
+// Relation::getQuery().
+func (r *relationQuery) GetQuery() contractsorm.Query { return r.Builder }
+
 // GetParent gets the parent model instance the relation was resolved from.
 func (r *relationQuery) GetParent() any { return r.parent }
 

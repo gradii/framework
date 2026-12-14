@@ -41,6 +41,15 @@ func (mmUser) Relations() map[string]contractsorm.Relation {
 			ForeignPivotKey: "user_id",
 			RelatedPivotKey: "role_id",
 		},
+		"FilteredRoles": contractsorm.Many2Many{
+			Related:         &mmRole{},
+			Table:           "mm_user_roles",
+			ForeignPivotKey: "user_id",
+			RelatedPivotKey: "role_id",
+			OnPivotQuery: func(q contractsorm.PivotQuery) contractsorm.PivotQuery {
+				return q.Where("flag", "<>", "exclude").WhereNotNull("approved_at")
+			},
+		},
 	}
 }
 
@@ -70,6 +79,16 @@ func (mmPost) Relations() map[string]contractsorm.Relation {
 			Table:           "mm_taggables",
 			ForeignPivotKey: "taggable_id",
 			RelatedPivotKey: "tag_id",
+		},
+		"FilteredTags": contractsorm.MorphToMany{
+			Related:         &mmTag{},
+			Name:            "taggable",
+			Table:           "mm_taggables",
+			ForeignPivotKey: "taggable_id",
+			RelatedPivotKey: "tag_id",
+			OnPivotQuery: func(q contractsorm.PivotQuery) contractsorm.PivotQuery {
+				return q.Where("flag", "<>", "exclude")
+			},
 		},
 	}
 }
@@ -533,14 +552,13 @@ func TestMany2Many_OrderByPivotExpressionInvalidDirectionRecordsTheOrderError(t 
 	assert.ErrorIs(t, err, frameworkerrors.QueryOrderDirectionInvalid)
 }
 
-// TestMany2Many_AllRelatedIdsPlucksTheRelatedPivotKey pins the reachable form of Eloquent's
-// allRelatedIds: Laravel runs a fresh pivot statement (`select "tag_id" from "taggables" where
-// ...`), which the object layer cannot construct (no newQuery/from on the Query contract), so the
-// Go form plucks the related pivot key through the pivot-aware relation read — the statement
-// Laravel's `$relation->pluck($relatedPivotKey)` compiles — with any call-time wherePivot clause
-// already recorded riding along.
+// TestMany2Many_AllRelatedIdsPlucksTheRelatedPivotKey pins Eloquent's BelongsToMany::allRelatedIds
+// (`$this->newPivotQuery()->pluck($this->relatedPivotKey)`): a fresh query directly against the
+// pivot table — never inner-joining the related table — replaying OnPivotQuery and any call-time
+// pivot clauses with raw (unqualified) column arguments ahead of the qualified parent-key predicate
+// and (for MorphToMany) the unqualified morph-type predicate.
 func TestMany2Many_AllRelatedIdsPlucksTheRelatedPivotKey(t *testing.T) {
-	t.Run("plain", func(t *testing.T) {
+	t.Run("plain morphToMany", func(t *testing.T) {
 		builder, recorder := newRelationTestBuilder(t)
 		relation := mmTagsRelation(t, builder, &mmPost{ID: 1})
 
@@ -549,14 +567,29 @@ func TestMany2Many_AllRelatedIdsPlucksTheRelatedPivotKey(t *testing.T) {
 
 		statements := recorder.take()
 		require.Len(t, statements, 1)
-		assert.Equal(t, `select "tag_id" from "mm_tags" inner join "mm_taggables" ON "mm_taggables"."tag_id" = "mm_tags"."id" where "mm_taggables"."taggable_id" = ? and "mm_taggables"."taggable_type" = ?`, statements[0].query)
+		assert.Equal(t, `select "tag_id" from "mm_taggables" where "mm_taggables"."taggable_id" = ? and "taggable_type" = ?`, statements[0].query)
 		require.Len(t, statements[0].args, 2)
 		assert.EqualValues(t, 1, deref(statements[0].args[0]))
 		assert.Equal(t, "mm_post", statements[0].args[1])
 		assert.Empty(t, ids)
 	})
 
-	t.Run("wherePivot scoping rides the statement", func(t *testing.T) {
+	t.Run("plain manyToMany", func(t *testing.T) {
+		builder, recorder := newRelationTestBuilder(t)
+		relation := mmRolesRelation(t, builder, &mmUser{ID: 7})
+
+		ids := []uint{}
+		require.NoError(t, relation.AllRelatedIds(&ids))
+
+		statements := recorder.take()
+		require.Len(t, statements, 1)
+		assert.Equal(t, `select "role_id" from "mm_user_roles" where "mm_user_roles"."user_id" = ?`, statements[0].query)
+		require.Len(t, statements[0].args, 1)
+		assert.EqualValues(t, 7, deref(statements[0].args[0]))
+		assert.Empty(t, ids)
+	})
+
+	t.Run("wherePivot scoping rides the pivot statement raw ahead of key predicates", func(t *testing.T) {
 		builder, recorder := newRelationTestBuilder(t)
 		relation := mmTagsRelation(t, builder, &mmPost{ID: 1}).WherePivot("type", "t1")
 
@@ -565,8 +598,70 @@ func TestMany2Many_AllRelatedIdsPlucksTheRelatedPivotKey(t *testing.T) {
 
 		statements := recorder.take()
 		require.Len(t, statements, 1)
-		assert.Equal(t, `select "tag_id" from "mm_tags" inner join "mm_taggables" ON "mm_taggables"."tag_id" = "mm_tags"."id" where "mm_taggables"."taggable_id" = ? and "mm_taggables"."taggable_type" = ? and "mm_taggables"."type" = ?`, statements[0].query)
+		assert.Equal(t, `select "tag_id" from "mm_taggables" where "type" = ? and "mm_taggables"."taggable_id" = ? and "taggable_type" = ?`, statements[0].query)
 		require.Len(t, statements[0].args, 3)
-		assert.Equal(t, "t1", statements[0].args[2])
+		assert.Equal(t, "t1", statements[0].args[0])
+		assert.EqualValues(t, 1, deref(statements[0].args[1]))
+		assert.Equal(t, "mm_post", statements[0].args[2])
+	})
+
+	t.Run("OnPivotQuery replays bare on plain and morph relations", func(t *testing.T) {
+		builder, recorder := newRelationTestBuilder(t)
+		roles, ok := builder.Related(&mmUser{ID: 7}, "FilteredRoles").(contractsorm.BelongsToManyRelation)
+		require.True(t, ok)
+
+		ids := []uint{}
+		require.NoError(t, roles.AllRelatedIds(&ids))
+
+		statements := recorder.take()
+		require.Len(t, statements, 1)
+		assert.Equal(t, `select "role_id" from "mm_user_roles" where "flag" <> ? and "approved_at" is not null and "mm_user_roles"."user_id" = ?`, statements[0].query)
+		require.Len(t, statements[0].args, 2)
+		assert.Equal(t, "exclude", statements[0].args[0])
+		assert.EqualValues(t, 7, deref(statements[0].args[1]))
+
+		tags, ok := builder.Related(&mmPost{ID: 3}, "FilteredTags").(contractsorm.BelongsToManyRelation)
+		require.True(t, ok)
+
+		require.NoError(t, tags.WherePivot("type", "t1").AllRelatedIds(&ids))
+
+		statements = recorder.take()
+		require.Len(t, statements, 1)
+		assert.Equal(t, `select "tag_id" from "mm_taggables" where "flag" <> ? and "type" = ? and "mm_taggables"."taggable_id" = ? and "taggable_type" = ?`, statements[0].query)
+		require.Len(t, statements[0].args, 4)
+		assert.Equal(t, "exclude", statements[0].args[0])
+		assert.Equal(t, "t1", statements[0].args[1])
+		assert.EqualValues(t, 3, deref(statements[0].args[2]))
+		assert.Equal(t, "mm_post", statements[0].args[3])
+	})
+
+	t.Run("newPivotQuery replays in 3 buckets and excludes WherePivotBetween and OrderByPivot", func(t *testing.T) {
+		builder, recorder := newRelationTestBuilder(t)
+		// FilteredRoles declares OnPivotQuery: Where("flag", "<>", "exclude").WhereNotNull("approved_at").
+		// Register WherePivotNull and WherePivotIn BEFORE WithPivotValue/WherePivot, plus WherePivotBetween
+		// and OrderByPivot: InteractsWithPivotTable::newPivotQuery (:581-591) replays all pivotWheres first,
+		// then all pivotWhereIns, then all pivotWhereNulls, and never replays WherePivot*Between or OrderByPivot.
+		relation, ok := builder.Related(&mmUser{ID: 7}, "FilteredRoles").(contractsorm.BelongsToManyRelation)
+		require.True(t, ok)
+		relation = relation.
+			WherePivotNull("revoked_at").
+			WherePivotIn("scope", []any{"a", "b"}).
+			WithPivotValue("tier", "gold").
+			WherePivotBetween("rank", 1, 5).
+			WherePivotNotBetween("score", 10, 20).
+			OrderByPivot("rank", "desc")
+
+		ids := []uint{}
+		require.NoError(t, relation.AllRelatedIds(&ids))
+
+		statements := recorder.take()
+		require.Len(t, statements, 1)
+		assert.Equal(t, `select "role_id" from "mm_user_roles" where "flag" <> ? and "tier" = ? and "scope" in (?, ?) and "approved_at" is not null and "revoked_at" is null and "mm_user_roles"."user_id" = ?`, statements[0].query)
+		require.Len(t, statements[0].args, 5)
+		assert.Equal(t, "exclude", statements[0].args[0])
+		assert.Equal(t, "gold", statements[0].args[1])
+		assert.Equal(t, "a", statements[0].args[2])
+		assert.Equal(t, "b", statements[0].args[3])
+		assert.EqualValues(t, 7, deref(statements[0].args[4]))
 	})
 }

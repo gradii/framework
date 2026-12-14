@@ -36,6 +36,9 @@ type relationExistence struct {
 	// morphAuto marks a `types = ['*']` condition — Laravel's has() on a MorphTo delegates to
 	// hasMorph($relation, ['*'], ...).
 	morphAuto bool
+	// morphExplicit marks an explicit HasMorph / WhereHasMorph / DoesntHaveMorph / WhereDoesntHaveMorph
+	// call (including an explicit empty types slice `[]any{}` / `nil`).
+	morphExplicit bool
 }
 
 // hasStringColumns returns true if selectItems contains any string (regular column) entries.

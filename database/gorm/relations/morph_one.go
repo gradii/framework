@@ -46,6 +46,13 @@ func (m *morphOneRelationQuery) WithoutInverse() contractsorm.HasOneOrManyRelati
 	return m
 }
 
+// QualifySubSelectColumn gets the qualified column name for a one-of-many relationship using the
+// subselect join query's alias — Eloquent's CanBeOneOfMany::qualifySubSelectColumn
+// (CanBeOneOfMany.php:289-292; MorphOne.php:20 composes CanBeOneOfMany).
+func (m *morphOneRelationQuery) QualifySubSelectColumn(column string) string {
+	return qualifyOneOfManySubSelectColumn(m.relationQuery, column)
+}
+
 // Compile assertion: the leaf is the declared morph contract's implementation — only the morph
 // leaves satisfy the declared morph interfaces (see contracts/database/orm/relation_query.go);
 // the shared non-morph leaves narrow through the plain aliases only.

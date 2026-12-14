@@ -135,6 +135,13 @@ func (t *hasOneOrManyThroughRelation) qualifiedFirstKeyName() string {
 // hasOneThroughRelationQuery is the leaf for the HasOneThrough kind.
 type hasOneThroughRelationQuery struct{ hasOneOrManyThroughRelation }
 
+// QualifySubSelectColumn gets the qualified column name for a one-of-many relationship using the
+// subselect join query's alias — Eloquent's CanBeOneOfMany::qualifySubSelectColumn
+// (CanBeOneOfMany.php:289-292; HasOneThrough.php:21 composes CanBeOneOfMany).
+func (t *hasOneThroughRelationQuery) QualifySubSelectColumn(column string) string {
+	return qualifyOneOfManySubSelectColumn(t.relationQuery, column)
+}
+
 // hasManyThroughRelationQuery is the leaf for the HasManyThrough kind.
 type hasManyThroughRelationQuery struct{ hasOneOrManyThroughRelation }
 

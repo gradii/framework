@@ -360,6 +360,13 @@ func (h *hasManyRelationQuery) WithoutInverse() contractsorm.HasOneOrManyRelatio
 // hasOneRelationQuery is the leaf for the HasOne / MorphOne kinds.
 type hasOneRelationQuery struct{ hasOneOrManyRelation }
 
+// QualifySubSelectColumn gets the qualified column name for a one-of-many relationship using the
+// subselect join query's alias — Eloquent's CanBeOneOfMany::qualifySubSelectColumn
+// (CanBeOneOfMany.php:289-292, `$this->getRelationName().'.'.last(explode('.', $column))`).
+func (h *hasOneRelationQuery) QualifySubSelectColumn(column string) string {
+	return qualifyOneOfManySubSelectColumn(h.relationQuery, column)
+}
+
 // WithDefault overrides the relation's default related instance at call time — HasOne's
 // SupportsDefaultModels::withDefault (vendor v12.55.1, Relations/Concerns/SupportsDefaultModels
 // .php:32, `$this->withDefault = $callback; return $this;`; HasOne.php:22 composes the trait).

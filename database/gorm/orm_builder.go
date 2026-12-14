@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/gradii/framework/database/db"
 	databasedriver "github.com/gradii/framework/database/driver"
 	"github.com/gradii/framework/database/gorm/relations"
+	rowscan "github.com/gradii/framework/database/internal/scan"
 	databaseorm "github.com/gradii/framework/database/orm"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
@@ -1027,6 +1029,89 @@ func (r *OrmBuilder) Delete(dests ...any) (*contractsdb.Result, error) {
 	return res, nil
 }
 
+// Destroy retrieves the models matching the given primary keys and deletes each hydrated model
+// individually so per-model retrieved, deleting, and deleted events fire, mirroring Eloquent's
+// Model::destroy (Eloquent/Model.php:1447-1477).
+func (r *OrmBuilder) Destroy(ids ...any) (int64, error) {
+	if err := r.err(); err != nil {
+		return 0, err
+	}
+
+	flatIDs := flattenDestroyIDs(ids)
+	if len(flatIDs) == 0 {
+		return 0, nil
+	}
+
+	modelPtr, err := modelToStruct(r.model)
+	if err != nil {
+		return 0, err
+	}
+
+	schema, err := parseSchema(modelPtr)
+	if err != nil {
+		return 0, err
+	}
+	if len(schema.PrimaryFields) == 0 {
+		return 0, errors.OrmQueryPrimaryKeyNotFound.Args(schema.Name)
+	}
+	keyCol := schema.PrimaryFields[0].DBName
+
+	structType := reflect.TypeOf(modelPtr).Elem()
+	slicePtr := reflect.New(reflect.SliceOf(structType))
+
+	readQuery := r.cloneInternal()
+	if err := readQuery.WhereIn(keyCol, flatIDs).Get(slicePtr.Interface()); err != nil {
+		return 0, err
+	}
+
+	bound := r.bindConnection()
+	if err := bound.err(); err != nil {
+		return 0, err
+	}
+
+	slice := slicePtr.Elem()
+	for i := 0; i < slice.Len(); i++ {
+		elemPtr := slice.Index(i).Addr().Interface()
+		if _, err := bound.event(contractsorm.EventRetrieved, modelPtr, elemPtr); err != nil {
+			return 0, err
+		}
+	}
+
+	var count int64
+	for i := 0; i < slice.Len(); i++ {
+		elemPtr := slice.Index(i).Addr().Interface()
+		delQuery := bound.fresh()
+		delQuery.withoutEvents = bound.withoutEvents
+		delQuery.withoutTimestamps = bound.withoutTimestamps
+		delQuery.withoutTouch = bound.withoutTouch
+		if _, err := delQuery.Delete(elemPtr); err != nil {
+			return count, err
+		}
+		count++
+	}
+
+	return count, nil
+}
+
+func flattenDestroyIDs(ids []any) []any {
+	var out []any
+	for _, item := range ids {
+		if item == nil {
+			continue
+		}
+		rv := reflect.ValueOf(item)
+		if (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) && rv.Type().Elem().Kind() != reflect.Uint8 {
+			for i := 0; i < rv.Len(); i++ {
+				out = append(out, flattenDestroyIDs([]any{rv.Index(i).Interface()})...)
+			}
+			continue
+		}
+		out = append(out, item)
+	}
+
+	return out
+}
+
 func (r *OrmBuilder) Distinct(columns ...string) contractsorm.Query {
 	cols := make([]any, len(columns))
 	for i, column := range columns {
@@ -1922,7 +2007,11 @@ func (r *OrmBuilder) Load(model any, relation string, args ...any) error {
 		return nil
 	}
 
-	loadQuery := r.cloneInternal()
+	target := r.forTarget(model)
+	if r.err() == nil && target.err() != nil {
+		return target.err()
+	}
+	loadQuery := target.cloneInternal()
 	loadQuery.eagerLoad = nil
 	for _, entry := range entries {
 		loadQuery.eagerLoad = relations.MergeEagerLoadEntry(loadQuery.eagerLoad, entry)
@@ -2831,7 +2920,132 @@ func (r *OrmBuilder) UseWritePdo() contractsorm.Query {
 }
 
 func (r *OrmBuilder) Sum(column string, dest any) error {
-	return r.aggregate("sum", column, dest)
+	destValue := reflect.ValueOf(dest)
+	if !destValue.IsValid() || destValue.Kind() != reflect.Pointer || destValue.IsNil() {
+		return errors.DatabaseUnsupportedType.Args(fmt.Sprintf("%T", dest), "non-nil pointer")
+	}
+
+	query := r.bindConnection()
+
+	statement, bindings, err := query.compileAggregate("sum", []any{column})
+	if err != nil {
+		return err
+	}
+
+	var raw any
+	if err := query.queryScalar(&raw, statement, bindings); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		raw = nil
+	}
+	if raw == nil {
+		raw = int64(0)
+	}
+	if scanner, ok := dest.(sql.Scanner); ok {
+		return scanner.Scan(raw)
+	}
+
+	return rowscan.Assign(destValue.Elem(), raw)
+}
+
+// NumericAggregate executes a numeric aggregate function and coerces the scalar result to int64 or
+// float64 (coalescing empty/null/zero results to int64(0)), mirroring Laravel's
+// Query\Builder::numericAggregate (Query/Builder.php:3701-3722).
+func (r *OrmBuilder) NumericAggregate(function string, columns ...string) (any, error) {
+	cols := []any{"*"}
+	if len(columns) > 0 {
+		cols = make([]any, len(columns))
+		for i, col := range columns {
+			cols[i] = col
+		}
+	}
+
+	query := r.bindConnection()
+
+	statement, bindings, err := query.compileAggregate(function, cols)
+	if err != nil {
+		return nil, err
+	}
+
+	var raw any
+	if err := query.queryScalar(&raw, statement, bindings); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return int64(0), nil
+		}
+		return nil, err
+	}
+
+	return coerceNumericAggregate(raw), nil
+}
+
+func coerceNumericAggregate(raw any) any {
+	if raw == nil {
+		return int64(0)
+	}
+
+	switch v := raw.(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case int8:
+		return int64(v)
+	case int16:
+		return int64(v)
+	case int32:
+		return int64(v)
+	case uint:
+		return int64(v)
+	case uint8:
+		return int64(v)
+	case uint16:
+		return int64(v)
+	case uint32:
+		return int64(v)
+	case uint64:
+		return int64(v)
+	case float64:
+		if v == 0 {
+			return int64(0)
+		}
+		return v
+	case float32:
+		if v == 0 {
+			return int64(0)
+		}
+		return float64(v)
+	case bool:
+		if !v {
+			return int64(0)
+		}
+		return int64(1)
+	case []byte:
+		return coerceNumericAggregateString(string(v))
+	case string:
+		return coerceNumericAggregateString(v)
+	default:
+		return coerceNumericAggregateString(fmt.Sprint(v))
+	}
+}
+
+func coerceNumericAggregateString(s string) any {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "0" {
+		return int64(0)
+	}
+	if !strings.Contains(s, ".") {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return cast.ToInt64(s)
+		}
+		return n
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return cast.ToFloat64(s)
+	}
+	return f
 }
 
 func (r *OrmBuilder) Avg(column string, dest any) error {
@@ -4220,14 +4434,6 @@ func (r *OrmBuilder) err() error {
 
 // effectiveConnectionBuilder resolves a model's declared connection without mutating the receiver.
 func (r *OrmBuilder) effectiveConnectionBuilder() (*OrmBuilder, error) {
-	connection := r.getModelConnection()
-	if connection == "" || connection == r.dbConfig.Connection {
-		return r, nil
-	}
-	if _, cached := r.queries[connection]; !cached && r.config == nil {
-		return r, nil
-	}
-
 	return r.refreshConnection()
 }
 
@@ -4400,6 +4606,18 @@ func (r *OrmBuilder) OnClone(callback func(contractsorm.Query)) contractsorm.Que
 	return r
 }
 
+// Pipe passes the builder to callback and returns its result, or the receiver when callback is nil
+// or returns nil, mirroring Laravel's BuildsQueries::pipe().
+func (r *OrmBuilder) Pipe(callback func(contractsorm.Query) any) any {
+	if callback != nil {
+		if result := callback(r); result != nil && !isTypedNil(result) {
+			return result
+		}
+	}
+
+	return r
+}
+
 func (r *OrmBuilder) forceDeletingWith(origModel, dest any) error {
 	if !hasID(dest) {
 		return nil
@@ -4470,6 +4688,13 @@ func (r *OrmBuilder) new(tx *sql.Tx) *OrmBuilder {
 func (r *OrmBuilder) fresh() *OrmBuilder {
 	query := NewOrmBuilder(r.ctx, r.config, r.dbConfig, r.writer, r.tx, r.grammar, r.log, r.modelToObserver, r.telemetryResolver, r.components)
 	query.connection = r.connection
+	if len(r.queries) > 0 {
+		maps.Copy(query.queries, r.queries)
+	}
+	if r.query != nil && r.query.State().UseWritePdo {
+		query.query.UseWritePdo()
+	}
+
 	return query
 }
 
@@ -4480,6 +4705,14 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 	}
 
 	query, ok := r.queries[connection]
+	if (!ok || !query.ConnectionIsCurrent()) && r.config == nil {
+		return r, nil
+	}
+
+	nextQueries := maps.Clone(r.queries)
+	if nextQueries == nil {
+		nextQueries = make(map[string]*OrmBuilder)
+	}
 	if !ok || !query.ConnectionIsCurrent() {
 		var err error
 		query, _, err = BuildQuery(r.ctx, r.config, connection, r.log, r.modelToObserver, r.telemetryResolver)
@@ -4487,14 +4720,12 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 			return nil, err
 		}
 
-		if r.queries == nil {
-			r.queries = make(map[string]*OrmBuilder)
-		}
-		r.queries[connection] = query
+		nextQueries[connection] = query
 	}
 
 	rebound := *query
 	rebound.copyStateFrom(r)
+	rebound.queries = nextQueries
 	rebound.query = r.query.RebindGrammar(rebound.queryGrammar, rebound.components.Processor, rebound.dbConfig.Driver)
 	r.notifyInternalDerive(&rebound)
 
@@ -4514,6 +4745,9 @@ func (r *OrmBuilder) copyStateFrom(src *OrmBuilder) {
 }
 
 func (r *OrmBuilder) cloneSlicesFrom(src *OrmBuilder) {
+	if src.queries != nil {
+		r.queries = maps.Clone(src.queries)
+	}
 	r.eagerLoad = slices.Clone(src.eagerLoad)
 	r.scopes = slices.Clone(src.scopes)
 	r.removedScopes = slices.Clone(src.removedScopes)
