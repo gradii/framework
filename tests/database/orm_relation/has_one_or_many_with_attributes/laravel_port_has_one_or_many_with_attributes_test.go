@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasegorm "github.com/gradii/framework/database/gorm"
+	"github.com/gradii/framework/database/query/core"
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentHasOneOrManyWithAttributesTest.php (12.x)
@@ -64,22 +66,10 @@ import (
 //     the instance already carries); a pending is_admin = 1 reads true under the model's boolean
 //     cast (raw attribute 1).
 //
-// The wheres-introspection pair stays skipped with skipWheres: the Go relation query exposes no
-// where-list accessor, so Laravel's wheres bag cannot be asserted — the compiled SQL itself
-// matches the oracle shape (probe 2026-11-01, current tree: `select * from
-// "related_with_attributes_models" where "related_with_attributes_models"."parent_id" = ? and
-// "related_with_attributes_models"."parent_id" is not null and
-// "related_with_attributes_models"."a key" = ?`). See the constant.
-//
 // The corpus's setUp opens a sqlite :memory: connection and no test persists a row; every
 // assertion is on the relation/model objects, and make() runs entirely in memory, so the
 // harness's fresh sqlite database only supplies the query handle the relation object is resolved
 // from.
-
-// skipWheres is the reason for the wheres-introspection tests: the Go relation query exposes no
-// where-list accessor, so Laravel's wheres bag cannot be asserted — the compiled SQL matches the
-// oracle shape (probe 2026-11-01, current tree).
-const skipWheres = "our ORM diverges: no where-list accessor — Laravel's toBase()->wheres bag has no Go counterpart, so the wheres contents and count cannot be asserted (oracle: count 3 — the qualified FK equality plus whereNotNull(<fk>) before the attribute equality, SQL `select * from \"related_with_attributes_models\" where \"related_with_attributes_models\".\"parent_id\" = ? and \"related_with_attributes_models\".\"parent_id\" is not null and \"related_with_attributes_models\".\"a key\" = ?`); the Go query compiles that same SQL shape (probe 2026-11-01)"
 
 // --- models ------------------------------------------------------------------
 
@@ -285,22 +275,68 @@ func TestHasOneOrManyWithAttributes_SingleAttributeApi(t *testing.T) {
 	assert.Equal(t, "Value", relatedModel.Attr)
 }
 
+func relationBaseWheres(t *testing.T, rel contractsorm.RelationQuery) []core.Where {
+	t.Helper()
+
+	unwrapper, ok := rel.(interface{ GetQuery() contractsorm.Query })
+	require.True(t, ok, "relation must expose GetQuery")
+	ob, ok := unwrapper.GetQuery().(*databasegorm.OrmBuilder)
+	require.True(t, ok, "relation query must be *OrmBuilder")
+
+	return ob.ToBase().State().Wheres
+}
+
 // Laravel: toBase()->wheres must contain Basic {'related_with_attributes_models.a key', '=',
 // 'the value', 'and'} (from withAttributes) and the default Basic
-// {'related_with_attributes_models.parent_id', '=', 123, 'and'}. Oracle: the relation's 2 defaults
-// plus the attribute equality (count 3); the Go query compiles the same SQL shape (probe
-// 2026-11-01, pinned in skipWheres). Go: the where-list accessor is missing, so the wheres bag
-// still cannot be asserted. See skipWheres.
+// {'related_with_attributes_models.parent_id', '=', 123, 'and'}.
 func TestHasOneOrManyWithAttributes_WheresAreSet(t *testing.T) {
-	t.Skip(skipWheres)
+	query := newRelationQuery(t)
+
+	parent := relatedWithAttributesModel{ID: 123}
+
+	relationship := relatedAs[contractsorm.HasManyRelation](t, query, &parent, "Children")
+	relationship.WithAttributes(map[string]any{"a key": "the value"})
+
+	wheres := relationBaseWheres(t, relationship)
+
+	assert.Contains(t, wheres, core.Where{
+		Type:     core.WhereBasic,
+		Column:   "related_with_attributes_models.a key",
+		Operator: "=",
+		Value:    "the value",
+		Boolean:  core.BooleanAnd,
+	})
+	assert.Contains(t, wheres, core.Where{
+		Type:     core.WhereBasic,
+		Column:   "related_with_attributes_models.parent_id",
+		Operator: "=",
+		Value:    uint64(123),
+		Boolean:  core.BooleanAnd,
+	})
 }
 
 // Laravel: withAttributes(['a key' => null]) — the wheres hold a Null descriptor
-// ('type' => 'Null', 'column' => 'related_with_attributes_models.a key', 'boolean' => 'and';
-// oracle) and make() reads the key back as null. Go: no where list, so the wheres assertion cannot
-// hold — the test stays with the wheres pair.
+// ('type' => 'Null', 'column' => 'related_with_attributes_models.a key', 'boolean' => 'and')
+// and make() reads the key back as null/empty.
 func TestHasOneOrManyWithAttributes_NullValueIsAccepted(t *testing.T) {
-	t.Skip(skipWheres + "; the null read-back shares the same missing where list (its wheres assertion cannot hold), so the test stays with the wheres pair")
+	query := newRelationQuery(t)
+
+	parent := relatedWithAttributesModel{ID: 123}
+
+	relationship := relatedAs[contractsorm.HasManyRelation](t, query, &parent, "Children")
+	relationship.WithAttributes(map[string]any{"a key": nil})
+
+	wheres := relationBaseWheres(t, relationship)
+
+	var relatedModel relatedWithAttributesModel
+	require.NoError(t, relationship.Make(&relatedModel))
+
+	assert.Empty(t, relatedModel.AKey)
+	assert.Contains(t, wheres, core.Where{
+		Type:    core.WhereNullType,
+		Column:  "related_with_attributes_models.a key",
+		Boolean: core.BooleanAnd,
+	})
 }
 
 // Laravel: hasMany(...)->withAttributes([...])->one()->make(); oracle: one() returns a HasOne

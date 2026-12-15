@@ -14,14 +14,14 @@ package integration
 // listed again in the port's report:
 //
 //   - Chunk / ChunkById / Each / EachById exist on the ORM query (the raw database/db query has
-//     its own too), so the corpus's paging reads are ported in full below; the two
-//     non-incrementing-key paging tests stay skipped on the single-connection harness (see
-//     integrationSkipChunkSecondConn).
+//     its own too), so the corpus's paging reads — including the non-incrementing second-connection
+//     paging tests — are ported in full below.
 //   - fresh() / pivot refresh: the model and pivot refresh entry points exist (Query.Fresh /
 //     Query.Refresh, matched on the model key or the pivot's PivotKeys); only the Eloquent
-//     Collection flavour has no Go call form.
-//   - Keyed pluck, per-model date formats, toArray()/serializeDate(), runtime key casts: PHP-only.
-//   - Multi-connection tests: the harness opens one sqlite database and the query has no on(...).
+//     Collection flavour has no Go call form on a plain slice.
+//   - Per-model date formats, toArray()/serializeDate(), runtime key casts: PHP-only.
+//   - Multi-connection tests run against newMultiConnectionQueries (two distinct file-backed sqlite
+//     databases registered as the default connection and "second_connection").
 //
 // SQL cited in the comments was measured with the oracle (.claude/laravel-oracle/oracle.php
 // against illuminate/database v12.55.1), never recalled.
@@ -30,6 +30,7 @@ import (
 	"context"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,7 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	databasedb "github.com/gradii/framework/database/db"
+	databasegorm "github.com/gradii/framework/database/gorm"
 	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/database/orm/morphmap"
 	databasetypes "github.com/gradii/framework/database/types"
@@ -48,15 +50,11 @@ import (
 // --- skip reasons --------------------------------------------------------------
 
 const (
-	integrationSkipChunkSecondConn   = "the harness is single-connection: the corpus's non-incrementing second model (EloquentTestNonIncrementingSecond, table non_incrementing_users - no key column) is declared on 'second_connection', and newRelationQuery opens one sqlite database; the ORM chunkById/eachById themselves exist and are exercised by the ported paging tests above"
-	integrationSkipMultiConnection   = "the harness is single-connection: newRelationQuery opens one sqlite database and the ORM query exposes no per-query connection switching (no on('second_connection') equivalent), so the corpus's second connection cannot exist"
-	integrationSkipBindings          = "PHP-only assertion (no Go equivalent): the ORM query exposes no binding list (getBindings has no counterpart), so the question-mark/binding parity cannot be observed; oracle: has('postWithPhotos') compiles `select * from \"users\" where exists (select * from \"posts\" where \"users\".\"id\" = \"posts\".\"user_id\")` with no placeholders"
-	integrationSkipJSONFields        = "our ORM diverges: there is no json->path attribute write and no array cast on Go fields — probe: the update targets a pseudo-column a typed Go model does not have, and the json column comes back without a cast layer"
-	integrationSkipDateFormat        = "PHP-only assertion (no Go equivalent): per-model date formats (setDateFormat / fromDateTime) have no Go counterpart — Go models carry typed *carbon.DateTime fields"
-	integrationSkipToArray           = "PHP-only assertion (no Go equivalent): Go models have no toArray()/serializeDate() — timestamps are typed *carbon.DateTime fields, not serialized strings"
-	integrationSkipKeyCast           = "PHP-only assertion (no Go equivalent): Eloquent's runtime key casting has no Go counterpart — a Go model's key is statically typed"
-	integrationSkipWillFails         = "our ORM diverges: the corpus makes saveOrFail fail by assigning the string 'invalid' to the integer key — a Go model's key is statically typed (uint64), so the mid-transaction failure cannot be reproduced"
-	integrationSkipDefaultConnection = "the harness is single-connection and the ORM query exposes no on(...) connection switching or fromQuery hydration entry point — probe: the corpus's second-connection read cannot be expressed"
+	integrationSkipJSONFields = "our ORM diverges: there is no json->path attribute write and no array cast on Go fields — probe: the update targets a pseudo-column a typed Go model does not have, and the json column comes back without a cast layer"
+	integrationSkipDateFormat = "PHP-only assertion (no Go equivalent): per-model date formats (setDateFormat / fromDateTime) have no Go counterpart — Go models carry typed *carbon.DateTime fields"
+	integrationSkipToArray    = "PHP-only assertion (no Go equivalent): Go models have no toArray()/serializeDate() — timestamps are typed *carbon.DateTime fields, not serialized strings"
+	integrationSkipKeyCast    = "PHP-only assertion (no Go equivalent): Eloquent's runtime key casting has no Go counterpart — a Go model's key is statically typed"
+	integrationSkipWillFails  = "our ORM diverges: the corpus makes saveOrFail fail by assigning the string 'invalid' to the integer key — a Go model's key is statically typed (uint64), so the mid-transaction failure cannot be reproduced"
 )
 
 // --- models --------------------------------------------------------------------
@@ -72,11 +70,12 @@ type integrationUser struct {
 	CreatedAt *carbon.DateTime `gorm:"autoCreateTime;column:created_at" db:"created_at"`
 	UpdatedAt *carbon.DateTime `gorm:"autoUpdateTime;column:updated_at" db:"updated_at"`
 
-	Friends []*integrationUser     `gorm:"-"`
-	Posts   []*integrationPost     `gorm:"-"`
-	Post    *integrationPost       `gorm:"-"`
-	Photos  []*integrationPhoto    `gorm:"-"`
-	Pivot   integrationFriendPivot `gorm:"-"`
+	Friends        []*integrationUser     `gorm:"-"`
+	Posts          []*integrationPost     `gorm:"-"`
+	Post           *integrationPost       `gorm:"-"`
+	PostWithPhotos *integrationPost       `gorm:"-"`
+	Photos         []*integrationPhoto    `gorm:"-"`
+	Pivot          integrationFriendPivot `gorm:"-"`
 }
 
 func (integrationUser) TableName() string { return "users" }
@@ -93,6 +92,18 @@ func (integrationUser) Relations() map[string]contractsorm.Relation {
 		"Posts":  contractsorm.HasMany{Related: &integrationPost{}, ForeignKey: "user_id"},
 		"Post":   contractsorm.HasOne{Related: &integrationPost{}, ForeignKey: "user_id"},
 		"Photos": contractsorm.MorphMany{Related: &integrationPhoto{}, Name: "imageable"},
+		// EloquentTestUser::postWithPhotos(): declares a join with a join-clause where binding so
+		// Has('PostWithPhotos') exercises mergeConstraintsFrom dropping non-where ('join') bindings.
+		"PostWithPhotos": contractsorm.HasOne{
+			Related:    &integrationPost{},
+			ForeignKey: "user_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.Join("photo", func(join contractsorm.Query) contractsorm.Query {
+					return join.WhereColumn("photo.imageable_id", "post.id").
+						Where("photo.imageable_type", "EloquentTestPost")
+				})
+			},
+		},
 		// The corpus's EloquentTestUser::eloquentTestAchievements(), declared under the name a
 		// whereAttachedTo call derives from the related model's type name.
 		"integrationAchievements": contractsorm.Many2Many{Related: &integrationAchievement{}, Table: "eloquent_test_achievement_eloquent_test_user", ForeignPivotKey: "eloquent_test_user_id", RelatedPivotKey: "eloquent_test_achievement_id"},
@@ -202,6 +213,45 @@ type integrationNonIncrementing struct {
 }
 
 func (integrationNonIncrementing) TableName() string { return "non_incrementing_users" }
+
+// integrationNonIncrementingSecond ports EloquentTestNonIncrementingSecond: the same key-less
+// non_incrementing_users row pinned to "second_connection" through ModelWithConnection.
+type integrationNonIncrementingSecond struct {
+	Name *string `gorm:"column:name" db:"name"`
+}
+
+func (integrationNonIncrementingSecond) TableName() string  { return "non_incrementing_users" }
+func (integrationNonIncrementingSecond) Connection() string { return "second_connection" }
+
+// integrationOrder ports EloquentTestOrder (table test_orders on the default connection), whose
+// item() MorphTo relation resolves across connections onto integrationItem ("second_connection").
+type integrationOrder struct {
+	ID        uint64           `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	ItemType  string           `gorm:"column:item_type" db:"item_type"`
+	ItemID    uint64           `gorm:"column:item_id" db:"item_id"`
+	CreatedAt *carbon.DateTime `gorm:"autoCreateTime;column:created_at" db:"created_at"`
+	UpdatedAt *carbon.DateTime `gorm:"autoUpdateTime;column:updated_at" db:"updated_at"`
+
+	Item any `gorm:"-"`
+}
+
+func (integrationOrder) TableName() string { return "test_orders" }
+
+func (integrationOrder) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Item": contractsorm.MorphTo{Name: "item"},
+	}
+}
+
+// integrationItem ports EloquentTestItem (table test_items on "second_connection").
+type integrationItem struct {
+	ID        uint64           `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	CreatedAt *carbon.DateTime `gorm:"autoCreateTime;column:created_at" db:"created_at"`
+	UpdatedAt *carbon.DateTime `gorm:"autoUpdateTime;column:updated_at" db:"updated_at"`
+}
+
+func (integrationItem) TableName() string  { return "test_items" }
+func (integrationItem) Connection() string { return "second_connection" }
 
 // integrationZzIncr is an incrementing model whose row carries nothing else, so an empty attribute
 // set filters down to a record with no columns at all.
@@ -1177,11 +1227,110 @@ func TestIntegration_UpdateOrCreate(t *testing.T) {
 }
 
 func TestIntegration_UpdateOrCreateOnDifferentConnection(t *testing.T) {
-	t.Skip(integrationSkipMultiConnection)
+	defaultQuery, secondQuery := newMultiConnectionQueries(t)
+	integrationSchema(t, defaultQuery)
+	integrationSchema(t, secondQuery)
+
+	integrationCreateUser(t, defaultQuery, "taylorotwell@gmail.com")
+
+	var secondTaylor integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).UpdateOrCreate(
+		&secondTaylor,
+		map[string]any{"email": "taylorotwell@gmail.com"},
+		map[string]any{"name": "Taylor Otwell"},
+	))
+	assert.Equal(t, "taylorotwell@gmail.com", secondTaylor.Email)
+	assert.Equal(t, "Taylor Otwell", integrationDeref(secondTaylor.Name))
+
+	var secondMohamed integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).UpdateOrCreate(
+		&secondMohamed,
+		map[string]any{"email": "themsaid@gmail.com"},
+		map[string]any{"name": "Mohamed Said"},
+	))
+	assert.Equal(t, "themsaid@gmail.com", secondMohamed.Email)
+	assert.Equal(t, "Mohamed Said", integrationDeref(secondMohamed.Name))
+
+	defaultCount, err := cloneRelationQuery(t, defaultQuery).Model(&integrationUser{}).Count()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), defaultCount)
+
+	secondCount, err := cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).Count()
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), secondCount)
 }
 
 func TestIntegration_CheckAndCreateMethodsOnMultiConnections(t *testing.T) {
-	t.Skip(integrationSkipMultiConnection)
+	defaultQuery, secondQuery := newMultiConnectionQueries(t)
+	integrationSchema(t, defaultQuery)
+	integrationSchema(t, secondQuery)
+
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Create(&integrationUser{ID: 1, Email: "taylorotwell@gmail.com"}))
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).Create(map[string]any{
+		"id":    2,
+		"email": "themsaid@gmail.com",
+	}))
+
+	// Builder::findOrNew($id): returns the found model when present on second_connection, or a
+	// brand-new unpersisted zero-ID model when absent there (even though id 1 exists on default).
+	var findMiss integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).WhereKey(1).FirstOrNew(&findMiss, nil))
+	assert.Zero(t, findMiss.ID)
+	assert.Empty(t, findMiss.Email)
+
+	var findHit integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).WhereKey(2).FirstOrNew(&findHit, nil))
+	assert.Equal(t, uint64(2), findHit.ID)
+	assert.Equal(t, "themsaid@gmail.com", findHit.Email)
+
+	// Builder::firstOrNew(['email' => ...]) on second_connection: taylor misses (unpersisted, zero
+	// ID, email populated from attributes); themsaid hits (existing ID 2).
+	var firstNewMiss integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).FirstOrNew(
+		&firstNewMiss,
+		map[string]any{"email": "taylorotwell@gmail.com"},
+	))
+	assert.Zero(t, firstNewMiss.ID)
+	assert.Equal(t, "taylorotwell@gmail.com", firstNewMiss.Email)
+
+	var firstNewHit integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).FirstOrNew(
+		&firstNewHit,
+		map[string]any{"email": "themsaid@gmail.com"},
+	))
+	assert.Equal(t, uint64(2), firstNewHit.ID)
+	assert.Equal(t, "themsaid@gmail.com", firstNewHit.Email)
+
+	secondCount, err := cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).Count()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), secondCount)
+
+	// Builder::firstOrCreate(['email' => ...]) on second_connection: taylor is created on
+	// second_connection (leaving default_connection untouched at 1 row), themsaid is found at ID 2.
+	var createdOnSecond integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).FirstOrCreate(
+		&createdOnSecond,
+		map[string]any{"email": "taylorotwell@gmail.com"},
+	))
+	assert.NotZero(t, createdOnSecond.ID)
+	assert.NotEqual(t, uint64(1), createdOnSecond.ID)
+	assert.Equal(t, "taylorotwell@gmail.com", createdOnSecond.Email)
+
+	var existingOnSecond integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).FirstOrCreate(
+		&existingOnSecond,
+		map[string]any{"email": "themsaid@gmail.com"},
+	))
+	assert.Equal(t, uint64(2), existingOnSecond.ID)
+	assert.Equal(t, "themsaid@gmail.com", existingOnSecond.Email)
+
+	secondCount, err = cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).Count()
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), secondCount)
+
+	defaultCount, err := cloneRelationQuery(t, defaultQuery).Model(&integrationUser{}).Count()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), defaultCount)
 }
 
 func TestIntegration_CreatingModelWithEmptyAttributes(t *testing.T) {
@@ -1504,17 +1653,61 @@ func TestIntegration_ChunkByIdWithLimitsAndOffsets(t *testing.T) {
 	assert.Equal(t, 2, chunks)
 }
 
-// TestIntegration_ChunkByIdWithNonIncrementingKey stays skipped: the corpus pages
-// EloquentTestNonIncrementingSecond (table non_incrementing_users, no key column, declared on
-// 'second_connection') - the harness opens one sqlite connection, so the second connection the
-// corpus's chunkById(2, cb, 'name') runs on does not exist.
 func TestIntegration_ChunkByIdWithNonIncrementingKey(t *testing.T) {
-	t.Skip(integrationSkipChunkSecondConn)
+	defaultQuery, secondQuery := newMultiConnectionQueries(t)
+	// Create non_incrementing_users ONLY on second_connection (mirroring createSchema() in Laravel's
+	// DatabaseEloquentIntegrationTest.php) so any statement that failed to route through
+	// integrationNonIncrementingSecond.Connection() onto "second_connection" would error immediately.
+	runRelationSchema(t, secondQuery, `create table non_incrementing_users (name varchar null)`)
+
+	for _, name := range []string{" First", " Second", " Third"} {
+		require.NoError(t, cloneRelationQuery(t, defaultQuery).Model(&integrationNonIncrementingSecond{}).Create(map[string]any{
+			"name": name,
+		}))
+	}
+
+	i := 0
+	var users []integrationNonIncrementingSecond
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Model(&integrationNonIncrementingSecond{}).ChunkById(2, &users, func(page int) error {
+		if i == 0 {
+			require.Len(t, users, 2)
+			assert.Equal(t, " First", integrationDeref(users[0].Name))
+			assert.Equal(t, " Second", integrationDeref(users[1].Name))
+		} else {
+			require.Len(t, users, 1)
+			assert.Equal(t, " Third", integrationDeref(users[0].Name))
+		}
+		i++
+		return nil
+	}, "name"))
+	assert.Equal(t, 2, i)
 }
 
-// TestIntegration_EachByIdWithNonIncrementingKey shares the skip above.
 func TestIntegration_EachByIdWithNonIncrementingKey(t *testing.T) {
-	t.Skip(integrationSkipChunkSecondConn)
+	defaultQuery, secondQuery := newMultiConnectionQueries(t)
+	runRelationSchema(t, secondQuery, `create table non_incrementing_users (name varchar null)`)
+
+	for _, name := range []string{" First", " Second", " Third"} {
+		require.NoError(t, cloneRelationQuery(t, defaultQuery).Model(&integrationNonIncrementingSecond{}).Create(map[string]any{
+			"name": name,
+		}))
+	}
+
+	type seenEntry struct {
+		name  string
+		index int
+	}
+	var got []seenEntry
+	var user integrationNonIncrementingSecond
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Model(&integrationNonIncrementingSecond{}).EachById(2, &user, func(index int) error {
+		got = append(got, seenEntry{name: integrationDeref(user.Name), index: index})
+		return nil
+	}, "name"))
+	assert.Equal(t, []seenEntry{
+		{name: " First", index: 0},
+		{name: " Second", index: 1},
+		{name: " Third", index: 2},
+	}, got)
 }
 
 // integrationSeedPagedUsers ports the corpus's EloquentTestUser::insert([...]) seed for the paging
@@ -1739,7 +1932,27 @@ func TestIntegration_OneToManyRelationship(t *testing.T) {
 }
 
 func TestIntegration_BasicModelHydration(t *testing.T) {
-	t.Skip(integrationSkipDefaultConnection)
+	defaultQuery, secondQuery := newMultiConnectionQueries(t)
+	integrationSchema(t, defaultQuery)
+	integrationSchema(t, secondQuery)
+
+	user1 := integrationUser{Email: "taylorotwell@gmail.com"}
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Save(&user1))
+
+	user2 := integrationUser{Email: "abigailotwell@gmail.com"}
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Save(&user2))
+
+	defaultCount, err := cloneRelationQuery(t, defaultQuery).Model(&integrationUser{}).Count()
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), defaultCount)
+
+	var models []integrationUser
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationUser{}).
+		Raw("SELECT * FROM users WHERE email = ?", "abigailotwell@gmail.com").
+		Get(&models))
+
+	require.Len(t, models, 1)
+	assert.Equal(t, "abigailotwell@gmail.com", models[0].Email)
 }
 
 func TestIntegration_FirstOrNewOnHasOneRelationShip(t *testing.T) {
@@ -2190,7 +2403,32 @@ func TestIntegration_WithWhereHasOnNestedSelfReferencingHasManyRelationship(t *t
 }
 
 func TestIntegration_HasWithNonWhereBindings(t *testing.T) {
-	t.Skip(integrationSkipBindings)
+	query := newRelationQuery(t)
+	integrationSchema(t, query)
+
+	user := integrationUser{ID: 1, Email: "taylorotwell@gmail.com"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+
+	post := integrationPost{Name: "Post 2"}
+	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).Create(&post))
+	photo := integrationPhoto{Name: "photo.jpg"}
+	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "Photos").(contractsorm.MorphManyRelation).Create(&photo))
+
+	q := cloneRelationQuery(t, query).Model(&integrationUser{}).Has("PostWithPhotos")
+
+	// Oracle (illuminate/database v12.55.1): mergeConstraintsFrom copies only the relation query's
+	// 'where' clauses and 'where' bindings, never leaking its 'join' bindings into the outer EXISTS
+	// query — `select * from "users" where exists (select * from "posts" where "users"."id" =
+	// "posts"."user_id")` with 0 placeholders and 0 bindings.
+	sqlStr := q.ToSql().Get(&[]integrationUser{})
+	bindings := q.(*databasegorm.OrmBuilder).ToBase().GetBindings()
+	assert.Equal(t, `select * from "users" where exists (select * from "posts" where "users"."id" = "posts"."user_id")`, sqlStr)
+	assert.Equal(t, strings.Count(sqlStr, "?"), len(bindings))
+
+	var users []integrationUser
+	require.NoError(t, q.Get(&users))
+	require.Len(t, users, 1)
+	assert.Equal(t, "taylorotwell@gmail.com", users[0].Email)
 }
 
 func TestIntegration_HasOnMorphToRelationship(t *testing.T) {
@@ -2931,11 +3169,79 @@ func TestIntegration_ForPageAfterIdCorrectlyPaginates(t *testing.T) {
 }
 
 func TestIntegration_MorphToRelationsAcrossDatabaseConnections(t *testing.T) {
-	t.Skip(integrationSkipMultiConnection)
+	defaultQuery, secondQuery := newMultiConnectionQueries(t)
+	// Mirror createSchema() in DatabaseEloquentIntegrationTest.php: test_orders exists ONLY on the
+	// default connection and test_items exists ONLY on second_connection.
+	runRelationSchema(t, defaultQuery,
+		`create table test_orders (id integer primary key autoincrement, item_type varchar not null, item_id integer not null, created_at datetime null, updated_at datetime null)`,
+	)
+	runRelationSchema(t, secondQuery,
+		`create table test_items (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
+	)
+
+	morphmap.Reset()
+	databaseorm.MorphMap(map[string]any{"item": &integrationItem{}})
+	t.Cleanup(morphmap.Reset)
+
+	// Create Item through defaultQuery: integrationItem.Connection() routes it onto second_connection.
+	item := integrationItem{ID: 1}
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Create(&item))
+
+	order := integrationOrder{ID: 1, ItemType: "item", ItemID: 1}
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Create(&order))
+
+	// Eager-load path (Laravel's EloquentTestOrder declares $with = ['item']).
+	var eagerOrder integrationOrder
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Model(&integrationOrder{}).With("Item").First(&eagerOrder))
+	eagerItem, ok := eagerOrder.Item.(*integrationItem)
+	require.True(t, ok, "With('Item') must resolve integrationItem from second_connection")
+	assert.Equal(t, uint64(1), eagerItem.ID)
+
+	// Lazy Load path.
+	var lazyOrder integrationOrder
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Model(&integrationOrder{}).First(&lazyOrder))
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Load(&lazyOrder, "Item"))
+	lazyItem, ok := lazyOrder.Item.(*integrationItem)
+	require.True(t, ok, "Load(&order, 'Item') must resolve integrationItem from second_connection")
+	assert.Equal(t, uint64(1), lazyItem.ID)
+
+	// Related query path.
+	var relatedItem integrationItem
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Related(&lazyOrder, "Item").First(&relatedItem))
+	assert.Equal(t, uint64(1), relatedItem.ID)
 }
 
 func TestIntegration_EagerLoadedMorphToRelationsOnAnotherDatabaseConnection(t *testing.T) {
-	t.Skip(integrationSkipMultiConnection)
+	defaultQuery, secondQuery := newMultiConnectionQueries(t)
+	integrationSchema(t, defaultQuery)
+	integrationSchema(t, secondQuery)
+	integrationMorphMap(t)
+
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Create(&integrationPost{
+		ID: 1, Name: "Default Connection Post", UserID: 1,
+	}))
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Create(&integrationPhoto{
+		ID: 1, ImageableType: "post", ImageableID: 1, Name: "Photo",
+	}))
+
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Create(&integrationPost{
+		ID: 1, Name: "Second Connection Post", UserID: 1,
+	}))
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Create(&integrationPhoto{
+		ID: 1, ImageableType: "post", ImageableID: 1, Name: "Photo",
+	}))
+
+	var defaultPhoto integrationPhoto
+	require.NoError(t, cloneRelationQuery(t, defaultQuery).Model(&integrationPhoto{}).With("Imageable").First(&defaultPhoto))
+	defaultConnectionPost, ok := defaultPhoto.Imageable.(*integrationPost)
+	require.True(t, ok)
+	assert.Equal(t, "Default Connection Post", defaultConnectionPost.Name)
+
+	var secondPhoto integrationPhoto
+	require.NoError(t, cloneRelationQuery(t, secondQuery).Model(&integrationPhoto{}).With("Imageable").First(&secondPhoto))
+	secondConnectionPost, ok := secondPhoto.Imageable.(*integrationPost)
+	require.True(t, ok)
+	assert.Equal(t, "Second Connection Post", secondConnectionPost.Name)
 }
 
 func TestIntegration_BelongsToManyCustomPivot(t *testing.T) {

@@ -56,7 +56,7 @@ const (
 
 	skipModelModelAPI = "PHP-only assertion (no Go equivalent): the test exercises the Eloquent model object's own API (newInstance/booting/traits/factories), which typed Go structs do not carry"
 
-	skipModelConnection = "our ORM diverges: a model's connection is chosen per query (Orm.Connection, ModelWithConnection), not through a mutable setConnection on the instance; the harness registers a single sqlite connection"
+	skipModelConnection = "our ORM diverges: a model's connection is chosen per query (Orm.Connection, ModelWithConnection), not through a mutable setConnection on the instance"
 
 	skipModelDate = "our ORM diverges: dates exist only as the Go field types a model declares — there is no per-attribute date conversion (Carbon objects, getDateFormat, fromDateTime)"
 
@@ -146,6 +146,112 @@ type modelTouchUser struct {
 }
 
 func (modelTouchUser) TableName() string { return "users" }
+
+// modelVariedThrough is the intermediate model for TestModel_RelationsWithVariedConnections's
+// HasManyThrough cases (Laravel's EloquentModelSaveStub).
+type modelVariedThrough struct {
+	ID       uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	ParentID uint64 `gorm:"column:parent_id" db:"parent_id"`
+}
+
+func (modelVariedThrough) TableName() string { return "varied_throughs" }
+
+// modelVariedPivot seeds pivot rows for TestModel_RelationsWithVariedConnections's Many2Many cases.
+type modelVariedPivot struct {
+	ID        uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	ParentID  uint64 `gorm:"column:parent_id" db:"parent_id"`
+	RelatedID uint64 `gorm:"column:related_id" db:"related_id"`
+}
+
+func (modelVariedPivot) TableName() string { return "varied_parent_related" }
+
+// modelVariedRelatedNoConn ports EloquentNoConnectionModelStub: it declares no Connection(), so a
+// relation query resolved from a "non_default" query must execute against "non_default".
+type modelVariedRelatedNoConn struct {
+	ID        uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	ParentID  uint64 `gorm:"column:parent_id" db:"parent_id"`
+	ThroughID uint64 `gorm:"column:through_id" db:"through_id"`
+	TypeType  string `gorm:"column:type_type" db:"type_type"`
+	TypeID    uint64 `gorm:"column:type_id" db:"type_id"`
+	Name      string `gorm:"column:name" db:"name"`
+}
+
+func (modelVariedRelatedNoConn) TableName() string { return "varied_relateds" }
+
+// modelVariedRelatedDiffConn ports EloquentDifferentConnectionModelStub: it explicitly declares
+// "different_connection", so a relation query resolved from a "non_default" query must switch to
+// and read from "different_connection".
+type modelVariedRelatedDiffConn struct {
+	ID        uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	ParentID  uint64 `gorm:"column:parent_id" db:"parent_id"`
+	ThroughID uint64 `gorm:"column:through_id" db:"through_id"`
+	TypeType  string `gorm:"column:type_type" db:"type_type"`
+	TypeID    uint64 `gorm:"column:type_id" db:"type_id"`
+	Name      string `gorm:"column:name" db:"name"`
+}
+
+func (modelVariedRelatedDiffConn) TableName() string  { return "varied_relateds" }
+func (modelVariedRelatedDiffConn) Connection() string { return "different_connection" }
+
+// modelVariedParent ports EloquentModelStub in testRelationsWithVariedConnections, declaring all
+// six relation kinds (HasOne, MorphOne, BelongsTo, HasMany, HasManyThrough, Many2Many) against both
+// a no-connection related model and a "different_connection" related model.
+type modelVariedParent struct {
+	ID        uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+	RelatedID uint64 `gorm:"column:related_id" db:"related_id"`
+	Name      string `gorm:"column:name" db:"name"`
+
+	HasOneNoConn         *modelVariedRelatedNoConn   `gorm:"-" db:"-"`
+	MorphOneNoConn       *modelVariedRelatedNoConn   `gorm:"-" db:"-"`
+	BelongsToNoConn      *modelVariedRelatedNoConn   `gorm:"-" db:"-"`
+	HasManyNoConn        []*modelVariedRelatedNoConn `gorm:"-" db:"-"`
+	HasManyThroughNoConn []*modelVariedRelatedNoConn `gorm:"-" db:"-"`
+	Many2ManyNoConn      []*modelVariedRelatedNoConn `gorm:"-" db:"-"`
+}
+
+func (modelVariedParent) TableName() string { return "varied_parents" }
+
+func (modelVariedParent) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"HasOneNoConn":   contractsorm.HasOne{Related: &modelVariedRelatedNoConn{}, ForeignKey: "parent_id"},
+		"HasOneDiffConn": contractsorm.HasOne{Related: &modelVariedRelatedDiffConn{}, ForeignKey: "parent_id"},
+
+		"MorphOneNoConn":   contractsorm.MorphOne{Related: &modelVariedRelatedNoConn{}, Name: "type"},
+		"MorphOneDiffConn": contractsorm.MorphOne{Related: &modelVariedRelatedDiffConn{}, Name: "type"},
+
+		"BelongsToNoConn":   contractsorm.BelongsTo{Related: &modelVariedRelatedNoConn{}, ForeignKey: "related_id"},
+		"BelongsToDiffConn": contractsorm.BelongsTo{Related: &modelVariedRelatedDiffConn{}, ForeignKey: "related_id"},
+
+		"HasManyNoConn":   contractsorm.HasMany{Related: &modelVariedRelatedNoConn{}, ForeignKey: "parent_id"},
+		"HasManyDiffConn": contractsorm.HasMany{Related: &modelVariedRelatedDiffConn{}, ForeignKey: "parent_id"},
+
+		"HasManyThroughNoConn": contractsorm.HasManyThrough{
+			Related:   &modelVariedRelatedNoConn{},
+			Through:   &modelVariedThrough{},
+			FirstKey:  "parent_id",
+			SecondKey: "through_id",
+		},
+		"HasManyThroughDiffConn": contractsorm.HasManyThrough{
+			Related:   &modelVariedRelatedDiffConn{},
+			Through:   &modelVariedThrough{},
+			FirstKey:  "parent_id",
+			SecondKey: "through_id",
+		},
+
+		"Many2ManyNoConn": contractsorm.Many2Many{
+			Related:         &modelVariedRelatedNoConn{},
+			Table:           "varied_parent_related",
+			ForeignPivotKey: "parent_id",
+			RelatedPivotKey: "related_id",
+		},
+		"Many2ManyDiffConn": contractsorm.Many2Many{
+			Related:         &modelVariedRelatedDiffConn{},
+			Table:           "varied_parent_related",
+			ForeignPivotKey: "parent_id",
+			RelatedPivotKey: "related_id",
+		},
+	}
+}
 
 // modelDispatchesUser wires a custom event handler through the DispatchesEvents contract, the Go
 // form of the corpus's $dispatchesEvents map.
@@ -1289,9 +1395,129 @@ func TestModel_BelongsToManyCreatesProperRelation(t *testing.T) {
 }
 
 func TestModel_RelationsWithVariedConnections(t *testing.T) {
-	// Laravel asserts each relation kind's related model inherits the parent's connection or its
-	// own explicit one.
-	t.Skip(skipModelConnection + "; relation related-models inherit or override the parent's connection")
+	defaultQuery, nonDefaultQuery, differentQuery := newVariedConnectionQueries(t)
+
+	seedConnection := func(query contractsorm.Query, label string) modelVariedParent {
+		runRelationSchema(t, query,
+			`create table varied_parents (id integer primary key autoincrement, related_id integer not null default 0, name text)`,
+			`create table varied_throughs (id integer primary key autoincrement, parent_id integer not null default 0)`,
+			`create table varied_relateds (id integer primary key autoincrement, parent_id integer not null default 0, through_id integer not null default 0, type_type text, type_id integer not null default 0, name text)`,
+			`create table varied_parent_related (id integer primary key autoincrement, parent_id integer not null, related_id integer not null)`,
+		)
+
+		belongsToTarget := modelVariedRelatedNoConn{Name: label + "_belongs_to"}
+		require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToTarget))
+
+		parent := modelVariedParent{RelatedID: belongsToTarget.ID, Name: label + "_parent"}
+		require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+
+		hasChild := modelVariedRelatedNoConn{ParentID: parent.ID, Name: label + "_has"}
+		require.NoError(t, cloneRelationQuery(t, query).Create(&hasChild))
+
+		morphChild := modelVariedRelatedNoConn{TypeType: "varied_parents", TypeID: parent.ID, Name: label + "_morph"}
+		require.NoError(t, cloneRelationQuery(t, query).Create(&morphChild))
+
+		through := modelVariedThrough{ParentID: parent.ID}
+		require.NoError(t, cloneRelationQuery(t, query).Create(&through))
+
+		throughChild := modelVariedRelatedNoConn{ThroughID: through.ID, Name: label + "_through"}
+		require.NoError(t, cloneRelationQuery(t, query).Create(&throughChild))
+
+		m2mChild := modelVariedRelatedNoConn{Name: label + "_many2many"}
+		require.NoError(t, cloneRelationQuery(t, query).Create(&m2mChild))
+		require.NoError(t, cloneRelationQuery(t, query).Create(&modelVariedPivot{
+			ParentID:  parent.ID,
+			RelatedID: m2mChild.ID,
+		}))
+
+		return parent
+	}
+
+	seedConnection(defaultQuery, "default")
+	seedConnection(nonDefaultQuery, "non_default")
+	seedConnection(differentQuery, "different_connection")
+
+	var parent modelVariedParent
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Where("id", 1).First(&parent))
+	require.Equal(t, "non_default_parent", parent.Name)
+
+	// HasOne: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
+	var hasOneNoConn modelVariedRelatedNoConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasOneNoConn").First(&hasOneNoConn))
+	assert.Equal(t, "non_default_has", hasOneNoConn.Name)
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "HasOneNoConn"))
+	require.NotNil(t, parent.HasOneNoConn)
+	assert.Equal(t, "non_default_has", parent.HasOneNoConn.Name)
+
+	var hasOneDiffConn modelVariedRelatedDiffConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasOneDiffConn").First(&hasOneDiffConn))
+	assert.Equal(t, "different_connection_has", hasOneDiffConn.Name)
+
+	// MorphOne: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
+	var morphOneNoConn modelVariedRelatedNoConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "MorphOneNoConn").First(&morphOneNoConn))
+	assert.Equal(t, "non_default_morph", morphOneNoConn.Name)
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "MorphOneNoConn"))
+	require.NotNil(t, parent.MorphOneNoConn)
+	assert.Equal(t, "non_default_morph", parent.MorphOneNoConn.Name)
+
+	var morphOneDiffConn modelVariedRelatedDiffConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "MorphOneDiffConn").First(&morphOneDiffConn))
+	assert.Equal(t, "different_connection_morph", morphOneDiffConn.Name)
+
+	// BelongsTo: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
+	var belongsToNoConn modelVariedRelatedNoConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "BelongsToNoConn").First(&belongsToNoConn))
+	assert.Equal(t, "non_default_belongs_to", belongsToNoConn.Name)
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "BelongsToNoConn"))
+	require.NotNil(t, parent.BelongsToNoConn)
+	assert.Equal(t, "non_default_belongs_to", parent.BelongsToNoConn.Name)
+
+	var belongsToDiffConn modelVariedRelatedDiffConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "BelongsToDiffConn").First(&belongsToDiffConn))
+	assert.Equal(t, "different_connection_belongs_to", belongsToDiffConn.Name)
+
+	// HasMany: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
+	var hasManyNoConn []modelVariedRelatedNoConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyNoConn").Get(&hasManyNoConn))
+	require.Len(t, hasManyNoConn, 1)
+	assert.Equal(t, "non_default_has", hasManyNoConn[0].Name)
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "HasManyNoConn"))
+	require.Len(t, parent.HasManyNoConn, 1)
+	assert.Equal(t, "non_default_has", parent.HasManyNoConn[0].Name)
+
+	var hasManyDiffConn []modelVariedRelatedDiffConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyDiffConn").Get(&hasManyDiffConn))
+	require.Len(t, hasManyDiffConn, 1)
+	assert.Equal(t, "different_connection_has", hasManyDiffConn[0].Name)
+
+	// HasManyThrough: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
+	var throughNoConn []modelVariedRelatedNoConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyThroughNoConn").Get(&throughNoConn))
+	require.Len(t, throughNoConn, 1)
+	assert.Equal(t, "non_default_through", throughNoConn[0].Name)
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "HasManyThroughNoConn"))
+	require.Len(t, parent.HasManyThroughNoConn, 1)
+	assert.Equal(t, "non_default_through", parent.HasManyThroughNoConn[0].Name)
+
+	var throughDiffConn []modelVariedRelatedDiffConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyThroughDiffConn").Get(&throughDiffConn))
+	require.Len(t, throughDiffConn, 1)
+	assert.Equal(t, "different_connection_through", throughDiffConn[0].Name)
+
+	// Many2Many (belongsToMany): no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
+	var m2mNoConn []modelVariedRelatedNoConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "Many2ManyNoConn").Get(&m2mNoConn))
+	require.Len(t, m2mNoConn, 1)
+	assert.Equal(t, "non_default_many2many", m2mNoConn[0].Name)
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "Many2ManyNoConn"))
+	require.Len(t, parent.Many2ManyNoConn, 1)
+	assert.Equal(t, "non_default_many2many", parent.Many2ManyNoConn[0].Name)
+
+	var m2mDiffConn []modelVariedRelatedDiffConn
+	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "Many2ManyDiffConn").Get(&m2mDiffConn))
+	require.Len(t, m2mDiffConn, 1)
+	assert.Equal(t, "different_connection_many2many", m2mDiffConn[0].Name)
 }
 
 func TestModel_ModelsAssumeTheirName(t *testing.T) {

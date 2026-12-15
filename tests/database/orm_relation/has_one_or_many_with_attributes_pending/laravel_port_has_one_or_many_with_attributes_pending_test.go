@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasegorm "github.com/gradii/framework/database/gorm"
+	"github.com/gradii/framework/database/query/core"
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentHasOneOrManyWithAttributesPendingTest.php
@@ -66,21 +68,10 @@ import (
 //     before the pending loop, which skips every key the instance already carries); a pending
 //     is_admin = 1 reads true under the model's boolean cast (raw attribute 1).
 //
-// The wheres-introspection pair stays skipped with skipWheres: the Go relation query exposes no
-// where-list accessor, so Laravel's wheres bag cannot be asserted — the compiled SQL itself
-// matches the oracle shape (probe 2026-11-01, current tree: `select * from
-// "related_pending_attributes_models" where "related_pending_attributes_models"."parent_id" = ? and
-// "related_pending_attributes_models"."parent_id" is not null`). See the constant.
-//
 // The corpus's setUp creates only a sqlite :memory: connection, no tables, and no test persists a
 // row; every assertion is on the relation/model objects, and make() runs entirely in memory, so
 // the harness's fresh sqlite database only supplies the query handle the relation object is
 // resolved from.
-
-// skipWheres is the reason for the wheres-introspection tests: the Go relation query exposes no
-// where-list accessor, so Laravel's wheres bag cannot be asserted — the compiled SQL matches the
-// oracle shape (probe 2026-11-01, current tree).
-const skipWheres = "our ORM diverges: no where-list accessor — Laravel's toBase()->wheres bag has no Go counterpart, so the wheres contents and count (oracle wheres count 2: the qualified FK equality plus whereNotNull(<fk>)) cannot be asserted; the Go query compiles the same SQL shape (probe 2026-11-01: `select * from \"related_pending_attributes_models\" where \"related_pending_attributes_models\".\"parent_id\" = ? and \"related_pending_attributes_models\".\"parent_id\" is not null`)"
 
 // --- models ------------------------------------------------------------------
 
@@ -287,21 +278,73 @@ func TestHasOneOrManyWithAttributesPending_SingleAttributeApi(t *testing.T) {
 	assert.Equal(t, "Value", relatedModel.Attr)
 }
 
-// Laravel: withAttributes(..., asConditions: false) adds no where — toBase()->wheres holds exactly
-// the qualified FK Basic (value 123) and the qualified FK NotNull, count 2 (oracle). The Go
-// relation query compiles the same shape (probe 2026-11-01: 'select * from
-// "related_pending_attributes_models" where "related_pending_attributes_models"."parent_id" = ? and
-// "related_pending_attributes_models"."parent_id" is not null'), but the wheres bag has no Go
-// accessor, so neither the contents nor the count can be asserted. See skipWheres.
-func TestHasOneOrManyWithAttributesPending_WheresAreNotSet(t *testing.T) {
-	t.Skip(skipWheres)
+func relationBaseWheres(t *testing.T, rel contractsorm.RelationQuery) []core.Where {
+	t.Helper()
+
+	unwrapper, ok := rel.(interface{ GetQuery() contractsorm.Query })
+	require.True(t, ok, "relation must expose GetQuery")
+	ob, ok := unwrapper.GetQuery().(*databasegorm.OrmBuilder)
+	require.True(t, ok, "relation query must be *OrmBuilder")
+
+	return ob.ToBase().State().Wheres
 }
 
-// Laravel: a pending null value is accepted — the wheres stay count 2 (oracle) and make() reads
-// the key back as null. Go: no where list, so the wheres assertion cannot hold — the test stays
-// with the wheres pair.
+// Laravel: withAttributes(..., asConditions: false) adds no where — toBase()->wheres holds exactly
+// the qualified FK Basic (value 123) and the qualified FK NotNull, count 2.
+func TestHasOneOrManyWithAttributesPending_WheresAreNotSet(t *testing.T) {
+	query := newRelationQuery(t)
+
+	parent := relatedPendingAttributesModel{ID: 123}
+
+	relationship := relatedAs[contractsorm.HasManyRelation](t, query, &parent, "Children")
+	relationship.WithAttributes(map[string]any{"a key": "the value"}, false)
+
+	wheres := relationBaseWheres(t, relationship)
+
+	assert.Contains(t, wheres, core.Where{
+		Type:     core.WhereBasic,
+		Column:   "related_pending_attributes_models.parent_id",
+		Operator: "=",
+		Value:    uint64(123),
+		Boolean:  core.BooleanAnd,
+	})
+	assert.Contains(t, wheres, core.Where{
+		Type:    core.WhereNotNullType,
+		Column:  "related_pending_attributes_models.parent_id",
+		Boolean: core.BooleanAnd,
+	})
+	assert.Len(t, wheres, 2)
+}
+
+// Laravel: a pending null value is accepted — the wheres stay count 2 and make() reads the key
+// back as null/empty.
 func TestHasOneOrManyWithAttributesPending_NullValueIsAccepted(t *testing.T) {
-	t.Skip(skipWheres + "; the null read-back shares the same missing where list (its wheres assertion cannot hold), so the test stays with the wheres pair")
+	query := newRelationQuery(t)
+
+	parent := relatedPendingAttributesModel{ID: 123}
+
+	relationship := relatedAs[contractsorm.HasManyRelation](t, query, &parent, "Children")
+	relationship.WithAttributes(map[string]any{"a key": nil}, false)
+
+	wheres := relationBaseWheres(t, relationship)
+
+	var relatedModel relatedPendingAttributesModel
+	require.NoError(t, relationship.Make(&relatedModel))
+
+	assert.Empty(t, relatedModel.AKey)
+	assert.Contains(t, wheres, core.Where{
+		Type:     core.WhereBasic,
+		Column:   "related_pending_attributes_models.parent_id",
+		Operator: "=",
+		Value:    uint64(123),
+		Boolean:  core.BooleanAnd,
+	})
+	assert.Contains(t, wheres, core.Where{
+		Type:    core.WhereNotNullType,
+		Column:  "related_pending_attributes_models.parent_id",
+		Boolean: core.BooleanAnd,
+	})
+	assert.Len(t, wheres, 2)
 }
 
 // Laravel: hasMany(...)->withAttributes(..., false)->one()->make(); oracle: one() returns a HasOne

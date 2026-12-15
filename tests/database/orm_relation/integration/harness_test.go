@@ -74,6 +74,65 @@ func newRelationQuery(t *testing.T) contractsorm.Query {
 	return query
 }
 
+// newMultiConnectionQueries opens two distinct file-backed sqlite databases for one test — the
+// corpus's default connection and "second_connection" — registered together in the same config so
+// models declaring Connection() == "second_connection" automatically route and refresh onto the
+// second database when queried from defaultQuery, while explicit second-connection reads and writes
+// run directly on secondQuery. Both connection pools are purged at test cleanup.
+func newMultiConnectionQueries(t *testing.T) (contractsorm.Query, contractsorm.Query) {
+	t.Helper()
+
+	tempDir := t.TempDir()
+	defaultConn := "orm_relation_" + str.Random(6)
+	secondSource := "orm_relation_second_" + str.Random(6)
+	defaultDSN := "file:" + filepath.ToSlash(filepath.Join(tempDir, "relation.db")) + "?_pragma=foreign_keys(1)"
+	secondDSN := "file:" + filepath.ToSlash(filepath.Join(tempDir, "second.db")) + "?_pragma=foreign_keys(1)"
+
+	config := frameworkconfig.NewApplication("")
+	config.Add("database.default", defaultConn)
+	config.Add("database.pool", map[string]any{"max_open_conns": 1, "max_idle_conns": 1})
+	config.Add("database.connections."+defaultConn, map[string]any{
+		"driver": sqlite.Name,
+		"dsn":    defaultDSN,
+		"via": func() (contractsdriver.Driver, error) {
+			return sqlite.NewSqlite(config, nil, defaultConn), nil
+		},
+	})
+	config.Add("database.connections."+secondSource, map[string]any{
+		"driver": sqlite.Name,
+		"dsn":    secondDSN,
+		"via": func() (contractsdriver.Driver, error) {
+			return sqlite.NewSqlite(config, nil, secondSource), nil
+		},
+	})
+	config.Add("database.connections.second_connection", map[string]any{
+		"driver": sqlite.Name,
+		"dsn":    secondDSN,
+		"via": func() (contractsdriver.Driver, error) {
+			return sqlite.NewSqlite(config, nil, secondSource), nil
+		},
+	})
+
+	ctx := context.Background()
+	log := utils.NewTestLog()
+
+	defaultDB, err := frameworkdb.BuildDB(ctx, config, log, defaultConn, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, defaultDB.Purge()) })
+
+	secondDB, err := frameworkdb.BuildDB(ctx, config, log, "second_connection", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, secondDB.Purge()) })
+
+	defaultQuery, _, err := databasegorm.BuildQuery(ctx, config, defaultConn, log, nil, nil)
+	require.NoError(t, err)
+
+	secondQuery, _, err := databasegorm.BuildQuery(ctx, config, "second_connection", log, nil, nil)
+	require.NoError(t, err)
+
+	return defaultQuery, secondQuery
+}
+
 // cloneRelationQuery returns an independent copy of the test's query handle. Every seeding or
 // assertion chain starts with one, the way the Orm facade's Query() hands out a fresh builder per
 // call: without it, a Where one chain wrote would stay on the handle and narrow the next query.

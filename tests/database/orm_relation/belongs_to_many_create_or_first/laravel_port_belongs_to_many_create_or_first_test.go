@@ -46,7 +46,7 @@ import (
 //
 // # The D1 repair and what the port pins now
 //
-// The m2m leaf methods (database/gorm/relations/many2many.go:17/:21/:25/:33 -> the relation
+// The m2m leaf methods (database/gorm/relations/belongs_to_many.go:17/:21/:25/:33 -> the relation
 // writer's shells) used to reject Many2Many in three of the four write shells; the D1 item of the
 // 1:1 alignment round ported BelongsToMany::findOrNew (BelongsToMany.php:621), firstOrNew (:637),
 // firstOrCreate (:655) and createOrFirst (:681) semantics into the shells for Many2Many /

@@ -458,9 +458,18 @@ func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithout
 }
 
 func TestHasOneThroughOfMany_QualifyingSubSelectColumn(t *testing.T) {
-	// Laravel: $user->latest_login()->qualifySubSelectColumn('id') === 'latest_login.id' (the oracle
-	// confirms). The Go ORM exposes no such accessor.
-	t.Skip("PHP-only assertion (no Go equivalent): the Go ORM has no qualifySubSelectColumn accessor")
+	query := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, query)
+
+	// Laravel: $user = HasOneThroughOfManyTestUser::make(); (unsaved parent instance).
+	user := hasOneThroughOfManyUser{}
+
+	relation, ok := cloneRelationQuery(t, query).Related(&user, "LatestLogin").(interface {
+		QualifySubSelectColumn(column string) string
+	})
+	require.True(t, ok, "LatestLogin relation must expose QualifySubSelectColumn")
+	assert.Equal(t, "latest_login.id", relation.QualifySubSelectColumn("id"))
+	assert.Equal(t, "latest_login.id", relation.QualifySubSelectColumn("logins.id"))
 }
 
 func TestHasOneThroughOfMany_ItFailsWhenUsingInvalidAggregate(t *testing.T) {

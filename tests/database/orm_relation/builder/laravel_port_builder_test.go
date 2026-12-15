@@ -24,9 +24,8 @@
 //
 // Where our ORM diverges from the asserted Laravel behavior, the divergence was probed (the
 // equivalent Go chain compiled against the harness) and the test is skipped with the concrete
-// divergence — never weakened. The recurring divergences:
+// divergence — never weakened. The recurring divergence:
 //
-//   - no Pipe on the Go builder;
 //   - an update with no where/key is refused (OrmMissingWhereClause) where Laravel compiles a
 //     full-table update.
 package builder
@@ -35,6 +34,7 @@ import (
 	"context"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,21 +61,11 @@ const (
 
 	builderSkipPHPOnlyQueryPassThru = "PHP-only assertion (no Go equivalent): $builder->foobar() / insert() / raw() pass through PHP __call to the base query builder; Go has no dynamic method dispatch and the base builder is reached through typed methods"
 
-	builderSkipPHPOnlyModelIntrospection = "PHP-only assertion (no Go equivalent): qualifyColumn is a Model method in PHP; a Go model declares columns through struct tags and the ORM qualifies internally (WhereKey / WithAttributes), so there is no public accessor to call"
-
 	builderSkipPHPOnlyHigherOrder = "PHP-only assertion (no Go equivalent): the higher-order $builder->orWhere->two() / $builder->whereNot->two() property-magic dispatch has no Go counterpart — a Go caller chains OrWhere(func) / Where(func) explicitly"
-
-	builderSkipPHPOnlyMorphNested = "PHP-only assertion (no Go equivalent): the test discovers the morph types to constrain at runtime from a connection-level select and introspects $morph->getMorphType(); Go resolves polymorphic types from the declared Relations() MorphTo and an explicit typed model list"
-
-	builderSkipPHPOnlyDynamicRelation = "PHP-only assertion (no Go equivalent): resolveRelationUsing() registers a relation on the model at runtime; Go relations are declared statically in the model's Relations() map"
-
-	builderSkipPHPOnlyGlobalScope = "PHP-only assertion (no Go equivalent): addGlobalScope()/removal mutates a class-static registry between the builder's creation and its compilation; Go models have no class-static global-scope registry (scopes mount per builder via ApplyScope/RemoveScope, with only SoftDeletingScope automatic), so the mid-test registration swap cannot be reproduced"
 
 	builderSkipPHPOnlyWithCasts = "PHP-only assertion (no Go equivalent): mergeCasts is PHP cast declaration on the model; Go models carry concrete field types and there is no cast registry to merge into"
 
 	builderSkipPHPOnlyPassthruCase = "PHP-only assertion (no Go equivalent): PHP method dispatch is case-insensitive and the $passthru lowercase-naming convention is PHP-internal (no Go method can assert its own dispatch casing)"
-
-	builderSkipNoPipe = "our ORM diverges: the Go builder has no Pipe — a caller passes the query to a plain Go function"
 
 	builderSkipUpdateGuard = "our ORM diverges: an update with no where clause or model key is refused (OrmMissingWhereClause — ToSql().Update returns \"\"), where the corpus compiles the full-table `update \"table\" set \"foo\" = ?, \"updated_at\" = ?` (oracle, sqlite grammar); with a keyed model the Go statement adds `where \"id\" = ?`, so the pinned statement cannot be produced"
 )
@@ -395,17 +385,42 @@ func (builderAggregateCloseRelatedStub) Relations() map[string]contractsorm.Rela
 		"bar": contractsorm.HasMany{Related: &builderAggregateFarRelatedStub{}, ForeignKey: "eloquent_builder_test_model_close_related_stub_id"},
 		// baz(): the same hasMany(FarRelatedStub::class), the second relation testOrHasNested reads.
 		"baz": contractsorm.HasMany{Related: &builderAggregateFarRelatedStub{}, ForeignKey: "eloquent_builder_test_model_close_related_stub_id"},
+		// bam(): hasMany(OtherFarRelatedStub::class), used by testHasNestedWithMorphToAndMultipleSubRelations.
+		"bam": contractsorm.HasMany{Related: &builderAggregateOtherFarRelatedStub{}, ForeignKey: "eloquent_builder_test_model_close_related_stub_id"},
 	}
 }
 
 // builderAggregateFarRelatedStub ports EloquentBuilderTestModelFarRelatedStub: the many-to-many
-// target behind the user_role pivot.
+// target behind the user_role pivot and one of the morph targets for morph.baz / morph.baz.bam.
 type builderAggregateFarRelatedStub struct {
-	ID uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	ID    uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	BazID uint64 `gorm:"column:baz_id"`
 }
 
 func (builderAggregateFarRelatedStub) TableName() string {
 	return "eloquent_builder_test_model_far_related_stubs"
+}
+
+func (builderAggregateFarRelatedStub) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"baz": contractsorm.BelongsTo{Related: &builderAggregateCloseRelatedStub{}, ForeignKey: "baz_id"},
+	}
+}
+
+// builderAggregateOtherFarRelatedStub ports EloquentBuilderTestModelOtherFarRelatedStub.
+type builderAggregateOtherFarRelatedStub struct {
+	ID    uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	BazID uint64 `gorm:"column:baz_id"`
+}
+
+func (builderAggregateOtherFarRelatedStub) TableName() string {
+	return "eloquent_builder_test_model_other_far_related_stubs"
+}
+
+func (builderAggregateOtherFarRelatedStub) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"baz": contractsorm.BelongsTo{Related: &builderAggregateCloseRelatedStub{}, ForeignKey: "baz_id"},
+	}
 }
 
 // builderEagerParentRow builds the corpus's parent/order/line seed used by several eager ports.
@@ -2025,13 +2040,20 @@ func TestBuilder_QueryPassThru(t *testing.T) {
 }
 
 func TestBuilder_QualifyColumn(t *testing.T) {
-	// Laravel: $model->qualifyColumn('column') prefixes the model's table (foo_table.column).
-	t.Skip(builderSkipPHPOnlyModelIntrospection)
+	base := newRelationQuery(t)
+	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	ob.SetModel(&builderStringPK{})
+
+	assert.Equal(t, "foo_table.column", ob.QualifyColumn("column"))
+	assert.Equal(t, "other.column", ob.QualifyColumn("other.column"))
 }
 
 func TestBuilder_QualifyColumns(t *testing.T) {
-	// Laravel: qualifyColumns(['column', 'name']) qualifies each entry.
-	t.Skip(builderSkipPHPOnlyModelIntrospection)
+	base := newRelationQuery(t)
+	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	ob.SetModel(&builderStringPK{})
+
+	assert.Equal(t, []string{"foo_table.column", "foo_table.name"}, ob.QualifyColumns([]string{"column", "name"}))
 }
 
 // --- ports: nested where with soft deletes ---------------------------------------
@@ -2416,10 +2438,38 @@ func TestBuilder_WithCountAndMergedWheres(t *testing.T) {
 			ToSql().Get(&builderAggregateParentStub{}))
 }
 
+type builderAggregateScopedCountParentStub struct {
+	ID    uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	FooID uint64 `gorm:"column:foo_id"`
+}
+
+func (builderAggregateScopedCountParentStub) TableName() string {
+	return "eloquent_builder_test_model_parent_stubs"
+}
+
+func (builderAggregateScopedCountParentStub) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"foo": contractsorm.BelongsTo{
+			Related:    &builderAggregateCloseRelatedStub{},
+			ForeignKey: "foo_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("withCount", func(sq contractsorm.Query) contractsorm.Query {
+					sq.(*databasegorm.OrmBuilder).GetQuery().AddSelect("id")
+					return sq
+				})
+			},
+		},
+	}
+}
+
 func TestBuilder_WithCountAndGlobalScope(t *testing.T) {
-	// Laravel: a global scope added on the related model and replaced before toSql must not leak
-	// into the count subquery.
-	t.Skip(builderSkipPHPOnlyGlobalScope)
+	query := newRelationQuery(t)
+
+	// Laravel: a global scope on the related model calling addSelect('id') must not leak into the
+	// count(*) select list of withCount(['foo']).
+	assert.Equal(t,
+		`select "id", (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_count" from "eloquent_builder_test_model_parent_stubs"`,
+		cloneRelationQuery(t, query).Model(&builderAggregateScopedCountParentStub{}).Select("id").WithCount("foo").ToSql().Get(&builderAggregateScopedCountParentStub{}))
 }
 
 func TestBuilder_WithMin(t *testing.T) {
@@ -2539,10 +2589,35 @@ func TestBuilder_WithAggregateAlias(t *testing.T) {
 			ToSql().Get(&builderAggregateParentStub{}))
 }
 
+type builderSelfConstrainedStub struct {
+	ID        uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	ParentID  uint64 `gorm:"column:parent_id"`
+	EnumValue string `gorm:"column:enum_value"`
+}
+
+func (builderSelfConstrainedStub) TableName() string { return "table" }
+
+func (builderSelfConstrainedStub) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"children": contractsorm.HasMany{
+			Related:    &builderSelfConstrainedStub{},
+			ForeignKey: "parent_id",
+			LocalKey:   "id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.Where("enum_value", "val")
+			},
+		},
+	}
+}
+
 func TestBuilder_WithAggregateAndSelfRelationConstrain(t *testing.T) {
-	// Laravel: resolveRelationUsing('children', ...) registers a self relation at runtime, then
-	// withCount('children') pins the aliased subquery with the relation's where inside.
-	t.Skip(builderSkipPHPOnlyDynamicRelation)
+	query := newRelationQuery(t)
+
+	// Laravel: a constrained self hasMany relation ('children' with where('enum_value', ...)) under
+	// withCount('children') pins the aliased self-join count subquery with the relation's where.
+	assert.Equal(t,
+		`select "table".*, (select count(*) from "table" as "self_alias_hash" where "table"."id" = "self_alias_hash"."parent_id" and "enum_value" = ?) as "children_count" from "table"`,
+		normalizeBuilderSelfAlias(cloneRelationQuery(t, query).Model(&builderSelfConstrainedStub{}).WithCount("children").ToSql().Get(&builderSelfConstrainedStub{})))
 }
 
 // --- withExists family ------------------------------------------------------------
@@ -2585,10 +2660,38 @@ func TestBuilder_WithExistsAndMergedWheres(t *testing.T) {
 			ToSql().Get(&builderAggregateParentStub{}))
 }
 
+type builderAggregateScopedExistsParentStub struct {
+	ID    uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	FooID uint64 `gorm:"column:foo_id"`
+}
+
+func (builderAggregateScopedExistsParentStub) TableName() string {
+	return "eloquent_builder_test_model_parent_stubs"
+}
+
+func (builderAggregateScopedExistsParentStub) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"foo": contractsorm.BelongsTo{
+			Related:    &builderAggregateCloseRelatedStub{},
+			ForeignKey: "foo_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				return q.ApplyScope("withExists", func(sq contractsorm.Query) contractsorm.Query {
+					sq.(*databasegorm.OrmBuilder).GetQuery().AddSelect("id")
+					return sq
+				})
+			},
+		},
+	}
+}
+
 func TestBuilder_WithExistsAndGlobalScope(t *testing.T) {
-	// Laravel: a global scope added on the related model and replaced before toSql must not leak
-	// into the exists subquery.
-	t.Skip(builderSkipPHPOnlyGlobalScope)
+	query := newRelationQuery(t)
+
+	// Laravel: a global scope on the related model calling addSelect('id') must not leak into the
+	// exists(select * ...) subquery of withExists(['foo']).
+	assert.Equal(t,
+		`select "id", exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_exists" from "eloquent_builder_test_model_parent_stubs"`,
+		cloneRelationQuery(t, query).Model(&builderAggregateScopedExistsParentStub{}).Select("id").WithExists("foo").ToSql().Get(&builderAggregateScopedExistsParentStub{}))
 }
 
 func TestBuilder_WithExistsOnBelongsToMany(t *testing.T) {
@@ -2682,10 +2785,48 @@ func TestBuilder_HasWithConstraintsWithOrWhereAndHavingInSubquery(t *testing.T) 
 		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("name", "larry").WhereHas("address", closure).Where("age", 29).ToRawSql().Get(&builderAggregateParentStub{}))
 }
 
+type builderSubqueryFromParentStub struct {
+	ID    uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	FooID uint64 `gorm:"column:foo_id"`
+	Name  string `gorm:"column:name"`
+	Age   int    `gorm:"column:age"`
+}
+
+func (builderSubqueryFromParentStub) TableName() string {
+	return "eloquent_builder_test_model_parent_stubs"
+}
+
+func (builderSubqueryFromParentStub) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"addressAsExpression": contractsorm.BelongsTo{
+			Related:    &builderAggregateCloseRelatedStub{},
+			ForeignKey: "foo_id",
+			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+				ob := q.(*databasegorm.OrmBuilder)
+				sub := databasequery.NewBuilder(ob.GetQuery().Grammar()).From("eloquent_builder_test_model_close_related_stubs", "")
+				ob.GetQuery().FromSub(sub, "eloquent_builder_test_model_close_related_stubs")
+				return ob
+			},
+		},
+	}
+}
+
 func TestBuilder_HasWithConstraintsWithOrWhereAndSubqueryInRelationFromClause(t *testing.T) {
-	// Laravel: resolveRelationUsing registers an address relation built from a subquery (fromSub)
-	// and whereHas pins the same grouped/having subquery SQL.
-	t.Skip(builderSkipPHPOnlyDynamicRelation)
+	query := newRelationQuery(t)
+
+	// Laravel: an address relation whose query sets fromSub(...) still compiles the standard
+	// correlated exists subquery with grouped orWhere, having, and exact binding order.
+	built := cloneRelationQuery(t, query).Model(&builderSubqueryFromParentStub{}).
+		Where("name", "larry").
+		WhereHas("addressAsExpression", func(q contractsorm.Query) contractsorm.Query {
+			return q.Where("zipcode", "90210").OrWhere("zipcode", "90220").Having("street", "=", "fooside dr")
+		}).
+		Where("age", 29).(*databasegorm.OrmBuilder)
+
+	assert.Equal(t,
+		`select * from "eloquent_builder_test_model_parent_stubs" where "name" = ? and exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and ("zipcode" = ? or "zipcode" = ?) having "street" = ?) and "age" = ?`,
+		built.ToSql().Get(&builderSubqueryFromParentStub{}))
+	assert.Equal(t, []any{"larry", "90210", "90220", "fooside dr", 29}, built.ToBase().GetBindings())
 }
 
 func TestBuilder_HasWithConstraintsAndJoinAndHavingInSubquery(t *testing.T) {
@@ -2872,15 +3013,108 @@ func TestBuilder_HasNested(t *testing.T) {
 }
 
 func TestBuilder_HasNestedWithMorphTo(t *testing.T) {
-	// Laravel: has('morph.baz') resolves the morph types from a connection-level select and pins
-	// the orWhereHasMorph equivalent.
-	t.Skip(builderSkipPHPOnlyMorphNested)
+	query := newRelationQuery(t)
+	runRelationSchema(t, query,
+		`create table eloquent_builder_test_model_parent_stubs (id integer primary key autoincrement, bar text, foo_id integer, name text, age integer, quux text, morph_type text, morph_id integer)`,
+		`create table eloquent_builder_test_model_far_related_stubs (id integer primary key autoincrement, baz_id integer)`,
+		`create table eloquent_builder_test_model_other_far_related_stubs (id integer primary key autoincrement, baz_id integer)`,
+		`create table eloquent_builder_test_model_close_related_stubs (id integer primary key autoincrement)`,
+	)
+
+	morphmap.Reset()
+	t.Cleanup(morphmap.Reset)
+	databaseorm.MorphMap(map[string]any{
+		"far":       &builderAggregateFarRelatedStub{},
+		"other_far": &builderAggregateOtherFarRelatedStub{},
+	})
+
+	farType, otherType := "far", "other_far"
+	id1, id2 := uint64(1), uint64(2)
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &farType, MorphID: &id1}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &otherType, MorphID: &id2}))
+
+	// Laravel: has('morph.baz') resolves the morph types from the parent table and produces the
+	// same SQL as orWhereHasMorph for each type (modulo outer parenthesis grouping).
+	expected := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		OrWhereHasMorph("morph", []any{&builderAggregateFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+			return q.Has("baz")
+		}).
+		OrWhereHasMorph("morph", []any{&builderAggregateOtherFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+			return q.Has("baz")
+		}).
+		ToSql().Get(&builderAggregateParentStub{})
+	expected = strings.ReplaceAll(expected, ")))) or ((", "))) or (")
+
+	actual := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		Has("morph.baz").
+		ToSql().Get(&builderAggregateParentStub{})
+
+	assert.Equal(t, expected, actual)
+
+	// Live execution: seed a close row referenced only by far #1, and confirm Has("morph.baz")
+	// returns only the matching parent row.
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateCloseRelatedStub{ID: 10}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateFarRelatedStub{ID: 1, BazID: 10}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateOtherFarRelatedStub{ID: 2, BazID: 999}))
+
+	var matched []builderAggregateParentStub
+	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Has("morph.baz").Get(&matched))
+	require.Len(t, matched, 1)
+	require.NotNil(t, matched[0].MorphType)
+	assert.Equal(t, "far", *matched[0].MorphType)
 }
 
 func TestBuilder_HasNestedWithMorphToAndMultipleSubRelations(t *testing.T) {
-	// Laravel: has('morph.baz.bam') with two morph types pins the same adjusted orWhereHasMorph
-	// statement.
-	t.Skip(builderSkipPHPOnlyMorphNested)
+	query := newRelationQuery(t)
+	runRelationSchema(t, query,
+		`create table eloquent_builder_test_model_parent_stubs (id integer primary key autoincrement, bar text, foo_id integer, name text, age integer, quux text, morph_type text, morph_id integer)`,
+		`create table eloquent_builder_test_model_far_related_stubs (id integer primary key autoincrement, baz_id integer)`,
+		`create table eloquent_builder_test_model_other_far_related_stubs (id integer primary key autoincrement, baz_id integer, eloquent_builder_test_model_close_related_stub_id integer)`,
+		`create table eloquent_builder_test_model_close_related_stubs (id integer primary key autoincrement)`,
+	)
+
+	morphmap.Reset()
+	t.Cleanup(morphmap.Reset)
+	databaseorm.MorphMap(map[string]any{
+		"far":       &builderAggregateFarRelatedStub{},
+		"other_far": &builderAggregateOtherFarRelatedStub{},
+	})
+
+	farType, otherType := "far", "other_far"
+	id1, id2 := uint64(1), uint64(2)
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &farType, MorphID: &id1}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &otherType, MorphID: &id2}))
+
+	// Laravel: has('morph.baz.bam') resolves the morph types and chains baz.bam inside each branch.
+	expected := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		OrWhereHasMorph("morph", []any{&builderAggregateFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+			return q.Has("baz.bam")
+		}).
+		OrWhereHasMorph("morph", []any{&builderAggregateOtherFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+			return q.Has("baz.bam")
+		}).
+		ToSql().Get(&builderAggregateParentStub{})
+	expected = strings.ReplaceAll(expected, ")))) or ((", "))) or (")
+
+	actual := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		Has("morph.baz.bam").
+		ToSql().Get(&builderAggregateParentStub{})
+
+	assert.Equal(t, expected, actual)
+
+	// Live execution: close #10 has a bam child, close #20 does not.
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateCloseRelatedStub{ID: 10}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateCloseRelatedStub{ID: 20}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateFarRelatedStub{ID: 1, BazID: 10}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateOtherFarRelatedStub{ID: 2, BazID: 20}))
+	_, err := cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_other_far_related_stubs (id, baz_id, eloquent_builder_test_model_close_related_stub_id) values (3, 0, 10)`)
+	require.NoError(t, err)
+
+	var matched []builderAggregateParentStub
+	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Has("morph.baz.bam").Get(&matched))
+	require.Len(t, matched, 1)
+	require.NotNil(t, matched[0].MorphType)
+	assert.Equal(t, "far", *matched[0].MorphType)
 }
 
 func TestBuilder_OrHasNested(t *testing.T) {
@@ -3568,7 +3802,23 @@ func TestBuilder_PassthruArrayElementsMustAllBeLowercase(t *testing.T) {
 }
 
 func TestBuilder_PipeCallback(t *testing.T) {
-	// Laravel: pipe($callback) runs the callback with the builder and returns the callback's value
-	// (or the builder when the callback returns nothing).
-	t.Skip(builderSkipNoPipe)
+	base := newRelationQuery(t)
+	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+
+	result := ob.Pipe(func(q contractsorm.Query) any { return 5 })
+	assert.Equal(t, 5, result)
+
+	result = ob.Pipe(func(q contractsorm.Query) any { return nil })
+	assert.Same(t, ob, result)
+
+	result = ob.Pipe(func(q contractsorm.Query) any { return (*databasegorm.OrmBuilder)(nil) })
+	assert.Same(t, ob, result)
+
+	result = ob.Pipe(nil)
+	assert.Same(t, ob, result)
+
+	assert.Empty(t, ob.GetQuery().State().Wheres)
+	result = ob.Pipe(func(q contractsorm.Query) any { return q.Where("foo", "bar") })
+	assert.Same(t, ob, result)
+	assert.Len(t, ob.GetQuery().State().Wheres, 1)
 }

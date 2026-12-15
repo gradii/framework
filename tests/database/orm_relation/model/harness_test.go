@@ -74,6 +74,53 @@ func newRelationQuery(t *testing.T) contractsorm.Query {
 	return query
 }
 
+// newVariedConnectionQueries opens three isolated file-backed sqlite databases under one config —
+// a random database.default connection, "non_default", and "different_connection" — so relation
+// queries started from "non_default" can prove both connection inheritance (when a related model
+// declares no Connection()) and explicit connection switching (when a related model implements
+// ModelWithConnection returning "different_connection") without leaking onto database.default.
+func newVariedConnectionQueries(t *testing.T) (defaultQuery, nonDefaultQuery, differentQuery contractsorm.Query) {
+	t.Helper()
+
+	tempDir := t.TempDir()
+	defaultConn := "orm_relation_" + str.Random(6)
+
+	config := frameworkconfig.NewApplication("")
+	config.Add("database.default", defaultConn)
+	config.Add("database.pool", map[string]any{"max_open_conns": 1, "max_idle_conns": 1})
+
+	register := func(name, filename string) {
+		dsn := "file:" + filepath.ToSlash(filepath.Join(tempDir, filename)) + "?_pragma=foreign_keys(1)"
+		config.Add("database.connections."+name, map[string]any{
+			"driver": sqlite.Name,
+			"dsn":    dsn,
+			"via": func() (contractsdriver.Driver, error) {
+				return sqlite.NewSqlite(config, nil, name), nil
+			},
+		})
+	}
+
+	register(defaultConn, "default.db")
+	register("non_default", "non_default.db")
+	register("different_connection", "different_connection.db")
+
+	ctx := context.Background()
+	log := utils.NewTestLog()
+
+	open := func(name string) contractsorm.Query {
+		db, err := frameworkdb.BuildDB(ctx, config, log, name, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Purge()) })
+
+		query, _, err := databasegorm.BuildQuery(ctx, config, name, log, nil, nil)
+		require.NoError(t, err)
+
+		return query
+	}
+
+	return open(defaultConn), open("non_default"), open("different_connection")
+}
+
 // cloneRelationQuery returns an independent copy of the test's query handle. Every seeding or
 // assertion chain starts with one, the way the Orm facade's Query() hands out a fresh builder per
 // call: without it, a Where one chain wrote would stay on the handle and narrow the next query.
