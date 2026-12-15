@@ -1,7 +1,7 @@
 package support
 
 const (
-	Version = "v1.20.0-alpha.0"
+	Version = "v1.21.0-alpha.1"
 
 	RuntimeArtisan = "artisan"
 	RuntimeTest    = "test"
