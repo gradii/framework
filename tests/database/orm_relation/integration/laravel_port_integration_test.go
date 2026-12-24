@@ -2977,17 +2977,17 @@ func TestIntegration_NestedTransactions(t *testing.T) {
 	inner, err := outer.BeginTransaction()
 	require.NoError(t, err)
 
-	// Laravel's inner transaction() opens a savepoint and its failure rolls back to it; the Go ORM
-	// returns the same handle inside a transaction (no savepoints), so the inner rollback below
-	// aborts the whole scope. The corpus's observable — first() still reads taylor because the
-	// inner write was rolled back — is the same (probe).
+	// Laravel's inner transaction() opens a savepoint and its failure rolls back to it without
+	// aborting the outer transaction; reading inside outer observes the original email and outer
+	// commits cleanly.
 	user.Email = "otwell@laravel.com"
 	require.NoError(t, inner.Save(&user))
 	require.NoError(t, inner.Rollback())
 
 	fresh := integrationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&integrationUser{}).Where("id", user.ID).First(&fresh))
+	require.NoError(t, outer.Model(&integrationUser{}).Where("id", user.ID).First(&fresh))
 	assert.Equal(t, "taylor@laravel.com", fresh.Email)
+	require.NoError(t, outer.Commit())
 }
 
 func TestIntegration_NestedTransactionsUsingSaveOrFailWillSucceed(t *testing.T) {
