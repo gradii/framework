@@ -70,27 +70,76 @@ func (r *OrmBuilder) runEagerLoads(parents []reflect.Value, entries []eagerLoadE
 }
 
 func (r *OrmBuilder) loadOneRelation(parents []reflect.Value, parentModel any, entry eagerLoadEntry, nested []eagerLoadEntry) error {
+	_, err := r.loadOneRelationWithMode(parents, parentModel, entry, nested, true)
+	return err
+}
+
+func (r *OrmBuilder) loadOneRelationWithMode(parents []reflect.Value, parentModel any, entry eagerLoadEntry, nested []eagerLoadEntry, recurse bool) ([]eagerLoadEntry, error) {
 	desc, err := relations.ResolveRelation(parentModel, entry.Relation)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany:
-		return r.loadHasOneOrMany(parents, parentModel, desc, entry, nested, desc.Kind == relKindHasMany)
+		return r.loadHasOneOrManyWithMode(parents, parentModel, desc, entry, nested, desc.Kind == relKindHasMany, recurse)
 	case relKindBelongsTo:
-		return r.loadBelongsTo(parents, parentModel, desc, entry, nested)
+		return r.loadBelongsToWithMode(parents, parentModel, desc, entry, nested, recurse)
 	case relKindMany2Many:
-		return r.loadMany2Many(parents, parentModel, desc, entry, nested)
+		return r.loadMany2ManyKindWithMode(parents, parentModel, desc, entry, nested, false, recurse)
 	case relKindMorphOne, relKindMorphMany:
-		return r.loadMorph(parents, parentModel, desc, entry, nested, desc.Kind == relKindMorphMany)
+		return r.loadMorphWithMode(parents, parentModel, desc, entry, nested, desc.Kind == relKindMorphMany, recurse)
 	case relKindMorphTo:
-		return r.loadMorphTo(parents, parentModel, desc, entry, nested)
+		return r.loadMorphToWithMode(parents, parentModel, desc, entry, nested, recurse)
 	case relKindMorphToMany:
-		return r.loadMorphToMany(parents, parentModel, desc, entry, nested)
+		return r.loadMany2ManyKindWithMode(parents, parentModel, desc, entry, nested, true, recurse)
 	case relKindHasOneThrough, relKindHasManyThrough:
-		return r.loadThrough(parents, parentModel, desc, entry, nested, desc.Kind == relKindHasManyThrough)
+		return r.loadThroughWithMode(parents, parentModel, desc, entry, nested, desc.Kind == relKindHasManyThrough, recurse)
 	}
-	return errors.OrmRelationUnsupported.Args(entry.Relation, reflect.TypeOf(parentModel).String(), fmt.Sprintf("kind=%d", desc.Kind))
+	return nil, errors.OrmRelationUnsupported.Args(entry.Relation, reflect.TypeOf(parentModel).String(), fmt.Sprintf("kind=%d", desc.Kind))
+}
+
+func (r *OrmBuilder) eagerRelatedQuery(related any) *OrmBuilder {
+	rel := r.relatedQuery(related).(*OrmBuilder)
+	if r.withoutEvents {
+		rel.withoutEvents = true
+	}
+	return rel
+}
+
+func (r *OrmBuilder) probeCallbackEagerLoads(parentModel any, entry eagerLoadEntry) ([]eagerLoadEntry, error) {
+	if entry.Callback == nil {
+		return nil, nil
+	}
+	desc, err := relations.ResolveRelation(parentModel, entry.Relation)
+	if err != nil {
+		return nil, err
+	}
+	targetModel := desc.RelatedModel
+	if targetModel == nil {
+		targetModel = parentModel
+	}
+	probe := r.eagerRelatedQuery(targetModel)
+	if scoped, ok := ormBuilderOf(entry.Callback(probe.eagerCallbackTarget(probe, desc, parentModel, entry.Relation))); ok && scoped != nil {
+		probe = scoped
+	}
+	return probe.GetEagerLoads(), nil
+}
+
+func mergeChildEagerLoads(onQueryLoads, nested, callbackLoads []eagerLoadEntry) []eagerLoadEntry {
+	if len(onQueryLoads) == 0 && len(callbackLoads) == 0 {
+		return nested
+	}
+	var merged []eagerLoadEntry
+	for _, entry := range onQueryLoads {
+		merged = relations.MergeEagerLoadEntry(merged, entry)
+	}
+	for _, entry := range nested {
+		merged = relations.MergeEagerLoadEntry(merged, entry)
+	}
+	for _, entry := range callbackLoads {
+		merged = relations.MergeEagerLoadEntry(merged, entry)
+	}
+	return merged
 }
 
 // ---------------------------------------------------------------------------
@@ -98,17 +147,22 @@ func (r *OrmBuilder) loadOneRelation(parents []reflect.Value, parentModel any, e
 // ---------------------------------------------------------------------------
 
 func (r *OrmBuilder) loadHasOneOrMany(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMany bool) error {
+	_, err := r.loadHasOneOrManyWithMode(parents, parentModel, desc, entry, nested, isMany, true)
+	return err
+}
+
+func (r *OrmBuilder) loadHasOneOrManyWithMode(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMany bool, recurse bool) ([]eagerLoadEntry, error) {
 	if len(desc.References) == 0 {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, "", "no references")
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, "", "no references")
 	}
 	ref := desc.References[0]
 	parentSchema, err := parseSchema(parentModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parentField, ok := parentSchema.FieldsByDBName[ref.PrimaryColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+ref.PrimaryColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+ref.PrimaryColumn)
 	}
 
 	// HasOne is the to-one member of this family: a WithDefault declaration fills the parents the
@@ -121,17 +175,23 @@ func (r *OrmBuilder) loadHasOneOrMany(parents []reflect.Value, parentModel any, 
 
 	keys := extractKeys(r, parents, parentField)
 	if len(keys) == 0 {
-		return r.maybeRecurseEmpty(parents, entry.Relation, isMany, nested, defaultFor)
+		if err := r.maybeRecurseEmpty(parents, entry.Relation, isMany, nested, defaultFor); err != nil {
+			return nil, err
+		}
+		if !recurse && entry.Callback != nil {
+			return r.probeCallbackEagerLoads(parentModel, entry)
+		}
+		return nil, nil
 	}
 
-	rel := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)
+	rel := r.eagerRelatedQuery(desc.RelatedModel)
 	if err := rel.err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// The column is named without quotes: the compiler quotes each segment itself, and a name that
 	// arrived already quoted would be quoted a second time.
-	rows, err := rel.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
+	rows, mergedNested, err := rel.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, nested, func(chunk []any) *OrmBuilder {
 		col := desc.RelatedTable + "." + ref.ForeignColumn
 		if !isMany {
 			return rel.eagerOneChild(desc.RelatedTable, col, chunk, "", "")
@@ -140,16 +200,16 @@ func (r *OrmBuilder) loadHasOneOrMany(parents []reflect.Value, parentModel any, 
 		return rel.relatedChild(desc.RelatedTable, col, chunk)
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	relatedSchema, err := parseSchema(desc.RelatedModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fkField, ok := relatedSchema.FieldsByDBName[ref.ForeignColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no related FK field for "+ref.ForeignColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no related FK field for "+ref.ForeignColumn)
 	}
 
 	dict := make(map[string][]reflect.Value, len(rows))
@@ -159,28 +219,36 @@ func (r *OrmBuilder) loadHasOneOrMany(parents []reflect.Value, parentModel any, 
 	}
 
 	if err := r.applyInverseRelations(desc, parents, parentField, dict, !isMany); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.assignToParents(parents, parentField, entry.Relation, dict, isMany, defaultFor); err != nil {
-		return err
+		return nil, err
 	}
-	return rel.recurseNested(rows, nested)
+	if !recurse {
+		return mergedNested, nil
+	}
+	return nil, rel.recurseNested(rows, mergedNested)
 }
 
 func (r *OrmBuilder) loadBelongsTo(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry) error {
+	_, err := r.loadBelongsToWithMode(parents, parentModel, desc, entry, nested, true)
+	return err
+}
+
+func (r *OrmBuilder) loadBelongsToWithMode(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, recurse bool) ([]eagerLoadEntry, error) {
 	if len(desc.References) == 0 {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, "", "no references")
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, "", "no references")
 	}
 	ref := desc.References[0]
 	parentSchema, err := parseSchema(parentModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// For BelongsTo: ref.foreignTable=parent, ref.foreignColumn=FK on parent;
 	// ref.primaryTable=related, ref.primaryColumn=PK on related.
 	fkField, ok := parentSchema.FieldsByDBName[ref.ForeignColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent FK field for "+ref.ForeignColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent FK field for "+ref.ForeignColumn)
 	}
 
 	// With a WithDefault declaration, parents whose foreign key is null or points at no row take
@@ -189,30 +257,36 @@ func (r *OrmBuilder) loadBelongsTo(parents []reflect.Value, parentModel any, des
 
 	keys := extractKeys(r, parents, fkField)
 	if len(keys) == 0 {
-		return r.maybeRecurseEmpty(parents, entry.Relation, false, nested, defaultFor)
+		if err := r.maybeRecurseEmpty(parents, entry.Relation, false, nested, defaultFor); err != nil {
+			return nil, err
+		}
+		if !recurse && entry.Callback != nil {
+			return r.probeCallbackEagerLoads(parentModel, entry)
+		}
+		return nil, nil
 	}
 
-	rel := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)
+	rel := r.eagerRelatedQuery(desc.RelatedModel)
 	if err := rel.err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// The column is named without quotes: the compiler quotes each segment itself, and a name that
 	// arrived already quoted would be quoted a second time.
-	rows, err := rel.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
+	rows, mergedNested, err := rel.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, nested, func(chunk []any) *OrmBuilder {
 		return rel.relatedChild(desc.RelatedTable, desc.RelatedTable+"."+ref.PrimaryColumn, chunk)
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	relatedSchema, err := parseSchema(desc.RelatedModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pkField, ok := relatedSchema.FieldsByDBName[ref.PrimaryColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no related PK field for "+ref.PrimaryColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no related PK field for "+ref.PrimaryColumn)
 	}
 
 	dict := make(map[string][]reflect.Value, len(rows))
@@ -222,23 +296,31 @@ func (r *OrmBuilder) loadBelongsTo(parents []reflect.Value, parentModel any, des
 	}
 
 	if err := r.assignToParents(parents, fkField, entry.Relation, dict, false, defaultFor); err != nil {
-		return err
+		return nil, err
 	}
-	return rel.recurseNested(rows, nested)
+	if !recurse {
+		return mergedNested, nil
+	}
+	return nil, rel.recurseNested(rows, mergedNested)
 }
 
 func (r *OrmBuilder) loadMorph(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMany bool) error {
+	_, err := r.loadMorphWithMode(parents, parentModel, desc, entry, nested, isMany, true)
+	return err
+}
+
+func (r *OrmBuilder) loadMorphWithMode(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMany bool, recurse bool) ([]eagerLoadEntry, error) {
 	if len(desc.References) == 0 {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, "", "no references")
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, "", "no references")
 	}
 	ref := desc.References[0]
 	parentSchema, err := parseSchema(parentModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parentField, ok := parentSchema.FieldsByDBName[ref.PrimaryColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+ref.PrimaryColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+ref.PrimaryColumn)
 	}
 
 	// MorphOne is the to-one member of this family: a WithDefault declaration fills the parents
@@ -250,19 +332,25 @@ func (r *OrmBuilder) loadMorph(parents []reflect.Value, parentModel any, desc *r
 
 	keys := extractKeys(r, parents, parentField)
 	if len(keys) == 0 {
-		return r.maybeRecurseEmpty(parents, entry.Relation, isMany, nested, defaultFor)
+		if err := r.maybeRecurseEmpty(parents, entry.Relation, isMany, nested, defaultFor); err != nil {
+			return nil, err
+		}
+		if !recurse && entry.Callback != nil {
+			return r.probeCallbackEagerLoads(parentModel, entry)
+		}
+		return nil, nil
 	}
 
-	rel := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)
+	rel := r.eagerRelatedQuery(desc.RelatedModel)
 	if err := rel.err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// The child is the related table filtered by the foreign key and by the relation's own morph
 	// value, which is what separates a MorphOne / MorphMany from the plain HasOne / HasMany it is
 	// shaped like. Both columns are named without quotes: the compiler quotes each segment itself,
 	// and a name that arrived already quoted would be quoted a second time.
-	rows, err := rel.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, func(chunk []any) *OrmBuilder {
+	rows, mergedNested, err := rel.runChunkedRelatedQueryCompiled(keys, desc, entry, parentModel, nested, func(chunk []any) *OrmBuilder {
 		fkCol := desc.RelatedTable + "." + ref.ForeignColumn
 		morphCol := desc.RelatedTable + "." + desc.MorphTypeColumn
 		if !isMany {
@@ -273,16 +361,16 @@ func (r *OrmBuilder) loadMorph(parents []reflect.Value, parentModel any, desc *r
 			Where(morphCol, desc.MorphValue).(*OrmBuilder)
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	relatedSchema, err := parseSchema(desc.RelatedModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fkField, ok := relatedSchema.FieldsByDBName[ref.ForeignColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no related FK field for "+ref.ForeignColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no related FK field for "+ref.ForeignColumn)
 	}
 
 	dict := make(map[string][]reflect.Value, len(rows))
@@ -292,12 +380,15 @@ func (r *OrmBuilder) loadMorph(parents []reflect.Value, parentModel any, desc *r
 	}
 
 	if err := r.applyInverseRelations(desc, parents, parentField, dict, !isMany); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.assignToParents(parents, parentField, entry.Relation, dict, isMany, defaultFor); err != nil {
-		return err
+		return nil, err
 	}
-	return rel.recurseNested(rows, nested)
+	if !recurse {
+		return mergedNested, nil
+	}
+	return nil, rel.recurseNested(rows, mergedNested)
 }
 
 // loadMorphTo eager-loads the inverse polymorphic relation. Unlike the outbound MorphOne /
@@ -305,17 +396,22 @@ func (r *OrmBuilder) loadMorph(parents []reflect.Value, parentModel any, desc *r
 // row from the value of the *_type column. Parents are bucketed by morph type, and each bucket
 // runs an IN query against its resolved table.
 func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry) error {
+	_, err := r.loadMorphToWithMode(parents, parentModel, desc, entry, nested, true)
+	return err
+}
+
+func (r *OrmBuilder) loadMorphToWithMode(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, recurse bool) ([]eagerLoadEntry, error) {
 	parentSchema, err := parseSchema(parentModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	typeField, ok := parentSchema.FieldsByDBName[desc.MorphTypeColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.MorphTypeColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.MorphTypeColumn)
 	}
 	idField, ok := parentSchema.FieldsByDBName[desc.MorphIDColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.MorphIDColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.MorphIDColumn)
 	}
 
 	// Bucket parents by morph type, deduplicating IDs per bucket.
@@ -365,10 +461,13 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		// (an empty type column resolves it to the parent's own class), nil otherwise.
 		for _, parent := range parents {
 			if err := r.setRelationDefaultOrNil(parent, entry.Relation, desc, parentModel); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return nil
+		if !recurse && entry.Callback != nil {
+			return r.probeCallbackEagerLoads(parentModel, entry)
+		}
+		return nil, nil
 	}
 
 	// For each bucket: resolve type, run IN query, build a per-bucket id->row dict.
@@ -376,6 +475,7 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		dict   map[string]reflect.Value // parent's dictKey(idVal) -> *RelatedModel
 		rows   []reflect.Value
 		loader *OrmBuilder
+		nested []eagerLoadEntry
 	}
 	resolved := make(map[string]resolvedBucket, len(buckets))
 
@@ -383,15 +483,19 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		b := buckets[morphType]
 		sample := morphmap.Find(morphType)
 		if sample == nil {
-			return errors.OrmMorphTypeUnknown.Args(morphType)
+			return nil, errors.OrmMorphTypeUnknown.Args(morphType)
 		}
 		relatedTable, terr := tableNameFor(sample)
 		if terr != nil {
-			return terr
+			return nil, terr
 		}
-		rel := r.relatedQuery(sample).(*OrmBuilder)
+		relatedSchema, perr := parseSchema(sample)
+		if perr != nil {
+			return nil, perr
+		}
+		rel := r.eagerRelatedQuery(sample)
 		if err := rel.err(); err != nil {
-			return err
+			return nil, err
 		}
 		// Make a per-bucket descriptor so the compiled runner's user-callback gets a
 		// related-shaped query.
@@ -404,7 +508,11 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		}
 		ownerKey := desc.MorphOwnerKey
 		if ownerKey == "" {
-			ownerKey = "id"
+			if len(relatedSchema.PrimaryFields) > 0 && relatedSchema.PrimaryFields[0].DBName != "" {
+				ownerKey = relatedSchema.PrimaryFields[0].DBName
+			} else {
+				ownerKey = "id"
+			}
 		}
 
 		// The bucket's rows are matched on the owner key and are named the way a caller writes a
@@ -436,7 +544,7 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 				return child
 			}
 		}
-		rows, qerr := rel.runChunkedRelatedQueryCompiledWithPost(b.keys, bucketDesc, entry, parentModel, func(chunk []any) *OrmBuilder {
+		rows, bucketNested, qerr := rel.runChunkedRelatedQueryCompiledWithPost(b.keys, bucketDesc, entry, parentModel, nested, func(chunk []any) *OrmBuilder {
 			child := rel.relatedChild(relatedTable, relatedTable+"."+ownerKey, chunk)
 			child.model = bucketDesc.RelatedModel
 			switch {
@@ -449,23 +557,19 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 			return child
 		}, postSelect)
 		if qerr != nil {
-			return qerr
+			return nil, qerr
 		}
 
-		relatedSchema, perr := parseSchema(sample)
-		if perr != nil {
-			return perr
-		}
 		ownerField, ok := relatedSchema.FieldsByDBName[ownerKey]
 		if !ok {
-			return errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no owner key field for "+ownerKey)
+			return nil, errors.OrmRelationUnsupported.Args(entry.Relation, relatedSchema.Name, "no owner key field for "+ownerKey)
 		}
 		dict := make(map[string]reflect.Value, len(rows))
 		for _, row := range rows {
 			val, _ := ownerField.ValueOf(r.ctx, row.Elem())
 			dict[dictKey(val)] = row
 		}
-		resolved[morphType] = resolvedBucket{dict: dict, rows: rows, loader: rel}
+		resolved[morphType] = resolvedBucket{dict: dict, rows: rows, loader: rel, nested: bucketNested}
 	}
 
 	// Assign each parent the row it pointed to.
@@ -474,50 +578,61 @@ func (r *OrmBuilder) loadMorphTo(parents []reflect.Value, parentModel any, desc 
 		idKey := parentBucketKey[i]
 		if morphType == "" || idKey == "" {
 			if err := r.setRelationDefaultOrNil(parent, entry.Relation, desc, parentModel); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		bucketResult, ok := resolved[morphType]
 		if !ok {
 			if err := r.setRelationDefaultOrNil(parent, entry.Relation, desc, parentModel); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		row, ok := bucketResult.dict[idKey]
 		if !ok {
 			if err := r.setRelationDefaultOrNil(parent, entry.Relation, desc, parentModel); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		if err := setRelationField(parent, entry.Relation, []reflect.Value{row}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	if len(desc.MorphWith) > 0 || len(nested) > 0 {
-		// Per-type eager loads: each resolved type recurses independently with its own MorphWith
-		// list merged over the relation's nested loads — matching MorphTo::getResultsByType.
-		// Walking per bucket ensures heterogeneous morph target structs resolve nested relations
-		// against each bucket's own model schema rather than pooling mixed types under one sample.
-		for _, morphType := range bucketOrder {
-			bucketResult, ok := resolved[morphType]
-			if !ok {
-				continue
+	// Per-type eager loads: each resolved type recurses independently with its own MorphWith
+	// list merged over the relation's nested loads — matching MorphTo::getResultsByType.
+	// Walking per bucket ensures heterogeneous morph target structs resolve nested relations
+	// against each bucket's own model schema rather than pooling mixed types under one sample.
+	var extraNested []eagerLoadEntry
+	for _, morphType := range bucketOrder {
+		bucketResult, ok := resolved[morphType]
+		if !ok {
+			continue
+		}
+		baseNested := bucketResult.nested
+		if !recurse {
+			for _, item := range bucketResult.nested {
+				extraNested = relations.MergeEagerLoadEntry(extraNested, item)
 			}
-			entries, err := morphWithEntriesFor(desc, morphType, nested)
-			if err != nil {
-				return err
-			}
+			baseNested = nil
+		}
+		entries, err := morphWithEntriesFor(desc, morphType, baseNested)
+		if err != nil {
+			return nil, err
+		}
+		if len(entries) > 0 {
 			if err := bucketResult.loader.recurseNested(bucketResult.rows, entries); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 
-	return nil
+	if !recurse {
+		return extraNested, nil
+	}
+	return nil, nil
 }
 
 // morphWithEntriesFor merges a type's MorphWith list into the relation's own nested eager loads —
@@ -584,18 +699,29 @@ func (r *OrmBuilder) loadMorphToMany(parents []reflect.Value, parentModel any, d
 
 // loadMany2ManyKind is the shared body of the two many-to-many eager loaders.
 func (r *OrmBuilder) loadMany2ManyKind(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMorph bool) error {
+	_, err := r.loadMany2ManyKindWithMode(parents, parentModel, desc, entry, nested, isMorph, true)
+	return err
+}
+
+func (r *OrmBuilder) loadMany2ManyKindWithMode(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMorph bool, recurse bool) ([]eagerLoadEntry, error) {
 	parentSchema, err := parseSchema(parentModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parentField, ok := parentSchema.FieldsByDBName[desc.PivotParentRef.PrimaryColumn]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.PivotParentRef.PrimaryColumn)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.PivotParentRef.PrimaryColumn)
 	}
 
 	keys := extractKeys(r, parents, parentField)
 	if len(keys) == 0 {
-		return r.maybeRecurseEmpty(parents, entry.Relation, true, nested, nil)
+		if err := r.maybeRecurseEmpty(parents, entry.Relation, true, nested, nil); err != nil {
+			return nil, err
+		}
+		if !recurse && entry.Callback != nil {
+			return r.probeCallbackEagerLoads(parentModel, entry)
+		}
+		return nil, nil
 	}
 
 	// The related model's Pivot field, when it declares one, supplies the aliased pivot columns the
@@ -603,20 +729,26 @@ func (r *OrmBuilder) loadMany2ManyKind(parents []reflect.Value, parentModel any,
 	// config. Struct-only: no field by desc.pivotField means no pivot hydration.
 	plan, err := preparePivotHydration(r, desc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	rel := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)
+	rel := r.eagerRelatedQuery(desc.RelatedModel)
 	if err := rel.err(); err != nil {
-		return err
+		return nil, err
 	}
 
-	rows, rowParents, err := rel.runChunkedMany2ManyQueryCompiled(keys, desc, entry, parentModel, plan, isMorph)
+	rows, rowParents, mergedNested, err := rel.runChunkedMany2ManyQueryCompiled(keys, desc, entry, parentModel, nested, plan, isMorph)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(rows) == 0 {
-		return r.maybeRecurseEmpty(parents, entry.Relation, true, nested, nil)
+		if err := r.maybeRecurseEmpty(parents, entry.Relation, true, mergedNested, nil); err != nil {
+			return nil, err
+		}
+		if !recurse {
+			return mergedNested, nil
+		}
+		return nil, nil
 	}
 
 	// Each joined row is one pivot row, carrying its parent key under the pivot parent key's alias;
@@ -627,10 +759,13 @@ func (r *OrmBuilder) loadMany2ManyKind(parents []reflect.Value, parentModel any,
 	}
 
 	if err := r.assignToParents(parents, parentField, entry.Relation, dict, true, nil); err != nil {
-		return err
+		return nil, err
 	}
 
-	return rel.recurseNested(rows, nested)
+	if !recurse {
+		return mergedNested, nil
+	}
+	return nil, rel.recurseNested(rows, mergedNested)
 }
 
 // many2ManyJoinFragment renders the pivot join the many-to-many relation read and eager read share:
@@ -672,20 +807,24 @@ func (r *OrmBuilder) many2ManyEagerChild(desc *relationDescriptor, chunk []any, 
 // runChunkedMany2ManyQueryCompiled runs the joined many-to-many eager read once per chunk of parent
 // keys, returning the hydrated related rows together with each row's parent key — the value of the
 // pivot parent key's alias (pivot_<column>), so the loader groups the rows per parent.
-func (r *OrmBuilder) runChunkedMany2ManyQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, plan *pivotHydrationPlan, isMorph bool) ([]reflect.Value, []string, error) {
+func (r *OrmBuilder) runChunkedMany2ManyQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry, plan *pivotHydrationPlan, isMorph bool) ([]reflect.Value, []string, []eagerLoadEntry, error) {
 	chunks := chunkKeys(keys, r.chunkSize())
 	var rows []reflect.Value
 	var parents []string
-	for _, chunk := range chunks {
-		chunkRows, chunkParents, err := r.runMany2ManyQueryCompiled(r.many2ManyEagerChild(desc, chunk, plan, isMorph), desc, entry, protoParent)
+	mergedNested := nested
+	for i, chunk := range chunks {
+		chunkRows, chunkParents, chunkNested, err := r.runMany2ManyQueryCompiled(r.many2ManyEagerChild(desc, chunk, plan, isMorph), desc, entry, protoParent, nested)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+		if i == 0 {
+			mergedNested = chunkNested
 		}
 		rows = append(rows, chunkRows...)
 		parents = append(parents, chunkParents...)
 	}
 
-	return rows, parents, nil
+	return rows, parents, mergedNested, nil
 }
 
 // runMany2ManyQueryCompiled compiles and runs one joined many-to-many eager read. The relation's
@@ -695,12 +834,15 @@ func (r *OrmBuilder) runChunkedMany2ManyQueryCompiled(keys []any, desc *relation
 // group limit. Each row is scanned into its related model — the pivot_-aliased columns hydrate the
 // model's declared Pivot field — and collected with the parent key the pivot parent key's alias
 // carries.
-func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any) ([]reflect.Value, []string, error) {
+func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry) ([]reflect.Value, []string, []eagerLoadEntry, error) {
+	if r.withoutEvents {
+		child.withoutEvents = true
+	}
 	if desc.RelatedModel != nil {
 		prevErr := child.err()
 		child = child.Model(desc.RelatedModel).(*OrmBuilder).bindConnection()
 		if prevErr == nil && child.err() != nil {
-			return nil, nil, child.err()
+			return nil, nil, nil, child.err()
 		}
 	}
 
@@ -708,37 +850,44 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 		child = scoped
 	}
 
+	var onQueryLoads []eagerLoadEntry
 	if desc.OnQuery != nil {
 		if scoped, ok := desc.OnQuery(child).(*OrmBuilder); ok {
 			child = scoped
 		}
+		onQueryLoads = child.GetEagerLoads()
+		child.eagerLoad = nil
 	}
 
+	var callbackLoads []eagerLoadEntry
 	if entry.Callback != nil {
 		if scoped, ok := ormBuilderOf(entry.Callback(child.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
 			child = scoped
 		}
+		callbackLoads = child.GetEagerLoads()
+		child.eagerLoad = nil
 	}
+	mergedNested := mergeChildEagerLoads(onQueryLoads, nested, callbackLoads)
 
 	statement, bindings, err := child.compileSelect()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	rows, err := child.queryRows(statement, bindings)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer errors.Ignore(rows.Close)
 
 	relatedType := indirectStructType(reflect.TypeOf(desc.RelatedModel))
 	if relatedType == nil {
-		return nil, nil, errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no related model")
+		return nil, nil, nil, errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no related model")
 	}
 
 	columns, err := rows.Columns()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	parentAlias := "pivot_" + desc.PivotParentRef.ForeignColumn
@@ -747,15 +896,15 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 	for rows.Next() {
 		row, err := scanRowMap(rows, columns)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		element := reflect.New(relatedType)
 		if err := scanRow(row, element.Interface()); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if err := child.hydratePivotRow(row, element); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		out = append(out, element)
@@ -763,20 +912,32 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	errors.Ignore(rows.Close)
+
+	for _, elem := range out {
+		if _, err := child.event(contractsorm.EventRetrieved, desc.RelatedModel, elem.Interface()); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 
-	return out, parents, nil
+	return out, parents, mergedNested, nil
 }
 
 func (r *OrmBuilder) loadThrough(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMany bool) error {
+	_, err := r.loadThroughWithMode(parents, parentModel, desc, entry, nested, isMany, true)
+	return err
+}
+
+func (r *OrmBuilder) loadThroughWithMode(parents []reflect.Value, parentModel any, desc *relationDescriptor, entry eagerLoadEntry, nested []eagerLoadEntry, isMany bool, recurse bool) ([]eagerLoadEntry, error) {
 	parentSchema, err := parseSchema(parentModel)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parentField, ok := parentSchema.FieldsByDBName[desc.LocalKey]
 	if !ok {
-		return errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.LocalKey)
+		return nil, errors.OrmRelationUnsupported.Args(entry.Relation, parentSchema.Name, "no parent field for "+desc.LocalKey)
 	}
 
 	// HasOneThrough is the to-one member of the through family: a WithDefault declaration fills
@@ -789,12 +950,18 @@ func (r *OrmBuilder) loadThrough(parents []reflect.Value, parentModel any, desc 
 
 	keys := extractKeys(r, parents, parentField)
 	if len(keys) == 0 {
-		return r.maybeRecurseEmpty(parents, entry.Relation, isMany, nested, defaultFor)
+		if err := r.maybeRecurseEmpty(parents, entry.Relation, isMany, nested, defaultFor); err != nil {
+			return nil, err
+		}
+		if !recurse && entry.Callback != nil {
+			return r.probeCallbackEagerLoads(parentModel, entry)
+		}
+		return nil, nil
 	}
 
-	rel := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)
+	rel := r.eagerRelatedQuery(desc.RelatedModel)
 	if err := rel.err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// The related rows are read the way HasOneOrManyThrough::addEagerConstraints reads them: the
@@ -824,12 +991,18 @@ func (r *OrmBuilder) loadThrough(parents []reflect.Value, parentModel any, desc 
 		return child
 	}
 
-	rows, rowParents, err := rel.runChunkedThroughQueryCompiled(keys, desc, entry, parentModel, buildRelatedChild)
+	rows, rowParents, mergedNested, err := rel.runChunkedThroughQueryCompiled(keys, desc, entry, parentModel, nested, buildRelatedChild)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(rows) == 0 {
-		return r.maybeRecurseEmpty(parents, entry.Relation, isMany, nested, defaultFor)
+		if err := r.maybeRecurseEmpty(parents, entry.Relation, isMany, mergedNested, defaultFor); err != nil {
+			return nil, err
+		}
+		if !recurse {
+			return mergedNested, nil
+		}
+		return nil, nil
 	}
 
 	dict := make(map[string][]reflect.Value, len(parents))
@@ -838,9 +1011,12 @@ func (r *OrmBuilder) loadThrough(parents []reflect.Value, parentModel any, desc 
 	}
 
 	if err := r.assignToParents(parents, parentField, entry.Relation, dict, isMany, defaultFor); err != nil {
-		return err
+		return nil, err
 	}
-	return rel.recurseNested(rows, nested)
+	if !recurse {
+		return mergedNested, nil
+	}
+	return nil, rel.recurseNested(rows, mergedNested)
 }
 
 // ---------------------------------------------------------------------------
@@ -897,21 +1073,27 @@ func throughKeyFromRow(row map[string]any) any {
 	return nil
 }
 
-func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) (*OrmBuilder, string, []any, error) {
+func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry, postSelect func(*OrmBuilder) *OrmBuilder) (*OrmBuilder, string, []any, []eagerLoadEntry, error) {
+	if r.withoutEvents {
+		child.withoutEvents = true
+	}
 	eg := child.takeEagerConstraint()
 
 	if desc.RelatedModel != nil {
 		prevErr := child.err()
 		child = child.Model(desc.RelatedModel).(*OrmBuilder).bindConnection()
 		if prevErr == nil && child.err() != nil {
-			return nil, "", nil, child.err()
+			return nil, "", nil, nil, child.err()
 		}
 	}
 
+	var onQueryLoads []eagerLoadEntry
 	if desc.OnQuery != nil {
 		if scoped, ok := desc.OnQuery(child).(*OrmBuilder); ok {
 			child = scoped
 		}
+		onQueryLoads = child.GetEagerLoads()
+		child.eagerLoad = nil
 	}
 
 	joined := false
@@ -922,7 +1104,7 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 		}
 		join, args, err := child.oneOfManyJoin(child, desc, cfg, nil, false)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 		if join != "" {
 			child.query.JoinRaw(join, args, "inner")
@@ -952,7 +1134,7 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 		if cfg := child.oneOfMany(); cfg != nil {
 			join, args, err := child.oneOfManyJoin(child, desc, cfg, nil, false)
 			if err != nil {
-				return nil, "", nil, err
+				return nil, "", nil, nil, err
 			}
 			if join != "" {
 				child.query.JoinRaw(join, args, "inner")
@@ -969,49 +1151,21 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 			child = scoped
 		}
 	}
+	callbackLoads := child.GetEagerLoads()
+	child.eagerLoad = nil
+	mergedNested := mergeChildEagerLoads(onQueryLoads, nested, callbackLoads)
 
 	statement, bindings, err := child.compileSelect()
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 
-	return child, statement, bindings, nil
+	return child, statement, bindings, mergedNested, nil
 }
 
 // runRelatedQueryCompiled runs one related query that this package compiles itself.
-func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
-	child, statement, bindings, err := r.prepareRelatedQueryCompiled(child, desc, entry, protoParent, postSelect)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := child.queryRows(statement, bindings)
-	if err != nil {
-		return nil, err
-	}
-	defer errors.Ignore(rows.Close)
-
-	relatedType := indirectStructType(reflect.TypeOf(desc.RelatedModel))
-	if relatedType == nil {
-		return nil, errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no related model")
-	}
-
-	slicePtr := reflect.New(reflect.SliceOf(reflect.PointerTo(relatedType)))
-	if _, err := child.scanRows(rows, slicePtr.Interface()); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-
-	slice := slicePtr.Elem()
-	out := make([]reflect.Value, 0, slice.Len())
-	for i := 0; i < slice.Len(); i++ {
-		out = append(out, slice.Index(i))
-	}
-
-	return out, nil
-}
-
-func (r *OrmBuilder) runThroughQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any) ([]reflect.Value, []string, error) {
-	child, statement, bindings, err := r.prepareRelatedQueryCompiled(child, desc, entry, protoParent, nil)
+func (r *OrmBuilder) runRelatedQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, []eagerLoadEntry, error) {
+	child, statement, bindings, mergedNested, err := r.prepareRelatedQueryCompiled(child, desc, entry, protoParent, nested, postSelect)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1027,9 +1181,45 @@ func (r *OrmBuilder) runThroughQueryCompiled(child *OrmBuilder, desc *relationDe
 		return nil, nil, errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no related model")
 	}
 
+	slicePtr := reflect.New(reflect.SliceOf(reflect.PointerTo(relatedType)))
+	if _, err := child.scanRows(rows, slicePtr.Interface()); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, err
+	}
+	errors.Ignore(rows.Close)
+
+	slice := slicePtr.Elem()
+	out := make([]reflect.Value, 0, slice.Len())
+	for i := 0; i < slice.Len(); i++ {
+		elem := slice.Index(i)
+		if _, err := child.event(contractsorm.EventRetrieved, desc.RelatedModel, elem.Interface()); err != nil {
+			return nil, nil, err
+		}
+		out = append(out, elem)
+	}
+
+	return out, mergedNested, nil
+}
+
+func (r *OrmBuilder) runThroughQueryCompiled(child *OrmBuilder, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry) ([]reflect.Value, []string, []eagerLoadEntry, error) {
+	child, statement, bindings, mergedNested, err := r.prepareRelatedQueryCompiled(child, desc, entry, protoParent, nested, nil)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	rows, err := child.queryRows(statement, bindings)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer errors.Ignore(rows.Close)
+
+	relatedType := indirectStructType(reflect.TypeOf(desc.RelatedModel))
+	if relatedType == nil {
+		return nil, nil, nil, errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no related model")
+	}
+
 	columns, err := rows.Columns()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	var out []reflect.Value
@@ -1037,58 +1227,73 @@ func (r *OrmBuilder) runThroughQueryCompiled(child *OrmBuilder, desc *relationDe
 	for rows.Next() {
 		row, err := scanRowMap(rows, columns)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		element := reflect.New(relatedType)
 		if err := scanRow(row, element.Interface()); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		out = append(out, element)
 		parents = append(parents, dictKey(throughKeyFromRow(row)))
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	errors.Ignore(rows.Close)
+
+	for _, elem := range out {
+		if _, err := child.event(contractsorm.EventRetrieved, desc.RelatedModel, elem.Interface()); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 
-	return out, parents, nil
+	return out, parents, mergedNested, nil
 }
 
-func (r *OrmBuilder) runChunkedThroughQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, buildChild func(chunk []any) *OrmBuilder) ([]reflect.Value, []string, error) {
+func (r *OrmBuilder) runChunkedThroughQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry, buildChild func(chunk []any) *OrmBuilder) ([]reflect.Value, []string, []eagerLoadEntry, error) {
 	chunks := chunkKeys(keys, r.chunkSize())
 	var allRows []reflect.Value
 	var allParents []string
-	for _, chunk := range chunks {
-		rows, parents, err := r.runThroughQueryCompiled(buildChild(chunk), desc, entry, protoParent)
+	mergedNested := nested
+	for i, chunk := range chunks {
+		rows, parents, chunkNested, err := r.runThroughQueryCompiled(buildChild(chunk), desc, entry, protoParent, nested)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+		if i == 0 {
+			mergedNested = chunkNested
 		}
 		allRows = append(allRows, rows...)
 		allParents = append(allParents, parents...)
 	}
 
-	return allRows, allParents, nil
+	return allRows, allParents, mergedNested, nil
 }
 
 // runChunkedRelatedQueryCompiled runs runRelatedQueryCompiled once per chunk of keys and concatenates
 // rows, so a callback's constraints are applied per chunk.
-func (r *OrmBuilder) runChunkedRelatedQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, buildChild func(chunk []any) *OrmBuilder) ([]reflect.Value, error) {
-	return r.runChunkedRelatedQueryCompiledWithPost(keys, desc, entry, protoParent, buildChild, nil)
+func (r *OrmBuilder) runChunkedRelatedQueryCompiled(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry, buildChild func(chunk []any) *OrmBuilder) ([]reflect.Value, []eagerLoadEntry, error) {
+	return r.runChunkedRelatedQueryCompiledWithPost(keys, desc, entry, protoParent, nested, buildChild, nil)
 }
 
-func (r *OrmBuilder) runChunkedRelatedQueryCompiledWithPost(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, buildChild func(chunk []any) *OrmBuilder, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, error) {
+func (r *OrmBuilder) runChunkedRelatedQueryCompiledWithPost(keys []any, desc *relationDescriptor, entry eagerLoadEntry, protoParent any, nested []eagerLoadEntry, buildChild func(chunk []any) *OrmBuilder, postSelect func(*OrmBuilder) *OrmBuilder) ([]reflect.Value, []eagerLoadEntry, error) {
 	chunks := chunkKeys(keys, r.chunkSize())
 	var all []reflect.Value
-	for _, chunk := range chunks {
-		rows, err := r.runRelatedQueryCompiled(buildChild(chunk), desc, entry, protoParent, postSelect)
+	mergedNested := nested
+	for i, chunk := range chunks {
+		rows, chunkNested, err := r.runRelatedQueryCompiled(buildChild(chunk), desc, entry, protoParent, nested, postSelect)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if i == 0 {
+			mergedNested = chunkNested
 		}
 		all = append(all, rows...)
 	}
 
-	return all, nil
+	return all, mergedNested, nil
 }
 
 // oneOfManyJoin renders the join every read of a one-of-many relation carries: one nested grouped

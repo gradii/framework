@@ -3,6 +3,7 @@ package gorm
 import (
 	"context"
 	"reflect"
+	"strings"
 
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
@@ -200,7 +201,7 @@ func (r *OrmBuilder) selectAndOmitColumns(schema *modelSchema) (map[string]bool,
 
 	for _, item := range r.query.Selects() {
 		if column, ok := item.(string); ok {
-			if column == "*" {
+			if column == "*" || strings.HasSuffix(column, ".*") {
 				selectAll = true
 				continue
 			}

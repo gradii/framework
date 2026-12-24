@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databaseorm "github.com/gradii/framework/database/orm"
 )
 
 type selfRefUser struct {
@@ -205,4 +206,75 @@ func TestSelfReferencingExistence_WithWhereHasKeepsTheConstraint(t *testing.T) {
 	require.Len(t, query.eagerLoad, 1)
 	assert.Equal(t, "Friends", query.eagerLoad[0].Relation)
 	assert.NotNil(t, query.eagerLoad[0].Callback, "the eager load carries the same constraint")
+}
+
+type selfThroughTeam struct {
+	ID      uint `gorm:"column:id;primaryKey"`
+	OwnerID uint `gorm:"column:owner_id"`
+}
+
+func (selfThroughTeam) TableName() string { return "teams" }
+
+type selfThroughUser struct {
+	ID     uint               `gorm:"column:id;primaryKey"`
+	TeamID uint               `gorm:"column:team_id"`
+	Mates  []*selfThroughUser `gorm:"-"`
+}
+
+func (selfThroughUser) TableName() string { return "users" }
+
+func (selfThroughUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Mates": contractsorm.HasManyThrough{
+			Related:   &selfThroughUser{},
+			Through:   &selfThroughTeam{},
+			FirstKey:  "owner_id",
+			SecondKey: "team_id",
+		},
+	}
+}
+
+type selfThroughProduct struct {
+	ID         uint `gorm:"column:id;primaryKey"`
+	CategoryID uint `gorm:"column:category_id"`
+}
+
+func (selfThroughProduct) TableName() string { return "products" }
+
+type selfThroughCategory struct {
+	ID          uint                  `gorm:"column:id;primaryKey"`
+	ParentID    uint                  `gorm:"column:parent_id"`
+	DeletedAt   databaseorm.DeletedAt `gorm:"column:deleted_at"`
+	SubProducts []*selfThroughProduct `gorm:"-"`
+}
+
+func (selfThroughCategory) TableName() string { return "categories" }
+
+func (selfThroughCategory) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"SubProducts": contractsorm.HasManyThrough{
+			Related:   &selfThroughProduct{},
+			Through:   &selfThroughCategory{},
+			FirstKey:  "parent_id",
+			SecondKey: "category_id",
+		},
+	}
+}
+
+func TestSelfReferencingExistence_HasManyThroughSelf(t *testing.T) {
+	statement, bindings := compileSelfRefExistence(t, &selfThroughUser{}, func(q contractsorm.Query) contractsorm.Query {
+		return q.Has("Mates")
+	})
+
+	assert.Equal(t, `select * from "users" where exists (select * from "users" as "laravel_reserved_0" inner join "teams" on "teams"."id" = "laravel_reserved_0"."team_id" where "users"."id" = "teams"."owner_id")`, statement)
+	assert.Empty(t, bindings)
+}
+
+func TestSelfReferencingExistence_HasManyThroughSameParentAndThroughTable(t *testing.T) {
+	statement, bindings := compileSelfRefExistence(t, &selfThroughCategory{}, func(q contractsorm.Query) contractsorm.Query {
+		return q.Has("SubProducts")
+	})
+
+	assert.Equal(t, `select * from "categories" where exists (select * from "products" inner join "categories" as "laravel_reserved_0" on "laravel_reserved_0"."id" = "products"."category_id" where "categories"."id" = "laravel_reserved_0"."parent_id" and "laravel_reserved_0"."deleted_at" is null) and "categories"."deleted_at" is null`, statement)
+	assert.Empty(t, bindings)
 }

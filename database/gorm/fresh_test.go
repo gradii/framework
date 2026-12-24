@@ -249,3 +249,65 @@ func TestRefresh_PivotReloadsItsOwnLoadedRelations(t *testing.T) {
 	reload := recorder.at(t, 1)
 	assert.Equal(t, `select * from "pr_levels" where "pr_levels"."id" in (?)`, reload.sql)
 }
+
+type prIdFriendPivot struct {
+	ID            uint  `gorm:"column:id;primaryKey"`
+	UserID        uint  `gorm:"column:user_id"`
+	FriendID      uint  `gorm:"column:friend_id"`
+	FriendLevelID *uint `gorm:"column:friend_level_id"`
+}
+
+func (prIdFriendPivot) TableName() string { return "pr_id_friends" }
+
+func (prIdFriendPivot) PivotKeys() []string {
+	return []string{"user_id", "friend_id"}
+}
+
+func TestFresh_PivotKeyedWithPrimaryKeyFallsBackWhenPrimaryKeyUnset(t *testing.T) {
+	t.Run("zero primary key falls back to PivotKeys", func(t *testing.T) {
+		q, recorder := newRecordingRelQuery(t, &prIdFriendPivot{})
+		recorder.returnRows(`from "pr_id_friends"`, []string{"id", "user_id", "friend_id", "friend_level_id"},
+			[]driver.Value{int64(42), int64(1), int64(2), int64(3)})
+
+		levelID := uint(1)
+		pivot := prIdFriendPivot{ID: 0, UserID: 1, FriendID: 2, FriendLevelID: &levelID}
+		fresh := prIdFriendPivot{}
+		require.NoError(t, q.Fresh(&pivot, &fresh))
+
+		assert.Equal(t, uint(42), fresh.ID)
+		require.NotNil(t, fresh.FriendLevelID)
+		assert.Equal(t, uint(3), *fresh.FriendLevelID)
+		require.Equal(t, 1, recorder.count())
+		stmt := recorder.at(t, 0)
+		assert.Equal(t, `select * from "pr_id_friends" where "user_id" = ? and "friend_id" = ? limit 1`, stmt.sql)
+		assert.Equal(t, []driver.Value{int64(1), int64(2)}, stmt.args)
+	})
+
+	t.Run("populated primary key matches on primary key", func(t *testing.T) {
+		q, recorder := newRecordingRelQuery(t, &prIdFriendPivot{})
+		recorder.returnRows(`from "pr_id_friends"`, []string{"id", "user_id", "friend_id", "friend_level_id"},
+			[]driver.Value{int64(42), int64(1), int64(2), int64(5)})
+
+		pivot := prIdFriendPivot{ID: 42, UserID: 1, FriendID: 2}
+		fresh := prIdFriendPivot{}
+		require.NoError(t, q.Fresh(&pivot, &fresh))
+
+		require.NotNil(t, fresh.FriendLevelID)
+		assert.Equal(t, uint(5), *fresh.FriendLevelID)
+		require.Equal(t, 1, recorder.count())
+		stmt := recorder.at(t, 0)
+		assert.Equal(t, `select * from "pr_id_friends" where "id" = ? limit 1`, stmt.sql)
+		assert.Equal(t, []driver.Value{int64(42)}, stmt.args)
+	})
+
+	t.Run("zero primary key and zero pivot keys short-circuit as not stored", func(t *testing.T) {
+		q, recorder := newRecordingRelQuery(t, &prIdFriendPivot{})
+
+		pivot := prIdFriendPivot{}
+		fresh := prIdFriendPivot{ID: 99}
+		require.NoError(t, q.Fresh(&pivot, &fresh))
+
+		assert.Zero(t, fresh)
+		assert.Equal(t, 0, recorder.count())
+	})
+}

@@ -353,7 +353,7 @@ func (s *String) IsSlice() bool {
 
 // IsUlid returns true if the string is a valid ULID.
 func (s *String) IsUlid() bool {
-	return s.IsMatch(`^[0-9A-Z]{26}$`)
+	return s.IsMatch("(?i)^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
 }
 
 // IsUuid returns true if the string is a valid UUID.

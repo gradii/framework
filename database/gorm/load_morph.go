@@ -12,9 +12,10 @@ import (
 	"github.com/gradii/framework/errors"
 )
 
-// LoadMorph eager-loads per-type relationships onto the already-loaded polymorphic relation named
-// by relation on dest (*Model, *[]Model, *[]*Model, or []*Model), mirroring Eloquent's
-// Model::loadMorph (Eloquent/Model.php:812) and Collection::loadMorph (Eloquent/Collection.php:319).
+// LoadMorph eager-loads per-type relationships onto the polymorphic relation named by relation on
+// dest (*Model, *[]Model, *[]*Model, or []*Model), lazy-loading unloaded MorphTo targets first when
+// needed, mirroring Eloquent's Model::loadMorph (Eloquent/Model.php:812) and Collection::loadMorph
+// (Eloquent/Collection.php:319).
 func (r *OrmBuilder) LoadMorph(dest any, relation string, relationsMap map[string]any) error {
 	if err := r.err(); err != nil {
 		return err
@@ -36,7 +37,13 @@ func (r *OrmBuilder) LoadMorph(dest any, relation string, relationsMap map[strin
 		return errors.OrmWhereMorphedToNotMorphTo.Args(relation, modelName(sampleParent))
 	}
 
-	if len(parents) == 0 || len(relationsMap) == 0 {
+	if len(parents) == 0 {
+		return nil
+	}
+	if err := r.ensureMorphTargetsLoaded(parents, sampleParent, relation); err != nil {
+		return err
+	}
+	if len(relationsMap) == 0 {
 		return nil
 	}
 
@@ -79,10 +86,10 @@ func (r *OrmBuilder) LoadMorph(dest any, relation string, relationsMap map[strin
 	return nil
 }
 
-// LoadMorphCount loads per-type relationship counts onto the already-loaded polymorphic relation
-// named by relation on dest (*Model, *[]Model, *[]*Model, or []*Model), mirroring Eloquent's
-// Model::loadMorphCount (Eloquent/Model.php:956) and Collection::loadMorphCount
-// (Eloquent/Collection.php:336 -> Collection::loadAggregate, :113-140).
+// LoadMorphCount loads per-type relationship counts onto the polymorphic relation named by relation
+// on dest (*Model, *[]Model, *[]*Model, or []*Model), lazy-loading unloaded MorphTo targets first
+// when needed, mirroring Eloquent's Model::loadMorphCount (Eloquent/Model.php:956) and
+// Collection::loadMorphCount (Eloquent/Collection.php:336 -> Collection::loadAggregate, :113-140).
 func (r *OrmBuilder) LoadMorphCount(dest any, relation string, relationsMap map[string]any) error {
 	if err := r.err(); err != nil {
 		return err
@@ -104,7 +111,13 @@ func (r *OrmBuilder) LoadMorphCount(dest any, relation string, relationsMap map[
 		return errors.OrmWhereMorphedToNotMorphTo.Args(relation, modelName(sampleParent))
 	}
 
-	if len(parents) == 0 || len(relationsMap) == 0 {
+	if len(parents) == 0 {
+		return nil
+	}
+	if err := r.ensureMorphTargetsLoaded(parents, sampleParent, relation); err != nil {
+		return err
+	}
+	if len(relationsMap) == 0 {
 		return nil
 	}
 
@@ -328,6 +341,54 @@ func collectMorphParents(dest any) ([]reflect.Value, any, error) {
 		return out, sample, nil
 	default:
 		return nil, nil, errors.OrmQueryModelNotPointer
+	}
+}
+
+// ensureMorphTargetsLoaded lazy-loads relation only onto the subset of parents whose MorphTo
+// field is currently nil, issuing zero queries when all parents already carry a loaded target.
+func (r *OrmBuilder) ensureMorphTargetsLoaded(parents []reflect.Value, sampleParent any, relation string) error {
+	structType := indirectStructType(reflect.TypeOf(sampleParent))
+	if structType == nil {
+		return nil
+	}
+
+	ptrSliceType := reflect.SliceOf(reflect.PointerTo(structType))
+	unloaded := reflect.MakeSlice(ptrSliceType, 0, len(parents))
+	for _, parent := range parents {
+		fieldVal, ok := findExportedFieldByName(parent, relation)
+		if !ok || isMorphFieldLoaded(fieldVal) {
+			continue
+		}
+		if !parent.CanAddr() {
+			continue
+		}
+		unloaded = reflect.Append(unloaded, parent.Addr())
+	}
+	if unloaded.Len() == 0 {
+		return nil
+	}
+
+	holder := reflect.New(ptrSliceType)
+	holder.Elem().Set(unloaded)
+
+	return r.Load(holder.Interface(), relation)
+}
+
+func isMorphFieldLoaded(fieldVal reflect.Value) bool {
+	switch fieldVal.Kind() {
+	case reflect.Interface:
+		if fieldVal.IsNil() {
+			return false
+		}
+		elem := fieldVal.Elem()
+		if elem.Kind() == reflect.Pointer && elem.IsNil() {
+			return false
+		}
+		return true
+	case reflect.Pointer:
+		return !fieldVal.IsNil()
+	default:
+		return false
 	}
 }
 

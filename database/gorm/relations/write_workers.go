@@ -79,8 +79,14 @@ func MutateAssociate(b Builder, info RelationInfo, parent, owner any, isMorph bo
 	ownerPKColumn := "id"
 	if !isMorph && len(info.References) > 0 {
 		ownerPKColumn = info.References[0].PrimaryColumn
-	} else if isMorph && info.MorphOwnerKey != "" {
-		ownerPKColumn = info.MorphOwnerKey
+	} else if isMorph {
+		if info.MorphOwnerKey != "" {
+			ownerPKColumn = info.MorphOwnerKey
+		} else if pkCol, _, hasKey, err := b.PrimaryKey(owner); err != nil {
+			return err
+		} else if hasKey && pkCol != "" {
+			ownerPKColumn = pkCol
+		}
 	}
 	ownerPK, err := b.ColumnValue(owner, ownerPKColumn)
 	if err != nil {

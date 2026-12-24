@@ -1205,6 +1205,8 @@ func (r *OrmBuilder) execFindWith(origModel, dest any, statement string, binding
 		return err
 	}
 
+	errors.Ignore(rows.Close)
+
 	if err := r.retrievedWith(origModel, dest); err != nil {
 		return err
 	}
@@ -1323,6 +1325,9 @@ func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+
+	errors.Ignore(rows.Close)
+
 	if count == 0 {
 		return errors.OrmRecordNotFound
 	}
@@ -1364,6 +1369,9 @@ func (r *OrmBuilder) FindOr(dest any, id any, callback func() error) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+
+	errors.Ignore(rows.Close)
+
 	if count == 0 {
 		return callback()
 	}
@@ -1435,6 +1443,9 @@ func (r *OrmBuilder) readKeyList(dest any, keys []any) (bool, error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
+
+	errors.Ignore(rows.Close)
+
 	if count != uniqueKeyCount(keys) {
 		return false, nil
 	}
@@ -1951,13 +1962,31 @@ func (r *OrmBuilder) setOneOfMany(columns []oneOfManyColumn, keyAggregate string
 		}
 	}
 
-	r.ensureRelationState().oneOfMany = &oneOfManyConfig{
+	state := r.ensureRelationState()
+	state.oneOfMany = &oneOfManyConfig{
 		columns:      columns,
 		keyAggregate: keyAggregate,
 		constraints:  append([]func(contractsorm.Query) contractsorm.Query(nil), constraints...),
 		scopes:       append([]mountedScope(nil), r.scopes...),
 		removals:     scopeRemovalsOf(r),
 	}
+
+	if state.relDesc != nil && !state.oneOfManyApplied {
+		descCopy := *state.relDesc
+		switch descCopy.Kind {
+		case relKindHasMany:
+			descCopy.Kind = relKindHasOne
+		case relKindMorphMany:
+			descCopy.Kind = relKindMorphOne
+		case relKindHasManyThrough:
+			descCopy.Kind = relKindHasOneThrough
+		}
+		state.oneOfManyApplied = true
+		if err := r.applyOneOfManyToReadPath(r, state.relParent, &descCopy); err != nil {
+			return r.withError(err)
+		}
+	}
+
 	return r
 }
 
@@ -2063,67 +2092,227 @@ func (r *OrmBuilder) LoadMissing(model any, relation string, args ...any) error 
 		return errors.OrmQueryModelNotPointer
 	}
 
+	parents, isSingleRoot, ok := collectLoadMissingParents(model)
+	if !ok {
+		return errors.OrmQueryModelNotPointer
+	}
+
+	rawEntries, err := relations.ParseEagerLoad(append([]any{relation}, args...))
+	if err != nil {
+		return err
+	}
+	var entries []eagerLoadEntry
+	for _, entry := range rawEntries {
+		entries = relations.MergeEagerLoadEntry(entries, entry)
+	}
+
+	if err := r.err(); err != nil {
+		return err
+	}
+	if len(parents) == 0 || len(entries) == 0 {
+		return nil
+	}
+
+	return r.loadMissingEntries(parents, entries, isSingleRoot)
+}
+
+func collectLoadMissingParents(model any) ([]reflect.Value, bool, bool) {
 	rv := reflect.ValueOf(model)
-	if rv.Kind() != reflect.Pointer || rv.IsNil() {
-		return errors.OrmQueryModelNotPointer
+	if !rv.IsValid() {
+		return nil, false, false
 	}
 
-	head, _, hasDot := strings.Cut(relation, ".")
-	headName, _, _ := strings.Cut(head, ":")
-
-	elem := rv.Elem()
-	switch elem.Kind() {
-	case reflect.Struct:
-		if !hasDot && isStructRelationLoaded(elem, headName) {
-			return nil
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil, false, false
 		}
-		return r.Load(model, relation, args...)
-	case reflect.Slice:
-		elemType := elem.Type().Elem()
-		isPtrElem := elemType.Kind() == reflect.Pointer
-		structType := elemType
-		if isPtrElem {
-			structType = elemType.Elem()
-		}
-		if structType.Kind() != reflect.Struct {
-			return errors.OrmQueryModelNotPointer
-		}
-		if elem.Len() == 0 {
-			return r.Load(model, relation, args...)
-		}
-		if hasDot {
-			return r.Load(model, relation, args...)
-		}
-
-		ptrSliceType := reflect.SliceOf(reflect.PointerTo(structType))
-		missing := reflect.MakeSlice(ptrSliceType, 0, elem.Len())
-		for i := 0; i < elem.Len(); i++ {
-			item := elem.Index(i)
-			var structVal reflect.Value
-			var itemPtr reflect.Value
+		elem := rv.Elem()
+		switch elem.Kind() {
+		case reflect.Struct:
+			return []reflect.Value{elem}, true, true
+		case reflect.Slice:
+			elemType := elem.Type().Elem()
+			isPtrElem := elemType.Kind() == reflect.Pointer
+			structType := elemType
 			if isPtrElem {
-				if item.IsNil() {
-					continue
+				structType = elemType.Elem()
+			}
+			if structType.Kind() != reflect.Struct {
+				return nil, false, false
+			}
+			out := make([]reflect.Value, 0, elem.Len())
+			for i := 0; i < elem.Len(); i++ {
+				item := elem.Index(i)
+				if isPtrElem {
+					if item.IsNil() {
+						continue
+					}
+					out = append(out, item.Elem())
+				} else {
+					out = append(out, item)
 				}
-				structVal = item.Elem()
-				itemPtr = item
-			} else {
-				structVal = item
-				itemPtr = item.Addr()
 			}
-			if !isStructRelationLoaded(structVal, headName) {
-				missing = reflect.Append(missing, itemPtr)
+			return out, false, true
+		}
+	case reflect.Slice:
+		elemType := rv.Type().Elem()
+		if elemType.Kind() != reflect.Pointer || elemType.Elem().Kind() != reflect.Struct {
+			return nil, false, false
+		}
+		out := make([]reflect.Value, 0, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			item := rv.Index(i)
+			if item.IsNil() {
+				continue
 			}
+			out = append(out, item.Elem())
 		}
-		if missing.Len() == 0 {
-			return nil
-		}
-		holder := reflect.New(ptrSliceType)
-		holder.Elem().Set(missing)
-		return r.Load(holder.Interface(), relation, args...)
-	default:
-		return errors.OrmQueryModelNotPointer
+		return out, false, true
 	}
+
+	return nil, false, false
+}
+
+func (r *OrmBuilder) loadMissingEntries(parents []reflect.Value, entries []eagerLoadEntry, isSingleRoot bool) error {
+	if len(parents) == 0 || len(entries) == 0 {
+		return nil
+	}
+
+	sampleParent := newSampleModel(parents[0])
+	parentBuilder := r.forTarget(sampleParent)
+	if r.err() == nil && parentBuilder.err() != nil {
+		return parentBuilder.err()
+	}
+	loadQuery := parentBuilder.cloneInternal()
+	loadQuery.eagerLoad = nil
+
+	for _, entry := range entries {
+		if strings.Contains(entry.Relation, ".") {
+			continue
+		}
+
+		var missingParents []reflect.Value
+		for _, parent := range parents {
+			if !isStructRelationLoaded(parent, entry.Relation) {
+				missingParents = append(missingParents, parent)
+			}
+		}
+
+		var extraNested []eagerLoadEntry
+		if len(missingParents) > 0 {
+			if isSingleRoot &&
+				!hasParentKeyForLoad(loadQuery.ctx, missingParents[0].Addr().Interface(), missingParents[0]) &&
+				!loadsWithoutParentKey(sampleParent, entry.Relation) {
+				return errors.OrmQueryEmptyId
+			}
+			var err error
+			extraNested, err = loadQuery.loadOneRelationWithMode(missingParents, sampleParent, entry, nil, false)
+			if err != nil {
+				return err
+			}
+		} else if entry.Callback != nil {
+			var err error
+			extraNested, err = loadQuery.probeCallbackEagerLoads(sampleParent, entry)
+			if err != nil {
+				return err
+			}
+		}
+
+		nested := relations.DirectNestedEntries(entries, entry.Relation)
+		for _, extra := range extraNested {
+			nested = relations.MergeEagerLoadEntry(nested, extra)
+		}
+		if len(nested) == 0 {
+			continue
+		}
+
+		buckets := collectLoadedRelatedBuckets(parents, entry.Relation)
+		for _, bucket := range buckets {
+			childSample := reflect.New(bucket.elemType).Interface()
+			childBuilder := loadQuery.eagerRelatedQuery(childSample)
+			if err := childBuilder.err(); err != nil {
+				return err
+			}
+			if err := childBuilder.loadMissingEntries(bucket.values, nested, false); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+type loadedModelBucket struct {
+	elemType reflect.Type
+	values   []reflect.Value
+}
+
+func collectLoadedRelatedBuckets(parents []reflect.Value, relation string) []loadedModelBucket {
+	var buckets []loadedModelBucket
+	bucketIdx := make(map[reflect.Type]int)
+	seenPtrs := make(map[uintptr]struct{})
+
+	addStruct := func(v reflect.Value) {
+		if !v.IsValid() || v.Kind() != reflect.Struct || !v.CanAddr() {
+			return
+		}
+		t := v.Type()
+		if t.Size() > 0 {
+			ptr := uintptr(v.Addr().UnsafePointer())
+			if _, dup := seenPtrs[ptr]; dup {
+				return
+			}
+			seenPtrs[ptr] = struct{}{}
+		}
+		idx, ok := bucketIdx[t]
+		if !ok {
+			idx = len(buckets)
+			bucketIdx[t] = idx
+			buckets = append(buckets, loadedModelBucket{elemType: t})
+		}
+		buckets[idx].values = append(buckets[idx].values, v)
+	}
+
+	for _, parent := range parents {
+		field, ok := findExportedFieldByName(parent, relation)
+		if !ok {
+			continue
+		}
+		switch field.Kind() {
+		case reflect.Pointer:
+			if !field.IsNil() && field.Elem().Kind() == reflect.Struct {
+				addStruct(field.Elem())
+			}
+		case reflect.Interface:
+			if !field.IsNil() {
+				inner := field.Elem()
+				if inner.Kind() == reflect.Pointer && !inner.IsNil() && inner.Elem().Kind() == reflect.Struct {
+					addStruct(inner.Elem())
+				}
+			}
+		case reflect.Slice:
+			if field.IsNil() {
+				continue
+			}
+			for i := 0; i < field.Len(); i++ {
+				item := field.Index(i)
+				if item.Kind() == reflect.Pointer {
+					if !item.IsNil() && item.Elem().Kind() == reflect.Struct {
+						addStruct(item.Elem())
+					}
+				} else if item.Kind() == reflect.Struct {
+					addStruct(item)
+				}
+			}
+		case reflect.Struct:
+			if isStructRelationLoaded(parent, relation) {
+				addStruct(field)
+			}
+		}
+	}
+
+	return buckets
 }
 
 func isStructRelationLoaded(v reflect.Value, relation string) bool {
@@ -2133,31 +2322,18 @@ func isStructRelationLoaded(v reflect.Value, relation string) bool {
 	}
 	switch field.Kind() {
 	case reflect.Pointer:
-		if !field.IsNil() {
-			if id := databaseorm.GetIDByReflect(field.Type().Elem(), field.Elem()); cast.ToString(id) != "" {
-				return true
-			}
-			return hasParentKeyForLoad(context.Background(), field.Interface(), field.Elem())
-		}
-		return false
+		return !field.IsNil()
 	case reflect.Slice:
-		return field.Len() > 0
+		return !field.IsNil()
 	case reflect.Interface:
 		if field.IsNil() {
 			return false
 		}
 		inner := field.Elem()
 		if inner.Kind() == reflect.Pointer {
-			if inner.IsNil() {
-				return false
-			}
-			if id := databaseorm.GetIDByReflect(inner.Type().Elem(), inner.Elem()); cast.ToString(id) != "" {
-				return true
-			}
-			return inner.Elem().Kind() == reflect.Struct
+			return !inner.IsNil()
 		}
-		id := databaseorm.GetIDByReflect(inner.Type(), inner)
-		return cast.ToString(id) != "" || inner.Kind() == reflect.Struct
+		return true
 	default:
 		id := databaseorm.GetIDByReflect(field.Type(), field)
 		return cast.ToString(id) != ""
@@ -2722,6 +2898,8 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 	if deletedAtColumnName == "" {
 		return nil, errors.OrmDeletedAtColumnNotFound
 	}
+
+	query = query.cloneInternal().WithTrashed().(*OrmBuilder)
 
 	if err := query.restoringWith(origModel, dest); err != nil {
 		return nil, err

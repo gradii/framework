@@ -139,9 +139,9 @@ func TestHasManyRelation_One_NarrowsTheKind(t *testing.T) {
 	if _, ok := morphMany.(*morphManyRelationQuery); !ok {
 		t.Fatalf("KindMorphMany must wrap the morph leaf, got %T", morphMany)
 	}
-	morphLeaf, ok := morphMany.One().(*hasOneRelationQuery)
+	morphLeaf, ok := morphMany.One().(*morphOneRelationQuery)
 	if !ok {
-		t.Fatal("MorphMany One must return the single-result leaf")
+		t.Fatal("MorphMany One must return the morph single-result leaf")
 	}
 	if morphLeaf.info.Kind != KindMorphOne {
 		t.Fatalf("expected KindMorphOne, got %d", morphLeaf.info.Kind)

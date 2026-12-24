@@ -316,12 +316,27 @@ func (s *StringTestSuite) TestIsMap() {
 
 func (s *StringTestSuite) TestIsUlid() {
 	s.True(Of("01E65Z7XCHCR7X1P2MKF78ENRP").IsUlid())
-	// lowercase characters are not allowed
-	s.False(Of("01e65z7xchcr7x1p2mkf78enrp").IsUlid())
-	// too short (ULIDS must be 26 characters long)
+	// lowercase and mixed-case Crockford Base32 ULIDs are valid
+	s.True(Of("01e65z7xchcr7x1p2mkf78enrp").IsUlid())
+	s.True(Of("01e65Z7XCHCR7X1p2mkf78ENRP").IsUlid())
+	s.True(Of("7ZZZZZZZZZZZZZZZZZZZZZZZZZ").IsUlid())
+	s.True(Of("7zzzzzzzzzzzzzzzzzzzzzzzzz").IsUlid())
+	// wrong length (ULIDs must be 26 characters long)
+	s.False(Of("").IsUlid())
 	s.False(Of("01E65Z7XCHCR7X1P2MKF78E").IsUlid())
-	// contains invalid characters
+	s.False(Of("01E65Z7XCHCR7X1P2MKF78ENRPP").IsUlid())
+	// contains invalid non-alphanumeric characters
 	s.False(Of("01E65Z7XCHCR7X1P2MKF78ENR!").IsUlid())
+	// excluded Crockford Base32 letters (I, L, O, U)
+	s.False(Of("01E65Z7XCHCR7X1P2MKF78ENRI").IsUlid())
+	s.False(Of("01e65z7xchcr7x1p2mkf78enri").IsUlid())
+	s.False(Of("01e65z7xchcr7x1p2mkf78enrl").IsUlid())
+	s.False(Of("01e65z7xchcr7x1p2mkf78enro").IsUlid())
+	s.False(Of("01e65z7xchcr7x1p2mkf78enru").IsUlid())
+	// >128-bit overflow first character (8-9, A-Z, a-z)
+	s.False(Of("81E65Z7XCHCR7X1P2MKF78ENRP").IsUlid())
+	s.False(Of("A1E65Z7XCHCR7X1P2MKF78ENRP").IsUlid())
+	s.False(Of("z1e65z7xchcr7x1p2mkf78enrp").IsUlid())
 }
 
 func (s *StringTestSuite) TestIsUuid() {

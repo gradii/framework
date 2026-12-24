@@ -11,19 +11,18 @@ import contractsorm "github.com/gradii/framework/contracts/database/orm"
 // builds this leaf for KindMorphMany.
 type morphManyRelationQuery struct{ morphOneOrManyRelation }
 
-// One narrows this many-result object to the single-result leaf — Laravel's MorphMany::one()
+// One narrows this many-result object to the single-result morph leaf — Laravel's MorphMany::one()
 // (MorphMany.php:20-42), which builds a MorphOne under noConstraints over the same query with the
 // relation's ($morphType, $foreignKey, $localKey) and propagates the inverse. The Go form reuses
 // the same builder untouched — the relation's constraints already sit on it (oracle v12.55.1:
 // $post->comments()->one()->toSql() renders the same morph statement as $post->comments()->toSql())
-// — and flips the projected kind to KindMorphOne. The narrowed object keeps the shared hasOne
-// leaf (hasOneRelationQuery), the dynamic shape this call has always returned, so every
-// constraint and hook survives the conversion.
+// — and flips the projected kind to KindMorphOne, returning morphOneRelationQuery so the narrowed
+// object satisfies MorphOneRelation as well as HasOneRelation.
 func (m *morphManyRelationQuery) One() contractsorm.HasOneRelation {
 	core := *m.relationQuery
 	core.info.Kind = KindMorphOne
 
-	return &hasOneRelationQuery{hasOneOrManyRelation{&core}}
+	return &morphOneRelationQuery{morphOneOrManyRelation{hasOneOrManyRelation{&core}}}
 }
 
 // WithoutChaperone — see contracts.HasOneOrManyRelation.WithoutChaperone; the leaf-typed form

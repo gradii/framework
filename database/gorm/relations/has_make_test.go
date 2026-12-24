@@ -110,8 +110,8 @@ func TestHasManyRelation_One_MakeSharesTheBuilderAndPending(t *testing.T) {
 	require.Len(t, builder.calls, 2)
 	require.Equal(t, map[string]any{"c": "pending"}, builder.calls[1].attrs)
 
-	morphLeaf, ok := morphOne.(*hasOneRelationQuery)
-	require.True(t, ok, "MorphMany One must return the single-result leaf")
+	morphLeaf, ok := morphOne.(*morphOneRelationQuery)
+	require.True(t, ok, "MorphMany One must return the morph single-result leaf")
 	require.Equal(t, KindMorphOne, morphLeaf.info.Kind)
 	require.Same(t, builder, morphLeaf.Builder, "the narrowed morph leaf must reuse the same builder")
 }

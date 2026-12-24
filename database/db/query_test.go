@@ -293,6 +293,123 @@ func (s *QueryTestSuite) TestNestedWhereSQL() {
 	assert.Equal(s.T(), "select * from \"users\" where \"name\" = ? and (\"age\" in (?, ?) and \"name\" = ?)", got)
 }
 
+func (s *QueryTestSuite) TestWhereScalarSubqueriesSQL() {
+	newSub := func() db.Query {
+		return newDialectTestQuery(s.ctx, s.mockReadBuilder, s.mockWriteBuilder, s.grammar, querybuilder.DialectMySQL, s.mockLogger, "posts", nil).
+			Select("title").
+			Where("published", true).
+			Limit(1)
+	}
+	closureSub := func(q db.Query) db.Query {
+		return q.From("posts").Select("title").Where("published", true).Limit(1)
+	}
+	rawScalarClosure := func(q db.Query) db.Query {
+		return q.SelectRaw("'Sub query value'")
+	}
+
+	tests := []struct {
+		name     string
+		build    func(db.Query) db.Query
+		wantSQL  string
+		wantArgs []any
+	}{
+		{
+			name: "where closure LHS implicit equals",
+			build: func(q db.Query) db.Query {
+				return q.Where(rawScalarClosure, "Sub query value")
+			},
+			wantSQL:  `select * from "users" where (select 'Sub query value') = ?`,
+			wantArgs: []any{"Sub query value"},
+		},
+		{
+			name: "where closure LHS explicit operator",
+			build: func(q db.Query) db.Query {
+				return q.Where(closureSub, "!=", "Draft")
+			},
+			wantSQL:  `select * from "users" where (select "title" from "posts" where "published" = ? limit 1) != ?`,
+			wantArgs: []any{true, "Draft"},
+		},
+		{
+			name: "where query builder LHS",
+			build: func(q db.Query) db.Query {
+				return q.Where(newSub(), "Featured")
+			},
+			wantSQL:  `select * from "users" where (select "title" from "posts" where "published" = ? limit 1) = ?`,
+			wantArgs: []any{true, "Featured"},
+		},
+		{
+			name: "where closure RHS",
+			build: func(q db.Query) db.Query {
+				return q.Where("name", closureSub)
+			},
+			wantSQL:  `select * from "users" where "name" = (select "title" from "posts" where "published" = ? limit 1)`,
+			wantArgs: []any{true},
+		},
+		{
+			name: "where query builder RHS with operator",
+			build: func(q db.Query) db.Query {
+				return q.Where("name", "!=", newSub())
+			},
+			wantSQL:  `select * from "users" where "name" != (select "title" from "posts" where "published" = ? limit 1)`,
+			wantArgs: []any{true},
+		},
+		{
+			name: "where raw expression LHS with query builder RHS",
+			build: func(q db.Query) db.Query {
+				return q.Where(Raw("'Featured'"), newSub())
+			},
+			wantSQL:  `select * from "users" where 'Featured' = (select "title" from "posts" where "published" = ? limit 1)`,
+			wantArgs: []any{true},
+		},
+		{
+			name: "orWhere closure LHS and RHS",
+			build: func(q db.Query) db.Query {
+				return q.Where("id", 1).
+					OrWhere(closureSub, "Featured").
+					OrWhere("name", "=", newSub())
+			},
+			wantSQL:  `select * from "users" where "id" = ? or (select "title" from "posts" where "published" = ? limit 1) = ? or "name" = (select "title" from "posts" where "published" = ? limit 1)`,
+			wantArgs: []any{1, true, "Featured", true},
+		},
+		{
+			name: "whereNot closure and query builder on LHS and RHS",
+			build: func(q db.Query) db.Query {
+				return q.WhereNot(closureSub, "Draft").
+					WhereNot("name", newSub())
+			},
+			wantSQL:  `select * from "users" where not (select "title" from "posts" where "published" = ? limit 1) = ? and not "name" = (select "title" from "posts" where "published" = ? limit 1)`,
+			wantArgs: []any{true, "Draft", true},
+		},
+		{
+			name: "orWhereNot closure and query builder on LHS and RHS",
+			build: func(q db.Query) db.Query {
+				return q.Where("id", 1).
+					OrWhereNot(newSub(), "!=", "Featured").
+					OrWhereNot("name", closureSub)
+			},
+			wantSQL:  `select * from "users" where "id" = ? or not (select "title" from "posts" where "published" = ? limit 1) != ? or not "name" = (select "title" from "posts" where "published" = ? limit 1)`,
+			wantArgs: []any{1, true, "Featured", true},
+		},
+		{
+			name: "whereAny and whereAll with subquery value",
+			build: func(q db.Query) db.Query {
+				return q.WhereAny([]string{"name", "email"}, "=", newSub()).
+					WhereAll([]string{"first_name", "last_name"}, closureSub)
+			},
+			wantSQL:  `select * from "users" where ("name" = (select "title" from "posts" where "published" = ? limit 1) or "email" = (select "title" from "posts" where "published" = ? limit 1)) and ("first_name" = (select "title" from "posts" where "published" = ? limit 1) and "last_name" = (select "title" from "posts" where "published" = ? limit 1))`,
+			wantArgs: []any{true, true, true, true},
+		},
+	}
+
+	for _, tc := range tests {
+		s.Run(tc.name, func() {
+			q := tc.build(s.query.Clone())
+			s.Equal(tc.wantSQL, q.ToSql().Get())
+			s.Equal(tc.wantArgs, q.GetBindings())
+		})
+	}
+}
+
 // --- execution ---------------------------------------------------------------
 
 func (s *QueryTestSuite) TestGet() {
@@ -692,6 +809,109 @@ func (s *QueryTestSuite) TestImplode() {
 	var withGlue string
 	s.NoError(s.query.Clone().Where("id", 1).Implode("foo", ",", &withGlue))
 	s.Equal("bar,baz", withGlue)
+}
+
+func (s *QueryTestSuite) TestPluckWithoutAndWithPreSetSelect() {
+	// Without pre-set Select: delegates directly to SelectContext with the caller's slice pointer.
+	var direct []string
+	s.mockReadBuilder.EXPECT().SelectContext(s.ctx, &direct, `select "title" from "users"`).
+		Run(func(_ context.Context, dest any, _ string, _ ...any) {
+			*(dest.(*[]string)) = []string{"Foo", "Bar"}
+		}).Return(nil).Once()
+	s.mockReadBuilder.EXPECT().Explain(`select "title" from "users"`).Return(`select "title" from "users"`).Once()
+	s.mockLogger.EXPECT().Trace(s.ctx, s.now, `select "title" from "users"`, int64(2), nil).Return().Once()
+
+	qNoSelect := s.query.Clone()
+	s.Require().NoError(qNoSelect.Pluck("title", &direct))
+	s.Equal([]string{"Foo", "Bar"}, direct)
+	s.Empty(qNoSelect.GetColumns())
+
+	// With pre-set multi-column Select over a real sqlx.DB stub connection:sqlx would reject
+	// direct Get(&titles) with "non-struct dest type string with >1 columns (3)".
+	served := new(int)
+	queries := new([]string)
+	pool := databasesql.OpenDB(chunkStubConnector{
+		columns: []string{"content", "id", "title"},
+		pages: [][][]driver.Value{
+			{
+				{[]byte("Lorem"), int64(1), []byte("Foo Post")},
+				{[]byte("Ipsum"), int64(2), "Bar Post"},
+			},
+			{
+				{[]byte("Lorem"), int64(10), nil},
+				{[]byte("Ipsum"), int64(20), []byte("Baz Post")},
+			},
+			{
+				{[]byte("Lorem"), int64(7), []byte("Foo Post")},
+				{[]byte("Ipsum"), int64(8), []byte("Bar Post")},
+			},
+		},
+		served:  served,
+		queries: queries,
+	})
+	s.T().Cleanup(func() { _ = pool.Close() })
+
+	realBuilder, err := NewBuilder(pool, "mysql")
+	s.Require().NoError(err)
+	s.mockLogger.EXPECT().Trace(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return().Maybe()
+
+	qSelected := newDialectTestQuery(s.ctx, realBuilder, realBuilder, s.grammar, querybuilder.DialectMySQL, s.mockLogger, "posts", nil).
+		Select("content", "id", "title")
+
+	var titles []string
+	s.Require().NoError(qSelected.Pluck("posts.title", &titles))
+	s.Equal([]string{"Foo Post", "Bar Post"}, titles)
+	s.Equal([]string{"content", "id", "title"}, qSelected.GetColumns())
+
+	var nullableTitles []*string
+	s.Require().NoError(qSelected.Pluck("title", &nullableTitles))
+	s.Require().Len(nullableTitles, 2)
+	s.Nil(nullableTitles[0])
+	s.Require().NotNil(nullableTitles[1])
+	s.Equal("Baz Post", *nullableTitles[1])
+
+	var ids []int
+	s.Require().NoError(qSelected.Pluck("posts.id", &ids))
+	s.Equal([]int{7, 8}, ids)
+
+	s.Equal([]string{
+		`select "content", "id", "title" from "posts"`,
+		`select "content", "id", "title" from "posts"`,
+		`select "content", "id", "title" from "posts"`,
+	}, *queries)
+
+	// Aliased column, missing column (zero values), sql.NullString, numeric-to-string conversion,
+	// and Implode when multi-column Select is already set.
+	s.mockReadBuilder.EXPECT().SelectContext(s.ctx, mock.Anything, `select "id", "title" as "post_title" from "users"`).
+		Run(func(_ context.Context, dest any, _ string, _ ...any) {
+			*(dest.(*[]map[string]any)) = []map[string]any{
+				{"id": int64(1), "post_title": []byte("Alpha")},
+				{"id": int64(2), "post_title": nil},
+			}
+		}).Return(nil).Times(4)
+	s.mockReadBuilder.EXPECT().Explain(`select "id", "title" as "post_title" from "users"`).
+		Return(`select "id", "title" as "post_title" from "users"`).Times(4)
+
+	qAliased := s.query.Clone().Select("id", "title as post_title")
+
+	var aliased []databasesql.NullString
+	s.Require().NoError(qAliased.Pluck("title as post_title", &aliased))
+	s.Equal([]databasesql.NullString{
+		{String: "Alpha", Valid: true},
+		{String: "", Valid: false},
+	}, aliased)
+
+	var idStrings []string
+	s.Require().NoError(qAliased.Pluck("id", &idStrings))
+	s.Equal([]string{"1", "2"}, idStrings)
+
+	var missing []string
+	s.Require().NoError(qAliased.Pluck("email", &missing))
+	s.Equal([]string{"", ""}, missing)
+
+	var imploded string
+	s.Require().NoError(qAliased.Implode("title as post_title", ",", &imploded))
+	s.Equal("Alpha", imploded)
 }
 
 // TestRawValue mirrors Laravel's DatabaseQueryBuilderTest::testRawValueMethodReturnsSingleColumn

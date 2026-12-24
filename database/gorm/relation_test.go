@@ -414,7 +414,7 @@ func TestResolveRelation_MorphTo(t *testing.T) {
 	assert.Equal(t, relKindMorphTo, desc.Kind)
 	assert.Equal(t, "imageable_type", desc.MorphTypeColumn)
 	assert.Equal(t, "imageable_id", desc.MorphIDColumn)
-	assert.Equal(t, "id", desc.MorphOwnerKey)
+	assert.Equal(t, "", desc.MorphOwnerKey)
 	// MorphTo has no single related model; it's resolved per-row.
 	assert.Nil(t, desc.RelatedModel)
 }

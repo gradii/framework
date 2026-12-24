@@ -10,11 +10,14 @@ import (
 // a relation query (Related / eager loading). Plain non-relation queries keep OrmBuilder.relation
 // nil so cloning and compilation pay nothing for unused relation state.
 type relationState struct {
-	oneOfMany *oneOfManyConfig
-	through   *throughReadConfig
-	pivot     *pivotReadConfig
-	inverse   *inverseChaperoneState
-	eager     *eagerWhereInConstraint
+	oneOfMany        *oneOfManyConfig
+	through          *throughReadConfig
+	pivot            *pivotReadConfig
+	inverse          *inverseChaperoneState
+	eager            *eagerWhereInConstraint
+	relParent        any
+	relDesc          *relationDescriptor
+	oneOfManyApplied bool
 }
 
 func (s *relationState) clone() *relationState {
@@ -48,6 +51,10 @@ func (s *relationState) clone() *relationState {
 		eg := *s.eager
 		eg.keys = append([]any(nil), s.eager.keys...)
 		out.eager = &eg
+	}
+	if s.relDesc != nil {
+		desc := *s.relDesc
+		out.relDesc = &desc
 	}
 
 	return &out

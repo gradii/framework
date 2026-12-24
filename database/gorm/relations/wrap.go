@@ -425,6 +425,9 @@ type Hooks struct {
 	// ModelKey reads a model instance's primary key value — the value Eloquent's getKey() reports —
 	// for the one-of-many partial-relation guard.
 	ModelKey func(model any) any
+	// IsOneOfMany reports whether the underlying builder has an active one-of-many configuration
+	// (including one added at call time via OfMany / LatestOfMany / OldestOfMany).
+	IsOneOfMany func() bool
 	// UpdatedAtColumn resolves the column the relation's Touch stamps: the related model's
 	// automatic updated-at column, or "" when the model declares none.
 	UpdatedAtColumn func() (string, error)
@@ -702,7 +705,8 @@ func (r *relationQuery) Is(model any) bool {
 		return false
 	}
 
-	if r.info.OneOfMany && r.kindSupportsPartialRelations() && r.Builder != nil && r.hooks.ModelKey != nil {
+	isOneOfMany := r.info.OneOfMany || (r.hooks.IsOneOfMany != nil && r.hooks.IsOneOfMany())
+	if isOneOfMany && r.kindSupportsPartialRelations() && r.Builder != nil && r.hooks.ModelKey != nil {
 		key := r.hooks.ModelKey(model)
 		if key == nil {
 			return false

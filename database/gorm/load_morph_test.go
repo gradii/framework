@@ -306,3 +306,63 @@ func TestLoadAndLoadMissing_SliceAndMorphInterfaceSupport(t *testing.T) {
 	require.NotNil(t, mixedLikes[1].Likeable.(*lmVideo).Author)
 	assert.Equal(t, "VideoOwner", mixedLikes[1].Likeable.(*lmVideo).Author.Name)
 }
+
+func TestLoadMorph_LazyLoadsUnloadedMorphToTargets(t *testing.T) {
+	t.Run("LoadMorph lazy-loads only unloaded MorphTo targets before loading per-type relations", func(t *testing.T) {
+		q, rec := newLoadMorphTestQuery(t, nil)
+		rec.returnRows(`from "lm_videos"`, []string{"id", "producer_id", "url"},
+			[]driver.Value{int64(2), int64(7), "v://lazy"},
+		)
+		rec.returnRows(`from "lm_tags"`, []string{"id", "taggable_id", "taggable_type", "label"},
+			[]driver.Value{int64(10), int64(1), "lm_post", "eager"},
+		)
+		rec.returnRows(`from "lm_authors"`, []string{"id", "name"},
+			[]driver.Value{int64(7), "LazyDirector"},
+		)
+
+		likes := []lmLike{
+			// Already loaded: must NOT re-query lm_posts!
+			{ID: 1, LikeableID: 1, LikeableType: "lm_post", Likeable: &lmPost{ID: 1, Title: "PreloadedPost"}},
+			// Unloaded: must lazy-load lm_videos first, then load Owner!
+			{ID: 2, LikeableID: 2, LikeableType: "lm_video", Likeable: nil},
+		}
+
+		err := q.LoadMorph(&likes, "Likeable", map[string]any{
+			"lm_post":  []string{"Tags"},
+			"lm_video": []string{"Owner"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 3, rec.count(), "1 lazy MorphTo load for lm_videos + 1 Tags load + 1 Owner load")
+
+		post := likes[0].Likeable.(*lmPost)
+		assert.Equal(t, "PreloadedPost", post.Title)
+		require.Len(t, post.Tags, 1)
+		assert.Equal(t, "eager", post.Tags[0].Label)
+
+		require.NotNil(t, likes[1].Likeable)
+		video := likes[1].Likeable.(*lmVideo)
+		assert.Equal(t, "v://lazy", video.URL)
+		require.NotNil(t, video.Owner)
+		assert.Equal(t, "LazyDirector", video.Owner.Name)
+	})
+
+	t.Run("LoadMorphCount lazy-loads unloaded MorphTo target before counting", func(t *testing.T) {
+		q, rec := newLoadMorphTestQuery(t, nil)
+		rec.returnRows(`select * from "lm_posts"`, []string{"id", "author_id", "title"},
+			[]driver.Value{int64(1), int64(3), "LazyCountPost"},
+		)
+		rec.returnRows(`as "tags_count" from "lm_posts"`, []string{"id", "tags_count"},
+			[]driver.Value{int64(1), int64(5)},
+		)
+
+		like := &lmLike{ID: 1, LikeableID: 1, LikeableType: "lm_post"}
+		require.NoError(t, q.LoadMorphCount(like, "Likeable", map[string]any{
+			"lm_post": []string{"Tags"},
+		}))
+		require.Equal(t, 2, rec.count())
+		require.NotNil(t, like.Likeable)
+		post := like.Likeable.(*lmPost)
+		assert.Equal(t, "LazyCountPost", post.Title)
+		assert.Equal(t, 5, post.TagsCount)
+	})
+}

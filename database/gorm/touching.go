@@ -8,6 +8,7 @@ import (
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
 	databaseorm "github.com/gradii/framework/database/orm"
+	"github.com/gradii/framework/database/orm/morphmap"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
 )
@@ -73,12 +74,21 @@ func (r *OrmBuilder) touchOwnersWalk(model any, visited map[touchIdentity]bool) 
 			return err
 		}
 
-		// BelongsTo::touch() returns before stamping when the parent's foreign key is null, and
-		// the lazy load behind the walk short-circuits the same way (getResults returns the
-		// default for a null key without querying) — so a null key neither stamps nor loads. A
-		// value-typed key cannot hold NULL in Go, so its zero (0, "") reads as null too; see
-		// isNullValue.
-		if desc.Kind == relKindBelongsTo {
+		if desc.Kind == relKindMorphTo {
+			resolvedDesc, hasTarget, err := r.resolveMorphToTouchDescriptor(model, desc, declaredRelations[name])
+			if err != nil {
+				return err
+			}
+			if !hasTarget {
+				continue
+			}
+			desc = resolvedDesc
+		} else if desc.Kind == relKindBelongsTo {
+			// BelongsTo::touch() returns before stamping when the parent's foreign key is null, and
+			// the lazy load behind the walk short-circuits the same way (getResults returns the
+			// default for a null key without querying) — so a null key neither stamps nor loads. A
+			// value-typed key cannot hold NULL in Go, so its zero (0, "") reads as null too; see
+			// isNullValue.
 			if _, parentColumn, ok := touchColumns(desc); ok {
 				value, err := readParentColumn(r, model, parentColumn)
 				if err != nil {
@@ -103,6 +113,71 @@ func (r *OrmBuilder) touchOwnersWalk(model any, visited map[touchIdentity]bool) 
 	}
 
 	return nil
+}
+
+// resolveMorphToTouchDescriptor resolves a MorphTo relation on model into a per-row BelongsTo
+// descriptor targeting the concrete polymorphic model. When either the morph type or morph ID is
+// null/empty, hasTarget is false so MorphTo::touch short-circuits with zero queries.
+func (r *OrmBuilder) resolveMorphToTouchDescriptor(model any, desc *relationDescriptor, declared contractsorm.Relation) (*relationDescriptor, bool, error) {
+	morphType, err := readParentColumn(r, model, desc.MorphTypeColumn)
+	if err != nil {
+		return nil, false, err
+	}
+	morphID, err := readParentColumn(r, model, desc.MorphIDColumn)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if isNullValue(morphType) || isNullValue(morphID) {
+		return nil, false, nil
+	}
+	typeStr := morphTypeToString(derefKeyValue(morphType))
+	idVal := derefKeyValue(morphID)
+	if typeStr == "" || isNullValue(idVal) {
+		return nil, false, nil
+	}
+
+	sample := morphmap.Find(typeStr)
+	if sample == nil {
+		return nil, false, errors.OrmMorphTypeUnknown.Args(typeStr)
+	}
+
+	relatedSchema, err := parseSchema(sample)
+	if err != nil {
+		return nil, false, err
+	}
+	relatedTable := relatedSchema.Table
+	if relatedTable == "" {
+		relatedTable, err = tableNameFor(sample)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+
+	ownerKey := ""
+	if morphRel, ok := declared.(contractsorm.MorphTo); ok && morphRel.OwnerKey != "" {
+		ownerKey = morphRel.OwnerKey
+	} else if desc.MorphOwnerKey != "" {
+		ownerKey = desc.MorphOwnerKey
+	} else if len(relatedSchema.PrimaryFields) > 0 && relatedSchema.PrimaryFields[0].DBName != "" {
+		ownerKey = relatedSchema.PrimaryFields[0].DBName
+	} else {
+		ownerKey = "id"
+	}
+
+	return &relationDescriptor{
+		Name:         desc.Name,
+		Kind:         relKindBelongsTo,
+		ParentTable:  desc.ParentTable,
+		RelatedTable: relatedTable,
+		RelatedModel: sample,
+		References: []referenceKey{{
+			PrimaryTable:  relatedTable,
+			PrimaryColumn: ownerKey,
+			ForeignTable:  desc.ParentTable,
+			ForeignColumn: desc.MorphIDColumn,
+		}},
+	}, true, nil
 }
 
 // isNullValue reports whether a parent key read from a model stands for PHP's null: a nil
@@ -156,7 +231,7 @@ func (r *OrmBuilder) touchRelationRows(model any, desc *relationDescriptor) erro
 		return err
 	}
 
-	update, err := r.touchRelationUpdate(desc, relatedColumn, value)
+	update, err := r.touchRelationUpdate(desc, relatedColumn, derefKeyValue(value))
 	if err != nil {
 		return err
 	}
@@ -287,18 +362,22 @@ func (r *OrmBuilder) walkTouchedOwners(owners []reflect.Value, desc *relationDes
 
 // loadedRelationOwners reads the relation the model already carries loaded — the Go reading of
 // the loaded-relations registry Eloquent consults before `$this->$relation` runs a query: a
-// non-nil pointer field for a single-result relation, a non-nil slice field for a collection,
-// its elements handed over as owner pointers. loaded is false when the field is nil or has
-// another shape, and the caller then lazy-loads and caches.
+// non-nil pointer (or interface wrapping a pointer, for MorphTo) field for a single-result
+// relation, a non-nil slice field for a collection, its elements handed over as owner pointers.
+// loaded is false when the field is nil or has another shape, and the caller then lazy-loads and
+// caches when needed.
 func loadedRelationOwners(parent reflect.Value, name string, desc *relationDescriptor) ([]reflect.Value, bool) {
-	field := parent.FieldByName(name)
-	if !field.IsValid() || !field.CanInterface() || !relationFieldLoaded(field) {
+	field, ok := findExportedFieldByName(parent, name)
+	if !ok || !field.IsValid() || !field.CanInterface() || !relationFieldLoaded(field) {
 		return nil, false
 	}
 
 	switch desc.Kind {
-	case relKindBelongsTo, relKindHasOne:
-		if field.Kind() != reflect.Pointer {
+	case relKindBelongsTo, relKindHasOne, relKindMorphTo:
+		if field.Kind() == reflect.Interface {
+			field = field.Elem()
+		}
+		if field.Kind() != reflect.Pointer || field.IsNil() || field.Elem().Kind() != reflect.Struct {
 			return nil, false
 		}
 
@@ -329,9 +408,9 @@ func loadedRelationOwners(parent reflect.Value, name string, desc *relationDescr
 
 // touchedRelationNames returns, sorted, the names of the relations the model declares with
 // Touches. Eloquent walks its $touches array in declaration order; a Go map has no order, so the
-// names are sorted for a deterministic statement sequence. Only the BelongsTo / HasOne / HasMany
-// descriptors carry the flag — Many2Many.Touches is the pivot-write behaviour of touchIfTouching,
-// not a save-or-delete owner touch.
+// names are sorted for a deterministic statement sequence. Only the BelongsTo / MorphTo / HasOne /
+// HasMany descriptors carry the owner-touch flag — Many2Many.Touches is the pivot-write behaviour
+// of touchIfTouching, not a save-or-delete owner touch.
 func touchedRelationNames(relations map[string]contractsorm.Relation) []string {
 	names := make([]string, 0, len(relations))
 
@@ -339,6 +418,8 @@ func touchedRelationNames(relations map[string]contractsorm.Relation) []string {
 		touches := false
 		switch typed := relation.(type) {
 		case contractsorm.BelongsTo:
+			touches = typed.Touches
+		case contractsorm.MorphTo:
 			touches = typed.Touches
 		case contractsorm.HasOne:
 			touches = typed.Touches

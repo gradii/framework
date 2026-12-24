@@ -4007,10 +4007,6 @@ func (s *QueryTestSuite) TestRestore() {
 			s.NoError(err)
 
 			res, err = query.Query().Where("name", "restore_user1").Restore(&User{})
-			s.Equal(int64(0), res.RowsAffected)
-			s.NoError(err)
-
-			res, err = query.Query().WithTrashed().Where("name", "restore_user1").Restore(&User{})
 			s.Equal(int64(1), res.RowsAffected)
 			s.NoError(err)
 
@@ -4018,7 +4014,7 @@ func (s *QueryTestSuite) TestRestore() {
 			s.Equal(int64(1), res.RowsAffected)
 			s.NoError(err)
 
-			res, err = query.Query().Model(users[2]).WithTrashed().Restore()
+			res, err = query.Query().Model(users[2]).Restore()
 			s.Equal(int64(1), res.RowsAffected)
 			s.NoError(err)
 

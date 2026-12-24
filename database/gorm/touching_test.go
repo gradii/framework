@@ -1,6 +1,7 @@
 package gorm
 
 import (
+	"database/sql/driver"
 	"reflect"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
+	"github.com/gradii/framework/database/orm/morphmap"
 	"github.com/gradii/framework/support/carbon"
 )
 
@@ -47,15 +49,17 @@ func (touchingUnitPost) Relations() map[string]contractsorm.Relation {
 
 func TestTouchedRelationNames_CollectsSortedTouchingRelationsOnly(t *testing.T) {
 	names := touchedRelationNames(map[string]contractsorm.Relation{
-		"User":   contractsorm.BelongsTo{Related: &touchingUnitUser{}, ForeignKey: "user_id", Touches: true},
-		"Posts":  contractsorm.HasMany{Related: &touchingUnitPost{}, ForeignKey: "user_id"},
-		"Parent": contractsorm.HasOne{Related: &touchingUnitPost{}, ForeignKey: "parent_id", Touches: true},
+		"User":        contractsorm.BelongsTo{Related: &touchingUnitUser{}, ForeignKey: "user_id", Touches: true},
+		"Posts":       contractsorm.HasMany{Related: &touchingUnitPost{}, ForeignKey: "user_id"},
+		"Parent":      contractsorm.HasOne{Related: &touchingUnitPost{}, ForeignKey: "parent_id", Touches: true},
+		"Commentable": contractsorm.MorphTo{Name: "commentable", Touches: true},
+		"UntouchedTo": contractsorm.MorphTo{Name: "untouched"},
 		// Many2Many.Touches is the pivot-write behaviour of touchIfTouching, not a save-or-delete
 		// owner touch, so the walk does not collect it.
 		"Roles": contractsorm.Many2Many{Related: &touchingUnitUser{}, Touches: true},
 	})
 
-	assert.Equal(t, []string{"Parent", "User"}, names)
+	assert.Equal(t, []string{"Commentable", "Parent", "User"}, names)
 }
 
 func TestTouchColumns_OrientsTheKeyPairPerKind(t *testing.T) {
@@ -214,4 +218,91 @@ func TestIncrementSuppressesTheOwnerTouch(t *testing.T) {
 	require.Equal(t, 1, recorder.count(), "an increment emits only its own UPDATE, never an owner touch")
 	assert.Contains(t, recorder.at(t, 0).sql, `"score"`)
 	assert.NotContains(t, recorder.at(t, 0).sql, `"touching_users"`, "the owner row must not be touched")
+}
+
+type touchingMorphComment struct {
+	ID              uint             `gorm:"column:id;primaryKey"`
+	CommentableType *string          `gorm:"column:commentable_type"`
+	CommentableID   *uint64          `gorm:"column:commentable_id"`
+	UpdatedAt       *carbon.DateTime `gorm:"autoUpdateTime;column:updated_at"`
+	Commentable     any              `gorm:"-"`
+}
+
+func (touchingMorphComment) TableName() string { return "touching_morph_comments" }
+
+func (touchingMorphComment) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Commentable": contractsorm.MorphTo{Name: "commentable", Touches: true},
+	}
+}
+
+type touchingMorphTargetPost struct {
+	ID        uint              `gorm:"column:id;primaryKey"`
+	UserID    uint              `gorm:"column:user_id"`
+	UpdatedAt *carbon.DateTime  `gorm:"autoUpdateTime;column:updated_at"`
+	User      *touchingUnitUser `gorm:"-"`
+}
+
+func (touchingMorphTargetPost) TableName() string { return "touching_morph_posts" }
+
+func (touchingMorphTargetPost) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"User": contractsorm.BelongsTo{Related: &touchingUnitUser{}, ForeignKey: "user_id", Touches: true},
+	}
+}
+
+func TestTouchOwners_MorphToSkipsNullAndTouchesLoadedTransitiveChain(t *testing.T) {
+	morphmap.Reset()
+	morphmap.Register(map[string]any{
+		"touching_user":       &touchingUnitUser{},
+		"touching_morph_post": &touchingMorphTargetPost{},
+	})
+	t.Cleanup(morphmap.Reset)
+
+	t.Run("null morph type or id runs zero statements", func(t *testing.T) {
+		query := compiledQuery(t, &touchingMorphComment{})
+		require.NoError(t, query.touchOwners(&touchingMorphComment{ID: 1}))
+
+		emptyType := ""
+		id := uint64(5)
+		require.NoError(t, query.touchOwners(&touchingMorphComment{ID: 1, CommentableType: &emptyType, CommentableID: &id}))
+
+		validType := "touching_user"
+		require.NoError(t, query.touchOwners(&touchingMorphComment{ID: 1, CommentableType: &validType, CommentableID: nil}))
+	})
+
+	t.Run("non-null unloaded MorphTo stamps target and lazy-loads owner into interface field", func(t *testing.T) {
+		morphType := "touching_user"
+		morphID := uint64(9)
+		comment := &touchingMorphComment{ID: 1, CommentableType: &morphType, CommentableID: &morphID}
+		q, recorder := newRecordingRelQuery(t, comment)
+		recorder.returnRows(`from "touching_users"`, []string{"id", "name"}, []driver.Value{int64(9), "Taylor"})
+
+		require.NoError(t, q.touchOwners(comment))
+		require.Equal(t, 2, recorder.count())
+		assert.Equal(t, `update "touching_users" set "updated_at" = ? where "touching_users"."id" = ?`, recorder.at(t, 0).sql)
+		assert.Equal(t, `select * from "touching_users" where "touching_users"."id" = ? limit 1`, recorder.at(t, 1).sql)
+		loadedUser, ok := comment.Commentable.(*touchingUnitUser)
+		require.True(t, ok)
+		assert.Equal(t, uint(9), loadedUser.ID)
+	})
+
+	t.Run("loaded MorphTo interface target propagates transitive touches without extra SELECT on target", func(t *testing.T) {
+		morphType := "touching_morph_post"
+		morphID := uint64(4)
+		loadedUser := &touchingUnitUser{ID: 7, Name: "Taylor"}
+		loadedPost := &touchingMorphTargetPost{ID: 4, UserID: 7, User: loadedUser}
+		comment := &touchingMorphComment{
+			ID:              1,
+			CommentableType: &morphType,
+			CommentableID:   &morphID,
+			Commentable:     loadedPost,
+		}
+		q, recorder := newRecordingRelQuery(t, comment)
+
+		require.NoError(t, q.touchOwners(comment))
+		require.Equal(t, 2, recorder.count())
+		assert.Equal(t, `update "touching_morph_posts" set "updated_at" = ? where "touching_morph_posts"."id" = ?`, recorder.at(t, 0).sql)
+		assert.Equal(t, `update "touching_users" set "updated_at" = ? where "touching_users"."id" = ?`, recorder.at(t, 1).sql)
+	})
 }

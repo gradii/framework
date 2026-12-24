@@ -8,10 +8,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gradii/framework/contracts/database/db"
 	"github.com/gradii/framework/contracts/database/logger"
 	databasedriver "github.com/gradii/framework/database/driver"
+	rowscan "github.com/gradii/framework/database/internal/scan"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/database/utils"
@@ -151,9 +153,13 @@ func (r *Query) applyWhere(query any, args []any, boolean string) *Query {
 			r.addSimpleWhere(column, []any{value[column]}, boolean)
 		}
 	case func(db.Query) db.Query:
-		r.builder.WhereNested(func(b *querybuilder.Builder) *querybuilder.Builder {
-			return r.nested(value, b)
-		}, boolean)
+		if len(args) == 0 {
+			r.builder.WhereNested(func(b *querybuilder.Builder) *querybuilder.Builder {
+				return r.nested(value, b)
+			}, boolean)
+		} else {
+			r.addSimpleWhere(query, args, boolean)
+		}
 	default:
 		r.addSimpleWhere(query, args, boolean)
 	}
@@ -163,6 +169,9 @@ func (r *Query) applyWhere(query any, args []any, boolean string) *Query {
 
 // addSimpleWhere routes to the builder method that matches the connector.
 func (r *Query) addSimpleWhere(query any, args []any, boolean string) {
+	query = r.subquery(query)
+	args = r.subqueries(args)
+
 	switch boolean {
 	case core.BooleanOr:
 		r.builder.OrWhere(query, args...)
@@ -466,6 +475,7 @@ func (r *Query) WhereAll(columns []string, args ...any) db.Query {
 		r.err = err
 		return r
 	}
+	value = r.subquery(value)
 	if r.expandInGroup(columns, operator, value, core.BooleanAnd, core.BooleanAnd) {
 		return r
 	}
@@ -484,6 +494,7 @@ func (r *Query) WhereAny(columns []string, args ...any) db.Query {
 		r.err = err
 		return r
 	}
+	value = r.subquery(value)
 	if r.expandInGroup(columns, operator, value, core.BooleanOr, core.BooleanAnd) {
 		return r
 	}
@@ -500,6 +511,7 @@ func (r *Query) WhereNone(columns []string, args ...any) db.Query {
 		r.err = err
 		return r
 	}
+	value = r.subquery(value)
 	if r.expandInGroup(columns, operator, value, core.BooleanOr, core.BooleanAnd+" not") {
 		return r
 	}
@@ -1025,9 +1037,114 @@ func (r *Query) RawValue(expression string, dest any) error {
 	return r.SelectRaw(expression).First(dest)
 }
 
-// Pluck retrieves a single column of every row.
+// Pluck retrieves a single column of every row. When a SELECT list was already placed on the
+// builder, onceWithColumns preserves that projection (mirroring Laravel's Builder::onceWithColumns),
+// so non-row slice destinations read the rows as column-keyed maps and extract the named column.
 func (r *Query) Pluck(column string, dest any) error {
-	return r.onceWithColumns([]any{column}, func() error { return r.Get(dest) })
+	if r.builder.Selects() == nil {
+		return r.onceWithColumns([]any{column}, func() error { return r.Get(dest) })
+	}
+
+	destValue := reflect.ValueOf(dest)
+	if !destValue.IsValid() || destValue.Kind() != reflect.Pointer || destValue.IsNil() || destValue.Elem().Kind() != reflect.Slice {
+		return r.onceWithColumns([]any{column}, func() error { return r.Get(dest) })
+	}
+
+	sliceType := destValue.Elem().Type()
+	elemType := sliceType.Elem()
+	if isPluckRowTarget(elemType) {
+		return r.onceWithColumns([]any{column}, func() error { return r.Get(dest) })
+	}
+
+	var rows []map[string]any
+	if err := r.onceWithColumns([]any{column}, func() error { return r.Get(&rows) }); err != nil {
+		return err
+	}
+
+	key := strings.TrimSpace(stripTableForPluck(column))
+	slice := reflect.MakeSlice(sliceType, 0, len(rows))
+	for _, row := range rows {
+		value, ok := row[key]
+		if !ok && key != column {
+			value, ok = row[column]
+		}
+		if !ok {
+			for k, v := range row {
+				if strings.EqualFold(k, key) {
+					value = v
+					break
+				}
+			}
+		}
+
+		elem := reflect.New(elemType).Elem()
+		if err := assignPluckValue(elem, value); err != nil {
+			return err
+		}
+		slice = reflect.Append(slice, elem)
+	}
+
+	destValue.Elem().Set(slice)
+
+	return nil
+}
+
+// isPluckRowTarget reports whether a slice element type represents a whole-row destination (a map
+// or a plain struct that does not scan a single SQL value) rather than a single plucked column.
+func isPluckRowTarget(elemType reflect.Type) bool {
+	base := elemType
+	for base.Kind() == reflect.Pointer {
+		base = base.Elem()
+	}
+
+	switch base.Kind() {
+	case reflect.Map:
+		return true
+	case reflect.Struct:
+		scannerType := reflect.TypeFor[databasesql.Scanner]()
+		if base.Implements(scannerType) || reflect.PointerTo(base).Implements(scannerType) {
+			return false
+		}
+		if base.ConvertibleTo(reflect.TypeFor[time.Time]()) {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// assignPluckValue assigns a single column value from a map-scanned row into a slice element.
+func assignPluckValue(elem reflect.Value, value any) error {
+	if value == nil {
+		if elem.Kind() != reflect.Pointer && elem.CanAddr() {
+			if scanner, ok := elem.Addr().Interface().(databasesql.Scanner); ok {
+				return scanner.Scan(nil)
+			}
+		}
+		elem.SetZero()
+		return nil
+	}
+
+	if err := rowscan.Assign(elem, value); err != nil {
+		base := elem.Type()
+		for base.Kind() == reflect.Pointer {
+			base = base.Elem()
+		}
+		if base.Kind() == reflect.String {
+			var converted databasesql.NullString
+			if scanErr := converted.Scan(value); scanErr == nil {
+				if !converted.Valid {
+					elem.SetZero()
+					return nil
+				}
+				return rowscan.Assign(elem, converted.String)
+			}
+		}
+		return err
+	}
+
+	return nil
 }
 
 // Implode concatenates the values of a single column into a string separated by glue. It mirrors
@@ -1047,7 +1164,11 @@ func (r *Query) Implode(column string, glue string, dest any) error {
 	values := make([]string, 0, len(rows))
 	for _, row := range rows {
 		if value, ok := row[key]; ok && value != nil {
-			values = append(values, fmt.Sprintf("%v", value))
+			if b, isBytes := value.([]byte); isBytes {
+				values = append(values, string(b))
+			} else {
+				values = append(values, fmt.Sprintf("%v", value))
+			}
 		}
 	}
 

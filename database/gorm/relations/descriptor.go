@@ -151,7 +151,7 @@ type Descriptor struct {
 	MorphTypeColumn string // e.g. "imageable_type" — on parent table for MorphTo, on pivot for MorphToMany
 	MorphIDColumn   string // e.g. "imageable_id"  — on parent table for MorphTo, on pivot for MorphToMany
 	MorphValue      string // e.g. "post"          — used in WHERE *_type = ? filters
-	MorphOwnerKey   string // PK on each related model for MorphTo (defaults to "id")
+	MorphOwnerKey   string // explicit owner key on each related model for MorphTo ("" resolves each target's PK)
 	MorphInverse    bool   // true for MorphedByMany — flips morph value source from parent to related
 
 	// MorphTo per-type eager config and trashed-scope family — contractsorm.MorphTo's MorphWith /
@@ -542,7 +542,7 @@ func descriptorFromMorphTo(parent any, parentTable, name string, rel contractsor
 		ParentTable:     parentTable,
 		MorphTypeColumn: cmp.Or(rel.TypeColumn, rel.Name+"_type"),
 		MorphIDColumn:   cmp.Or(rel.IDColumn, rel.Name+"_id"),
-		MorphOwnerKey:   cmp.Or(rel.OwnerKey, "id"),
+		MorphOwnerKey:   rel.OwnerKey,
 		// The per-type eager config and the trashed-scope family travel to loadMorphTo's buckets
 		// and to the object-path read — MorphTo::getResultsByType's per-class with() / withCount()
 		// / constrain() replay and the buffered withTrashed family, in declaration form.

@@ -86,6 +86,15 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 		return r.guardedRelation(errors.OrmRelationUnsupported.Args(relation, fmt.Sprintf("%T", built), "relation scope returned a non-builder query"), parent, relation)
 	}
 
+	switch desc.Kind {
+	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany, relKindHasOneThrough, relKindHasManyThrough:
+		state := builder.ensureRelationState()
+		state.relParent = parent
+		descCopy := *desc
+		state.relDesc = &descCopy
+		state.oneOfManyApplied = builder.oneOfMany() != nil
+	}
+
 	return relations.Wrap(builder, parent, relation, relationInfoFromDescriptor(desc, builder, parent), relationHooks(builder, desc))
 }
 
@@ -299,7 +308,7 @@ func (r *OrmBuilder) newMorphToQuery(parent any, desc *relationDescriptor) contr
 	}
 	ownerKey := desc.MorphOwnerKey
 	if ownerKey == "" {
-		ownerKey = "id"
+		ownerKey = primaryKeyColumnOrDefault(sample, "id")
 	}
 	relatedTable, err := tableNameFor(sample)
 	if err != nil {
@@ -544,6 +553,9 @@ func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, par
 	if related == nil && built != nil {
 		related = built.model
 	}
+	if desc.Kind == relKindMorphTo && info.MorphOwnerKey == "" && related != nil {
+		info.MorphOwnerKey = primaryKeyColumnOrDefault(related, "id")
+	}
 	info.RelatedConnection = declaredConnectionName(related)
 	// Eloquent's newRelatedInstance hands a related instance that declares no connection the
 	// declaring model's connection ($this->connection) — the value the related side of is()
@@ -654,6 +666,9 @@ func relationHooks(built *OrmBuilder, desc *relationDescriptor) relations.Hooks 
 
 			return built.modelKeyValue(model)
 		},
+		IsOneOfMany: func() bool {
+			return built != nil && built.oneOfMany() != nil
+		},
 		UpdatedAtColumn: func() (string, error) {
 			if relatedModel == nil {
 				return "", nil
@@ -715,6 +730,16 @@ func (r *OrmBuilder) modelKeyValue(model any) any {
 	key, _ := schema.PrimaryFields[0].ValueOf(r.ctx, value)
 
 	return derefKeyValue(key)
+}
+
+func primaryKeyColumnOrDefault(model any, fallback string) string {
+	if model != nil {
+		if schema, err := parseSchema(model); err == nil && len(schema.PrimaryFields) > 0 && schema.PrimaryFields[0].DBName != "" {
+			return schema.PrimaryFields[0].DBName
+		}
+	}
+
+	return fallback
 }
 
 // The relations object layer forwards every write through *OrmBuilder, so the builder must carry

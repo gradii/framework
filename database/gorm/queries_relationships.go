@@ -666,6 +666,8 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 		parentQualifier = desc.ParentTable
 	}
 
+	throughQualifier := desc.ThroughTable
+
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany:
 		for _, ref := range desc.References {
@@ -697,13 +699,24 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 			builder.WhereRaw(r.ident(desc.PivotTable, desc.MorphTypeColumn)+" = ?", []any{desc.MorphValue}, core.BooleanAnd)
 		}
 	case relKindHasOneThrough, relKindHasManyThrough:
-		// The oracle renders the through side first ("rel_users"."id" = "rel_posts"."rel_user_id"),
-		// the same order the through read join wears.
-		builder.JoinRaw(r.tableRef(desc.ThroughTable)+" on "+
-			r.ident(desc.ThroughTable, desc.SecondLocalKey)+" = "+
+		// Mirrors HasOneOrManyThrough::getRelationExistenceQuery:
+		// - When RelatedTable == parentFrom (getRelationExistenceQueryForSelfRelation), RelatedTable
+		//   is already aliased as selfAlias and ThroughTable joins unaliased.
+		// - When RelatedTable != parentFrom && ThroughTable == parentFrom
+		//   (getRelationExistenceQueryForThroughSelfRelation), ThroughTable is aliased via
+		//   nextSelfJoinAlias() so its join, correlation, and soft-delete predicate do not collide
+		//   with the outer parent table.
+		joinTarget := r.tableRef(desc.ThroughTable)
+		if selfAlias == "" && desc.ParentTable != "" && desc.ThroughTable == parentFrom {
+			throughAlias := nextSelfJoinAlias()
+			throughQualifier = throughAlias
+			joinTarget = r.tableRef(desc.ThroughTable + " as " + throughAlias)
+		}
+		builder.JoinRaw(joinTarget+" on "+
+			r.ident(throughQualifier, desc.SecondLocalKey)+" = "+
 			r.ident(relatedQualifier, desc.SecondKey), nil, "inner")
 		builder.WhereRaw(r.ident(parentQualifier, desc.LocalKey)+" = "+
-			r.ident(desc.ThroughTable, desc.FirstKey), nil, core.BooleanAnd)
+			r.ident(throughQualifier, desc.FirstKey), nil, core.BooleanAnd)
 	default:
 		return nil, "", errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, fmt.Sprintf("kind=%d", desc.Kind))
 	}
@@ -712,7 +725,7 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 	// clauses after the caller's closure: Laravel merges the join inside getRelationExistenceQuery
 	// but mergeConstraintsFrom appends the relation's own wheres after callScope has run the
 	// closure, so the closure's clauses bind first.
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier)
+	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier, throughQualifier)
 	if err != nil {
 		return nil, "", err
 	}
@@ -772,7 +785,7 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 	// the related predicate - performJoin adds its named scope to the existence subquery (oracle,
 	// /tmp/r10/through_softdelete_probe.php N12/N13). A no-op for every non-through kind.
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletableHasManyThrough) {
-		r.applySubqueryThroughSoftDelete(builder, desc.ThroughTable, desc.ThroughModel, removals)
+		r.applySubqueryThroughSoftDelete(builder, throughQualifier, desc.ThroughModel, removals)
 	}
 
 	// addHasWhere merges the relation query's own constraints - the wherePivot scopes - into the
@@ -794,13 +807,14 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 	return builder, selfAlias, nil
 }
 
-// existenceLevelAliases reports whether a relation kind takes Laravel's self-join alias when it
-// reads the parent's own table: the HasOneOrMany family, BelongsTo and the many-to-many family do;
-// the through family has its own self handling (aliasing the through table in one of its two
-// cases) which this port does not model, so those levels keep the plain table name.
+// existenceLevelAliases reports whether a relation kind takes Laravel's self-join alias when its
+// related table matches the enclosing parent query's from string: the HasOneOrMany family,
+// BelongsTo, the many-to-many family, and the through family's self-relation branch
+// (HasOneOrManyThrough::getRelationExistenceQueryForSelfRelation) all alias the related table.
 func existenceLevelAliases(kind relationKind) bool {
 	switch kind {
-	case relKindHasOne, relKindHasMany, relKindBelongsTo, relKindMorphOne, relKindMorphMany, relKindMany2Many, relKindMorphToMany:
+	case relKindHasOne, relKindHasMany, relKindBelongsTo, relKindMorphOne, relKindMorphMany,
+		relKindMany2Many, relKindMorphToMany, relKindHasOneThrough, relKindHasManyThrough:
 		return true
 	}
 
@@ -1594,7 +1608,7 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, relatedTable string, relatedModel any, callback contractsorm.RelationCallback, countSelect bool, parentFrom, parentQualifier string) (*querybuilder.Builder, error) {
 	ownerKey := desc.MorphOwnerKey
 	if ownerKey == "" {
-		ownerKey = "id"
+		ownerKey = primaryKeyColumnOrDefault(relatedModel, "id")
 	}
 
 	builder := r.subqueryBuilder(relatedTable)

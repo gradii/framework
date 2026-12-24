@@ -543,6 +543,8 @@ type MorphTo struct {
 	// re-invokes $parent->relation(), and the null-type branch (morphEagerTo) carries the
 	// parent's own query as the related model. No attributes are set on the instance.
 	WithDefault any
+	// Touches — see BelongsTo.Touches.
+	Touches bool
 }
 
 func (MorphTo) Kind() RelationKind { return KindMorphTo }

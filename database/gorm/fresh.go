@@ -170,23 +170,32 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 }
 
 // freshKeys resolves the columns and values a fresh/refresh read matches on: the model's primary
-// keys, or — for a pivot struct, which carries no primary key — the columns its PivotKeys method
-// names, in the order it names them. stored reports whether every key carries a value; a keyless
-// model is Eloquent's not-stored case, so there is nothing to match a row with.
+// keys, or — for a pivot struct with no primary key, or whose primary key attribute is unset/zero
+// (AsPivot::setKeysForSelectQuery, AsPivot.php:102) — the columns its PivotKeys method names, in
+// the order it names them. stored reports whether every key carries a value; a keyless model is
+// Eloquent's not-stored case, so there is nothing to match a row with.
 func (r *OrmBuilder) freshKeys(model any, schema *modelSchema, value reflect.Value) ([]freshKey, bool, error) {
 	columns := make([]string, 0, len(schema.PrimaryFields))
 	for _, field := range schema.PrimaryFields {
 		columns = append(columns, field.DBName)
 	}
-	if len(columns) == 0 {
-		keyed, ok := model.(contractsorm.PivotKeyed)
-		if !ok {
-			return nil, false, errors.OrmModelKeyMissing.Args(schema.Name)
-		}
-		columns = keyed.PivotKeys()
+
+	if keyed, ok := model.(contractsorm.PivotKeyed); ok {
 		if len(columns) == 0 {
-			return nil, false, errors.OrmModelKeyMissing.Args(schema.Name)
+			var err error
+			columns, err = pivotKeyColumns(schema, keyed)
+			if err != nil {
+				return nil, false, err
+			}
+		} else if _, values := r.valueKey(value); len(values) == 0 || emptyKeyValue(derefKeyValue(values[0])) {
+			var err error
+			columns, err = pivotKeyColumns(schema, keyed)
+			if err != nil {
+				return nil, false, err
+			}
 		}
+	} else if len(columns) == 0 {
+		return nil, false, errors.OrmModelKeyMissing.Args(schema.Name)
 	}
 
 	keys := make([]freshKey, 0, len(columns))
@@ -205,6 +214,15 @@ func (r *OrmBuilder) freshKeys(model any, schema *modelSchema, value reflect.Val
 	}
 
 	return keys, true, nil
+}
+
+func pivotKeyColumns(schema *modelSchema, keyed contractsorm.PivotKeyed) ([]string, error) {
+	columns := keyed.PivotKeys()
+	if len(columns) == 0 {
+		return nil, errors.OrmModelKeyMissing.Args(schema.Name)
+	}
+
+	return columns, nil
 }
 
 // emptyKeyValue reports whether a key column's value is empty. Eloquent reads the model's exists
