@@ -152,7 +152,7 @@ func TestBlueprintDefaultAndPrefixedIndexNames(t *testing.T) {
 			"alter table `p_posts` drop index `p_posts_body_fulltext`",
 		}, mustCompileBlueprint(t, mysqlGrammar(t, withPrefix("p_")), "p_", "posts", ftFn))
 		assert.Equal(t, []string{
-			`create index "p_posts_body_fulltext" on "p_posts" using gin(to_tsvector('english', "body"))`,
+			`create index "p_posts_body_fulltext" on "p_posts" using gin ((to_tsvector('english', "body")))`,
 			`drop index "p_posts_body_fulltext"`,
 		}, mustCompileBlueprint(t, postgresGrammar(t, withPrefix("p_")), "p_", "posts", ftFn))
 	})

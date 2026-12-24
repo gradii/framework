@@ -375,11 +375,8 @@ func TestPostgresIndexesForeignKeysAndTableCommands(t *testing.T) {
 			`alter table "articles" add constraint "uq_code_imm" unique ("code") deferrable initially immediate`,
 			`create index "articles_author_id_index" on "articles" ("author_id")`,
 			`create index "idx_cat_pub" on "articles" using btree ("category_id", "published_at")`,
-			// BUG(goravel-postgres/grammar.go:267): CompileFullText emits `using gin(%s)` without the outer
-			// expression parentheses `using gin ((%s))` that Laravel 12.x PostgresGrammar::compileFullText uses
-			// and PostgreSQL requires for multi-column `to_tsvector(...) || to_tsvector(...)` concatenation.
-			`create index "articles_body_fulltext" on "articles" using gin(to_tsvector('english', "body"))`,
-			`create index "ft_es_articles" on "articles" using gin(to_tsvector('spanish', "title") || to_tsvector('spanish', "body"))`,
+			`create index "articles_body_fulltext" on "articles" using gin ((to_tsvector('english', "body")))`,
+			`create index "ft_es_articles" on "articles" using gin ((to_tsvector('spanish', "title") || to_tsvector('spanish', "body")))`,
 			`create index "articles_coords_spatialindex" on "articles" using gist ("coords")`,
 			`create index "idx_lower_slug" on "articles" ((lower("slug")))`,
 			`alter index "idx_old" rename to "idx_new"`,
@@ -393,13 +390,11 @@ func TestPostgresIndexesForeignKeysAndTableCommands(t *testing.T) {
 			`drop index "articles_coords_spatialindex"`,
 		}, sqls)
 
-		// BUG(goravel-postgres/grammar.go:205-210): CompileDropPrimary builds `r.wrap.Column(prefix + tableName + "_pkey")`
-		// without stripping the schema prefix first, producing invalid schema-qualified constraint name `"public"."users_pkey"`.
 		schemaDropPk := mustCompileBlueprint(t, g, "", "public.users", func(bp *frameworkschema.Blueprint) {
 			bp.DropPrimary()
 		})
 		assert.Equal(t, []string{
-			`alter table "public"."users" drop constraint "public"."users_pkey"`,
+			`alter table "public"."users" drop constraint "users_pkey"`,
 		}, schemaDropPk)
 	})
 

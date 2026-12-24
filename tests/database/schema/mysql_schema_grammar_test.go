@@ -67,18 +67,24 @@ func TestMySQLCreateTableOptions(t *testing.T) {
 		}, sqls)
 	})
 
-	t.Run("connection engine config note", func(t *testing.T) {
-		// NOTE(goravel-mysql/mysql.go:48): Mysql.Grammar() forwards connection charset and collation
-		// via SetTableDefaults(charset, collation), but does not read database.connections.<conn>.engine
-		// as a fallback when Blueprint.Engine(...) is unset (unlike Laravel 12.x MySqlGrammar::compileCreate).
+	t.Run("connection engine config fallback and blueprint override", func(t *testing.T) {
 		g := mysqlGrammar(t, withEngine("InnoDB"))
 		sqls := mustCompileBlueprint(t, g, "", "users", func(bp *frameworkschema.Blueprint) {
 			bp.Create()
 			bp.ID()
 		})
 		assert.Equal(t, []string{
-			"create table `users` (`id` bigint unsigned not null auto_increment primary key)",
+			"create table `users` (`id` bigint unsigned not null auto_increment primary key) engine = InnoDB",
 		}, sqls)
+
+		override := mustCompileBlueprint(t, g, "", "users", func(bp *frameworkschema.Blueprint) {
+			bp.Create()
+			bp.Engine("MEMORY")
+			bp.ID()
+		})
+		assert.Equal(t, []string{
+			"create table `users` (`id` bigint unsigned not null auto_increment primary key) engine = MEMORY",
+		}, override)
 	})
 }
 
@@ -513,14 +519,21 @@ func TestMySQLAndMariaDBVersionBranches(t *testing.T) {
 			bp.Create()
 			bp.Geometry("pt", "point", 4326)
 			bp.Geography("geog")
-			// NOTE(goravel-mysql/grammar.go:697): TypeUuid always emits char(36) on MariaDB 10.7+
-			// rather than MariaDB's native uuid type used by Laravel 12.x MariaDbGrammar::typeUuid.
 			bp.Uuid("id")
 			bp.Json("payload")
 		})
 		assert.Equal(t, []string{
-			"create table `places` (`pt` point ref_system_id=4326 not null, `geog` geometry ref_system_id=4326 not null, `id` char(36) not null, `payload` json not null)",
+			"create table `places` (`pt` point ref_system_id=4326 not null, `geog` geometry ref_system_id=4326 not null, `id` uuid not null, `payload` json not null)",
 		}, sqls)
+
+		mariaLegacyUuid := mysqlGrammar(t, withDriverName("mariadb"), withServerVersion("10.6.16-MariaDB"))
+		legacyUuidSQL := mustCompileBlueprint(t, mariaLegacyUuid, "", "places", func(bp *frameworkschema.Blueprint) {
+			bp.Create()
+			bp.Uuid("id")
+		})
+		assert.Equal(t, []string{
+			"create table `places` (`id` char(36) not null)",
+		}, legacyUuidSQL)
 	})
 
 	t.Run("server version error propagation", func(t *testing.T) {

@@ -75,15 +75,12 @@ func TestSQLiteCreateTableOptions(t *testing.T) {
 			`create table "products" ("price" integer not null, "status" varchar check ("status" in ('draft', 'live', 'archived')) not null default 'draft', "virtual_disc" integer as ("price" - 5), "virtual_nn" integer not null as ("price" - 5), "stored_total" integer as ("price" * 2) stored, "stored_nn" integer not null as ("price" * 2) stored)`,
 		}, sqls)
 
-		// BUG(goravel-sqlite/grammar.go:497-499): TypeEnum formats allowed values via Wrap.Quotes(...)
-		// instead of schema.ColumnDefaultValue(...), so single quotes inside enum literals are not escaped
-		// (`'archived's'`) and empty-string enum values render as `` rather than `''` (`in (, 'live')`).
-		unescaped := mustCompileBlueprint(t, g, "", "products", func(bp *frameworkschema.Blueprint) {
+		escaped := mustCompileBlueprint(t, g, "", "products", func(bp *frameworkschema.Blueprint) {
 			bp.Enum("status", []any{"", "archived's"})
 		})
 		assert.Equal(t, []string{
-			`alter table "products" add column "status" varchar check ("status" in (, 'archived's')) not null`,
-		}, unescaped)
+			`alter table "products" add column "status" varchar check ("status" in ('', 'archived''s')) not null`,
+		}, escaped)
 	})
 }
 
