@@ -202,7 +202,12 @@ func (b *Builder) OrWhereColumn(first any, operator any, second any) *Builder {
 
 // WhereRaw adds a raw where clause. Mirrors Builder::whereRaw().
 func (b *Builder) WhereRaw(sql any, bindings []any, boolean string) *Builder {
-	b.State().Wheres = append(b.State().Wheres, core.Where{Type: core.WhereRawType, SQL: sql, Boolean: boolean})
+	b.State().Wheres = append(b.State().Wheres, core.Where{
+		Type:    core.WhereRawType,
+		SQL:     sql,
+		Unbound: len(bindings) == 0,
+		Boolean: boolean,
+	})
 	_ = b.AddBinding(bindings, "where")
 
 	return b

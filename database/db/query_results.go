@@ -40,7 +40,7 @@ func (r *Query) GetCountForPagination(columns ...string) (int64, error) {
 	if err := q.builder.Error(); err != nil {
 		return 0, err
 	}
-	statement = querybuilder.ReplacePlaceholders(statement, q.driver)
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, q.driver, len(bindings))
 	q.resolveReader()
 	var count int64
 	begin := carbon.Now()

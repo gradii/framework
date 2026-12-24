@@ -44,7 +44,11 @@ type statementPool interface {
 // takes no lock; the transaction would exist on paper only. Every path that spawns a query carries
 // tx across, which is what keeps a statement inside its transaction.
 func (r *OrmBuilder) transaction() (*sql.Tx, bool) {
-	return r.tx, r.tx != nil
+	if r.InTransaction() {
+		return r.tx, true
+	}
+
+	return nil, false
 }
 
 // queryPool returns the pool statements execute through: the transaction's own pool when the query
@@ -180,7 +184,7 @@ func (r *OrmBuilder) queryRows(statement string, bindings []any) (*sql.Rows, err
 
 	ctx, end := r.startStatementSpan(resolverModeRead)
 	begin := carbon.Now()
-	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholders(statement, r.dbConfig.Driver), bindings...)
+	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(bindings)), bindings...)
 	r.trace(begin, statement, bindings, -1, err)
 	end(statement, r.statementTable(), -1, err)
 
@@ -213,7 +217,7 @@ func (r *OrmBuilder) writerScalar(dest any, statement string, bindings []any) er
 func (r *OrmBuilder) scanScalar(pool statementPool, dest any, statement string, bindings []any) error {
 	ctx, end := r.startStatementSpan(r.poolResolverMode(pool))
 	begin := carbon.Now()
-	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholders(statement, r.dbConfig.Driver), bindings...)
+	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(bindings)), bindings...)
 	if err != nil {
 		r.trace(begin, statement, bindings, -1, err)
 		end(statement, r.statementTable(), -1, err)
@@ -264,7 +268,7 @@ func (r *OrmBuilder) execStatement(statement string, bindings []any) (*contracts
 
 	ctx, end := r.startStatementSpan(resolverModeWrite)
 	begin := carbon.Now()
-	result, err := pool.ExecContext(ctx, querybuilder.ReplacePlaceholders(statement, r.dbConfig.Driver), bindings...)
+	result, err := pool.ExecContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(bindings)), bindings...)
 	if err != nil {
 		r.trace(begin, statement, bindings, -1, err)
 		end(statement, r.statementTable(), -1, err)

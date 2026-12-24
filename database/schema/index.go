@@ -140,5 +140,10 @@ func (r *ForeignIDColumnDefinition) Constrained(table, column, indexName string)
 }
 
 func (r *ForeignIDColumnDefinition) References(column, indexName string) schema.ForeignKeyDefinition {
-	return r.blueprint.Foreign(r.GetName()).References(column).Name(indexName)
+	fk := r.blueprint.Foreign(r.GetName()).References(column)
+	if indexName != "" {
+		fk.Name(indexName)
+	}
+
+	return fk
 }

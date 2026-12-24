@@ -93,6 +93,8 @@ type Where struct {
 	Query Query
 	// SQL is the raw fragment for the raw type.
 	SQL any
+	// Unbound records that a raw where clause was added with zero bindings.
+	Unbound bool
 }
 
 // HavingType matches Laravel's $having['type'] strings.
@@ -121,6 +123,7 @@ type Having struct {
 	Values   []any
 	Not      bool
 	SQL      any
+	Unbound  bool
 	Query    Query
 }
 
@@ -136,6 +139,7 @@ type Order struct {
 	Column    any
 	Direction string
 	SQL       any
+	Unbound   bool
 }
 
 // Union is one union descriptor.

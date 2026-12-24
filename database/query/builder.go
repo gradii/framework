@@ -59,7 +59,7 @@ func NewBuilder(grammar Grammar, postProcessor ...Processor) *Builder {
 // NewQuery mirrors Builder::newQuery(): a fresh builder sharing the grammar, processor, and dialect.
 func (b *Builder) NewQuery() *Builder {
 	n := NewBuilder(b.grammar, b.processor)
-	n.driver = b.driver
+	n.SetDriver(b.driver)
 	n.State().UseUpsertAlias = b.State().UseUpsertAlias
 	return n
 }
@@ -78,7 +78,10 @@ func (b *Builder) GroupLimit(value int, column string) *Builder {
 }
 
 // SetDriver records the dialect name, used to convert placeholders at execution time.
-func (b *Builder) SetDriver(driver string) { b.driver = driver }
+func (b *Builder) SetDriver(driver string) {
+	b.driver = driver
+	b.State().Driver = driver
+}
 
 // SetUseUpsertAlias records the connection's use_upsert_alias setting on the builder. Laravel's
 // MySQL grammar reads it from the connection in compileUpsert; Go carries it on the builder, which
@@ -566,7 +569,7 @@ func (b *Builder) RebindGrammar(grammar Grammar, processor Processor, driver str
 	if processor != nil {
 		c.processor = processor
 	}
-	c.driver = driver
+	c.SetDriver(driver)
 
 	return c
 }

@@ -201,7 +201,7 @@ func (r *Tx) SelectOne(dest any, statement string, args ...any) error {
 	if err != nil {
 		return err
 	}
-	statement = querybuilder.ReplacePlaceholders(statement, r.driverName)
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, r.driverName, len(args))
 	begin := carbon.Now()
 	err = builder.GetContext(r.ctx, dest, statement, args...)
 	count := int64(1)
@@ -234,7 +234,7 @@ func (r *Tx) SelectFromWriteConnection(dest any, statement string, args ...any) 
 	if err != nil {
 		return err
 	}
-	statement = querybuilder.ReplacePlaceholders(statement, r.driverName)
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, r.driverName, len(args))
 	begin := carbon.Now()
 	target := reflect.ValueOf(dest)
 	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() {
@@ -258,7 +258,7 @@ func (r *Tx) SelectResultSets(statement string, args ...any) (result [][]map[str
 	if err != nil {
 		return nil, err
 	}
-	statement = querybuilder.ReplacePlaceholders(statement, r.driverName)
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, r.driverName, len(args))
 	begin := carbon.Now()
 	rows, err := builder.QueryxContext(r.ctx, statement, args...)
 	if err != nil {

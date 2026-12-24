@@ -1249,3 +1249,29 @@ func (s *BlueprintTestSuite) TestChange() {
 		ttype:  new("string"),
 	})
 }
+
+func (s *BlueprintTestSuite) TestForeignIDConstrainedDefaultIndexName() {
+	s.blueprint.ForeignID("user_id").Constrained("", "", "")
+
+	var fkCmd *driver.Command
+	for _, c := range s.blueprint.commands {
+		if c.Name == "foreign" {
+			fkCmd = c
+			break
+		}
+	}
+
+	s.Require().NotNil(fkCmd)
+	s.Equal("goravel_users_user_id_foreign", fkCmd.Index)
+	s.Equal("users", fkCmd.On)
+	s.Equal([]string{"id"}, fkCmd.References)
+}
+
+func (s *BlueprintTestSuite) TestDropMorphsDropsIndexBeforeColumns() {
+	s.blueprint.DropMorphs("morphable")
+	s.Require().Len(s.blueprint.commands, 2)
+	s.Equal(CommandDropIndex, s.blueprint.commands[0].Name)
+	s.Equal("goravel_users_morphable_type_morphable_id_index", s.blueprint.commands[0].Index)
+	s.Equal(CommandDropColumn, s.blueprint.commands[1].Name)
+	s.Equal([]string{"morphable_type", "morphable_id"}, s.blueprint.commands[1].Columns)
+}

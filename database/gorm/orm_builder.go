@@ -47,6 +47,8 @@ type OrmBuilder struct {
 	// lock.
 	writer            *sql.DB
 	tx                *sql.Tx
+	txManager         *ormTxManager
+	txRecord          *ormTxRecord
 	queries           map[string]*OrmBuilder
 	modelToObserver   []contractsorm.ModelToObserver
 	dbConfig          contractsdatabase.Config
@@ -102,12 +104,22 @@ func NewOrmBuilder(
 	builder.SetDriver(dbConfig.Driver)
 	builder.SetError(initErr)
 
+	var (
+		txManager *ormTxManager
+		txRecord  *ormTxRecord
+	)
+	if tx != nil {
+		txManager, txRecord = newOrmTxManager(tx)
+	}
+
 	return &OrmBuilder{
 		config:            config,
 		ctx:               ctx,
 		dbConfig:          dbConfig,
 		writer:            writer,
 		tx:                tx,
+		txManager:         txManager,
+		txRecord:          txRecord,
 		grammar:           grammar,
 		queryGrammar:      components.Grammar,
 		components:        components,
@@ -139,7 +151,7 @@ func (r *OrmBuilder) trace(begin *carbon.Carbon, statement string, bindings []an
 		return
 	}
 
-	r.logger.Trace(r.ctx, begin, db.Explain(statement, bindings...), rowsAffected, err)
+	r.logger.Trace(r.ctx, begin, db.Explain(querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(bindings)), bindings...), rowsAffected, err)
 }
 
 func BuildQuery(ctx context.Context, config config.Config, connection string, log log.Log, modelToObserver []contractsorm.ModelToObserver, telemetryResolver contractstelemetry.Resolver) (*OrmBuilder, contractsdatabase.Config, error) {
@@ -209,7 +221,24 @@ func (r *OrmBuilder) Begin() (contractsorm.Query, error) {
 
 func (r *OrmBuilder) BeginTransaction() (contractsorm.Query, error) {
 	if r.InTransaction() {
-		return r, nil
+		manager, parent := r.txManager, r.txRecord
+		if manager == nil {
+			manager, parent = newOrmTxManager(r.tx)
+			r.txManager = manager
+			r.txRecord = parent
+		}
+		ctx := r.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		record, err := manager.begin(ctx, parent, r.queryGrammar, r.dbConfig.Driver)
+		if err != nil {
+			return nil, err
+		}
+		child := r.new(r.tx)
+		child.txManager = manager
+		child.txRecord = record
+		return child, nil
 	}
 	// Discover capabilities before BEGIN leases the only connection in a one-connection pool.
 	if _, versioned := r.components.Dialect.(contractsdriver.DialectWithServerVersion); versioned && r.components.VersionSource != nil {
@@ -234,6 +263,9 @@ func (r *OrmBuilder) BeginTransaction() (contractsorm.Query, error) {
 func (r *OrmBuilder) Commit() error {
 	if r.tx == nil {
 		return errors.OrmQueryTransactionNotStarted
+	}
+	if r.txManager != nil {
+		return r.txManager.commit(r.txRecord)
 	}
 
 	return r.tx.Commit()
@@ -2502,7 +2534,7 @@ func (r *OrmBuilder) InRandomOrder() contractsorm.Query {
 }
 
 func (r *OrmBuilder) InTransaction() bool {
-	return r.tx != nil
+	return r.tx != nil && (r.txManager == nil || r.txManager.active(r.txRecord))
 }
 
 // OrWhere mirrors Eloquent's Builder::orWhere(), which is where() with the "or" connector.
@@ -2666,8 +2698,13 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 		return contractsdb.CursorPaginator{}, compileErr
 	}
 
-	items, err := scoped.cursorRows(statement, bindings, dest)
+	items, err := scoped.cursorRows(statement, bindings)
 	if err != nil {
+		return contractsdb.CursorPaginator{}, err
+	}
+
+	paginator := querybuilder.NewCursorPaginator(items, page.PerPage, page.Cursor, page.HasCursor, page.Parameters)
+	if err := assignCursorRows(dest, paginator.Items); err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
 
@@ -2675,7 +2712,7 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 		return contractsdb.CursorPaginator{}, err
 	}
 
-	return cursorPaginatorPage(querybuilder.NewCursorPaginator(items, page.PerPage, page.Cursor, page.HasCursor, page.Parameters)), nil
+	return cursorPaginatorPage(paginator), nil
 }
 
 // normalizeCursorOrders rewrites any raw "column direction" ORDER BY fragments on r.query into
@@ -2767,9 +2804,8 @@ func decodeCursorAnchor(cursor string) (*querybuilder.Cursor, error) {
 	return &decoded, nil
 }
 
-// cursorRows runs the compiled statement once, collecting the page as column-keyed maps and decoding
-// the same rows into dest.
-func (r *OrmBuilder) cursorRows(statement string, bindings []any, dest any) ([]map[string]any, error) {
+// cursorRows runs the compiled statement once and collects the raw probed rows as column-keyed maps.
+func (r *OrmBuilder) cursorRows(statement string, bindings []any) ([]map[string]any, error) {
 	rows, err := r.queryRows(statement, bindings)
 	if err != nil {
 		return nil, err
@@ -2792,10 +2828,6 @@ func (r *OrmBuilder) cursorRows(statement string, bindings []any, dest any) ([]m
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	if err := assignCursorRows(dest, items); err != nil {
 		return nil, err
 	}
 
@@ -2920,6 +2952,13 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 func (r *OrmBuilder) Rollback() error {
 	if r.tx == nil {
 		return errors.OrmQueryTransactionNotStarted
+	}
+	if r.txManager != nil {
+		ctx := r.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return r.txManager.rollback(ctx, r.txRecord, r.queryGrammar, r.dbConfig.Driver)
 	}
 
 	return r.tx.Rollback()
@@ -4856,6 +4895,15 @@ func (r *OrmBuilder) getObserver(dest any) contractsorm.Observer {
 func (r *OrmBuilder) new(tx *sql.Tx) *OrmBuilder {
 	query := r.fresh()
 	query.tx = tx
+	if tx == nil {
+		query.txManager = nil
+		query.txRecord = nil
+	} else if tx == r.tx && r.txManager != nil {
+		query.txManager = r.txManager
+		query.txRecord = r.txRecord
+	} else {
+		query.txManager, query.txRecord = newOrmTxManager(tx)
+	}
 	query.copyStateFrom(r)
 	query.query = r.query.Clone()
 	r.notifyInternalDerive(query)
@@ -4866,6 +4914,10 @@ func (r *OrmBuilder) new(tx *sql.Tx) *OrmBuilder {
 func (r *OrmBuilder) fresh() *OrmBuilder {
 	query := NewOrmBuilder(r.ctx, r.config, r.dbConfig, r.writer, r.tx, r.grammar, r.log, r.modelToObserver, r.telemetryResolver, r.components)
 	query.connection = r.connection
+	if r.tx != nil && r.txManager != nil {
+		query.txManager = r.txManager
+		query.txRecord = r.txRecord
+	}
 	if len(r.queries) > 0 {
 		maps.Copy(query.queries, r.queries)
 	}

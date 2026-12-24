@@ -40,7 +40,7 @@ func (r *Query) executeWrite(statement string, bindings []any) (*db.Result, erro
 	if err := r.writeReady(); err != nil {
 		return nil, err
 	}
-	statement = querybuilder.ReplacePlaceholders(statement, r.driver)
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, r.driver, len(bindings))
 	begin := carbon.Now()
 	result, err := r.writeBuilder.ExecContext(r.ctx, statement, bindings...)
 	if err != nil {
@@ -182,7 +182,7 @@ func (r *Query) Truncate() error {
 		return err
 	}
 	for _, statement := range statements {
-		sql := querybuilder.ReplacePlaceholders(statement.SQL, r.driver)
+		sql := querybuilder.ReplacePlaceholdersForBindings(statement.SQL, r.driver, len(statement.Bindings))
 		begin := carbon.Now()
 		_, err := r.writeBuilder.ExecContext(r.ctx, sql, statement.Bindings...)
 		r.trace(r.writeBuilder, sql, statement.Bindings, begin, -1, err)

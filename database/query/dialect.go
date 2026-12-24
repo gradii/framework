@@ -18,3 +18,6 @@ func UnrecognisedDriverWarning(driver string) error {
 	return grammars.UnrecognisedDriverWarning(driver)
 }
 func ReplacePlaceholders(sql, driver string) string { return core.ReplacePlaceholders(sql, driver) }
+func ReplacePlaceholdersForBindings(sql, driver string, bindingCount int) string {
+	return core.ReplacePlaceholdersForBindings(sql, driver, bindingCount)
+}

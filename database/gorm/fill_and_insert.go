@@ -150,7 +150,7 @@ type fillInsertGetIdConnection struct {
 func (c *fillInsertGetIdConnection) Insert(statement string, values []any, _ string) error {
 	ctx, end := c.query.startStatementSpan(resolverModeWrite)
 	begin := carbon.Now()
-	result, err := c.pool.ExecContext(ctx, querybuilder.ReplacePlaceholders(statement, c.query.dbConfig.Driver), values...)
+	result, err := c.pool.ExecContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, c.query.dbConfig.Driver, len(values)), values...)
 	if err != nil {
 		c.query.trace(begin, statement, values, -1, err)
 		end(statement, c.query.statementTable(), -1, err)

@@ -738,7 +738,7 @@ func (r *Query) buildSelect() (string, []any, error) {
 	}
 	r.resolveReader()
 
-	return querybuilder.ReplacePlaceholders(sql, r.driver), args, nil
+	return querybuilder.ReplacePlaceholdersForBindings(sql, r.driver, len(args)), args, nil
 }
 
 // uniformInsertRecords gives every record in a batch the same columns, the union across the batch,
@@ -795,7 +795,7 @@ func (r *Query) buildInsert(values []map[string]any) (string, []any, error) {
 		return "", nil, err
 	}
 
-	return querybuilder.ReplacePlaceholders(sql, r.driver), args, nil
+	return querybuilder.ReplacePlaceholdersForBindings(sql, r.driver, len(args)), args, nil
 }
 
 func (r *Query) buildUpdate(values map[string]any) (string, []any, error) {
@@ -811,7 +811,7 @@ func (r *Query) buildUpdate(values map[string]any) (string, []any, error) {
 		return "", nil, err
 	}
 
-	return querybuilder.ReplacePlaceholders(sql, r.driver), args, nil
+	return querybuilder.ReplacePlaceholdersForBindings(sql, r.driver, len(args)), args, nil
 }
 
 func (r *Query) buildDelete() (string, []any, error) {
@@ -827,7 +827,7 @@ func (r *Query) buildDelete() (string, []any, error) {
 		return "", nil, err
 	}
 
-	return querybuilder.ReplacePlaceholders(sql, r.driver), args, nil
+	return querybuilder.ReplacePlaceholdersForBindings(sql, r.driver, len(args)), args, nil
 }
 
 // buildSelectForCount rewrites the select list into a count aggregate. Several columns or none
@@ -894,7 +894,7 @@ func (r *Query) Exists() (bool, error) {
 	if err := r.builder.Error(); err != nil {
 		return false, err
 	}
-	statement = querybuilder.ReplacePlaceholders(statement, r.driver)
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, r.driver, len(bindings))
 	r.resolveReader()
 	var exists bool
 	begin := carbon.Now()
@@ -1321,12 +1321,17 @@ func (r *Query) CursorPaginate(perPage int, cursor string, dest any) (db.CursorP
 		return db.CursorPaginator{}, err
 	}
 
-	items, err := r.cursorRows(sql, args, dest)
+	items, err := r.cursorRows(sql, args)
 	if err != nil {
 		return db.CursorPaginator{}, err
 	}
 
-	return cursorPaginatorPage(querybuilder.NewCursorPaginator(items, page.PerPage, page.Cursor, page.HasCursor, page.Parameters)), nil
+	paginator := querybuilder.NewCursorPaginator(items, page.PerPage, page.Cursor, page.HasCursor, page.Parameters)
+	if err := assignCursorRows(dest, paginator.Items); err != nil {
+		return db.CursorPaginator{}, err
+	}
+
+	return cursorPaginatorPage(paginator), nil
 }
 
 // decodeCursorAnchor turns the facade's encoded cursor string into the builder entry's anchor: an
@@ -1344,9 +1349,8 @@ func decodeCursorAnchor(cursor string) (*querybuilder.Cursor, error) {
 	return &decoded, nil
 }
 
-// cursorRows runs the compiled statement once, collecting the page as column-keyed maps and decoding
-// the same rows into dest.
-func (r *Query) cursorRows(sql string, args []any, dest any) ([]map[string]any, error) {
+// cursorRows runs the compiled statement once and collects the raw probed rows as column-keyed maps.
+func (r *Query) cursorRows(sql string, args []any) ([]map[string]any, error) {
 	items := []map[string]any{}
 
 	now := carbon.Now()
@@ -1359,10 +1363,6 @@ func (r *Query) cursorRows(sql string, args []any, dest any) ([]map[string]any, 
 	r.withoutGroupLimitKeys(items)
 
 	r.trace(r.readBuilder, sql, args, now, int64(len(items)), nil)
-
-	if err := assignCursorRows(dest, items); err != nil {
-		return nil, err
-	}
 
 	return items, nil
 }

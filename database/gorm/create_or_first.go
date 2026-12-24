@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 
+	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/errors"
 )
 
@@ -117,7 +118,7 @@ func (r *OrmBuilder) withSavepointIfNeeded(scope func() error) error {
 func savepointStatement(driver, action string) string {
 	const name = "trans"
 
-	if driver == "sqlserver" {
+	if querybuilder.CanonicalDialect(driver) == querybuilder.DialectSqlServer {
 		switch action {
 		case "save":
 			return "SAVE TRANSACTION " + name

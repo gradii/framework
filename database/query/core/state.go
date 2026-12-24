@@ -22,6 +22,7 @@ type Join interface {
 
 // State holds the clauses compiled by a grammar, matching Laravel's public builder properties.
 type State struct {
+	Driver           string
 	UseWritePdo      bool
 	ServerVersion    func() (string, error)
 	UseUpsertAlias   bool

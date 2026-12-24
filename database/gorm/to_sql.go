@@ -211,9 +211,10 @@ func (r *ToSql) render(statement string, bindings []any, err error) string {
 		return ""
 	}
 
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, r.query.dbConfig.Driver, len(bindings))
 	if r.raw {
 		return basedb.Explain(statement, bindings...)
 	}
 
-	return querybuilder.ReplacePlaceholders(statement, r.query.dbConfig.Driver)
+	return statement
 }

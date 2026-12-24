@@ -172,4 +172,36 @@ func TestRawPreservesBacktickIdentifiersAndBackslashEscapes(t *testing.T) {
 		Raw(`select 'it\'s ?', ?`, "x").(querybuilder.Expression).Value)
 	assert.Equal(t, "select `a?b` = 'x'",
 		Raw("select `a?b` = ?", "x").(querybuilder.Expression).Value)
+	assert.Equal(t, "select [a?b] = 'x'",
+		Raw("select [a?b] = ?", "x").(querybuilder.Expression).Value)
+}
+
+func TestInterpolateNumberedStandardStringsAndBracketIdentifiers(t *testing.T) {
+	assert.Equal(t,
+		`select 1 as [@p1] from [users] where [path] = 'C:\' and [id] = 7`,
+		Explain(`select 1 as [@p1] from [users] where [path] = 'C:\' and [id] = @p1`, 7))
+	assert.Equal(t,
+		`select 1 as [cost$1] from [users] where [id] = 7`,
+		Explain(`select 1 as [cost$1] from [users] where [id] = @p1`, 7))
+	assert.Equal(t,
+		`select * from "users" where "path" = 'C:\' and "id" = 7`,
+		Explain(`select * from "users" where "path" = 'C:\' and "id" = $1`, 7))
+	assert.Equal(t,
+		`select * from "users" where "note" = E'it\'s $1' and "id" = 7`,
+		Explain(`select * from "users" where "note" = E'it\'s $1' and "id" = $1`, 7))
+	assert.Equal(t,
+		`select * from "users" where "data" ?| array['k1', 'k2']`,
+		Explain(`select * from "users" where "data" ?| array[$1, $2]`, "k1", "k2"))
+	assert.Equal(t,
+		`select * from "users" where "data" ?| array['k1', 'k2'] and "id" = 7`,
+		Explain(`select * from "users" where "data" ?| array[$1, $2] and "id" = $3`, "k1", "k2", 7))
+	assert.Equal(t,
+		`select $$it's $1 and ?$$, $tag$ 'unclosed ? $2 $tag$ from "users" where "id" = 7`,
+		Explain(`select $$it's $1 and ?$$, $tag$ 'unclosed ? $2 $tag$ from "users" where "id" = $1`, 7))
+	assert.Equal(t,
+		"select /* outer $1 /* inner 'it's $2' */ ? */ * from \"users\" -- user's $1?\nwhere \"id\" = 7",
+		Explain("select /* outer $1 /* inner 'it's $2' */ ? */ * from \"users\" -- user's $1?\nwhere \"id\" = $1", 7))
+	assert.Equal(t,
+		`select price$1 from "items" where "id" = 7`,
+		Explain(`select price$1 from "items" where "id" = ?`, 7))
 }

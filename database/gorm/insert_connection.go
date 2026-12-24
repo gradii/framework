@@ -19,7 +19,7 @@ type insertConnection struct {
 
 func (c *insertConnection) Insert(statement string, values []any, sequence string) error {
 	c.statement, c.values, c.begin = statement, values, carbon.Now()
-	result, err := c.pool.ExecContext(c.query.ctx, querybuilder.ReplacePlaceholders(statement, c.query.dbConfig.Driver), values...)
+	result, err := c.pool.ExecContext(c.query.ctx, querybuilder.ReplacePlaceholdersForBindings(statement, c.query.dbConfig.Driver, len(values)), values...)
 	if err != nil {
 		c.query.trace(c.begin, statement, values, -1, err)
 		return err

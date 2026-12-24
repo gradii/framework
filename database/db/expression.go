@@ -14,11 +14,6 @@ import (
 // denote the same type: callers of this package need not import the builder directly, and a value
 // built under either name is accepted everywhere an Expression is - by the builder's IsExpression
 // and ExpressionValue type switches and by renderLiteral's interpolation switch alike.
-//
-// It used to be a distinct struct embedding querybuilder.Expression, but Go embedding is not type
-// identity: a db.Expr then failed every type switch that names querybuilder.Expression, so a raw
-// fragment passed to Raw fell through to the fmt.Sprint fallback and rendered as the struct's
-// "{value}" text, producing a malformed statement.
 type Expr = querybuilder.Expression
 
 // Raw creates a raw SQL fragment.
@@ -49,7 +44,6 @@ func explainWithDriver(statement string, bindings []any, driver string, dialects
 			if scalar {
 				value = 1
 			}
-
 		}
 		_, binary := value.([]byte)
 		literal, err := dbdriver.EscapeWithDialect(dialect, driver, value, binary)
@@ -58,155 +52,173 @@ func explainWithDriver(statement string, bindings []any, driver string, dialects
 		}
 		escaped[i] = querybuilder.Raw(literal)
 	}
-	return interpolate(statement, escaped), nil
+	return interpolateWithDialect(statement, escaped, core.CanonicalDialect(driver)), nil
 }
 
 // interpolate replaces each placeholder with a literal rendering of the argument.
-//
-// The grammars emit "?" for every dialect, and that is the form database/gorm and Raw() pass, so a
-// "?" is rendered positionally. Postgres and SQL Server are the dialects whose placeholders are
-// rewritten before execution: the db facade runs and traces querybuilder.ReplacePlaceholders' "$1",
-// "$2" … form for postgres and its "@p1", "@p2" … form for SQL Server. Neither form was recognised
-// here, so the facade's query log recorded "values ($1)" or left every "@pN" binding in place while
-// the ORM's recorded the same statement inlined. A statement carrying either numbered form is
-// therefore rendered by each placeholder's own number, and its "?" characters are left alone,
-// because once ReplacePlaceholders has run a surviving "?" is an escaped literal (an operator such
-// as postgres's "?"), not a binding.
-//
-// A placeholder inside a single- or double-quoted literal is part of the literal's text, not a
-// binding, so the scan tracks quoting and leaves it untouched. This is the same rule
-// querybuilder.ReplacePlaceholders follows when it rewrites "?" into "$n" (see
-// skip-quoted-literals-in-placeholder-rewrite), so a statement is read the same way by both
-// renderers.
 func interpolate(expr string, args []any) string {
+	return interpolateWithDialect(expr, args, "")
+}
+
+func interpolateWithDialect(expr string, args []any, dialect string) string {
 	if len(args) == 0 {
 		return expr
 	}
 
-	if prefix := numberedPlaceholderPrefix(expr); prefix != "" {
+	if prefix := numberedPlaceholderPrefix(expr, dialect); prefix != "" {
 		return interpolateNumbered(expr, args, prefix)
 	}
 
 	var out strings.Builder
-
 	index := 0
-	var quote byte
-	for i := 0; i < len(expr); i++ {
+	for i := 0; i < len(expr); {
+		if end, ok := core.ScanLexicalRegion(expr, i, dialect); ok {
+			out.WriteString(expr[i:end])
+			i = end
+			continue
+		}
+
 		char := expr[i]
-
-		if quote != 0 {
-			out.WriteByte(char)
-			if i+1 < len(expr) && (char == '\\' || char == quote && expr[i+1] == quote) {
-				i++
-				out.WriteByte(expr[i])
-				continue
-			}
-			if char == quote {
-				quote = 0
-			}
-			continue
-		}
-
-		if char == '\'' || char == '"' || char == '`' {
-			quote = char
-			out.WriteByte(char)
-			continue
-		}
-
 		if char == '?' && i+1 < len(expr) && expr[i+1] == '?' {
 			out.WriteString("??")
+			i += 2
+			continue
+		}
+		if char == '?' && dialect == core.DialectPostgres && core.IsPostgresMultiCharQuestionOperator(expr, i) {
+			out.WriteByte('?')
 			i++
 			continue
 		}
 		if char == '?' && index < len(args) {
 			out.WriteString(renderLiteral(args[index]))
 			index++
+			i++
 			continue
 		}
 
 		out.WriteByte(char)
+		i++
 	}
 
 	return out.String()
 }
 
-// numberedPlaceholderPrefix reports the numbered placeholder form expr carries: "$" for the postgres
-// form querybuilder.ReplacePlaceholders produces, "@p" for the SQL Server form it produces for
-// go-mssqldb (whose ordinal parameters are named "@p1", "@p2" and so on), or "" for the "?" form. A
-// marker inside a quoted literal is literal text rather than a placeholder, so quoting is tracked
-// and those are ignored; otherwise a "?"-form statement embedding, say, 'costs $5' would be mistaken
-// for the numbered form and lose every binding.
-func numberedPlaceholderPrefix(expr string) string {
-	var quote byte
-	for i := 0; i < len(expr); i++ {
-		char := expr[i]
-
-		if quote != 0 {
-			if i+1 < len(expr) && (char == '\\' || char == quote && expr[i+1] == quote) {
-				i++
-				continue
-			}
-			if char == quote {
-				quote = 0
-			}
-			continue
-		}
-
-		if char == '\'' || char == '"' || char == '`' {
-			quote = char
-			continue
-		}
-
-		if char == '$' && i+1 < len(expr) && isDigit(expr[i+1]) {
+// numberedPlaceholderPrefix reports the numbered placeholder form expr carries: "$" for PostgreSQL,
+// "@p" for SQL Server (go-mssqldb), or "" for positional "?".
+//
+// Scanning shares core.ScanLexicalRegion so quoted strings, E'...', dollar-quoted strings ($$...$$
+// and $tag$...$tag$), quoted identifiers, and SQL comments (-- and nested /* ... */) never trigger
+// false-positive numbered placeholder detection.
+func numberedPlaceholderPrefix(expr string, dialect string) string {
+	switch dialect {
+	case core.DialectPostgres:
+		if core.HasNativePostgresPlaceholders(expr) {
 			return "$"
 		}
+		return ""
+	case core.DialectSqlServer:
+		for i := 0; i < len(expr); {
+			if end, ok := core.ScanLexicalRegion(expr, i, core.DialectSqlServer); ok {
+				i = end
+				continue
+			}
+			if core.IsSqlServerParameterTokenAt(expr, i) {
+				return "@p"
+			}
+			i++
+		}
+		return ""
+	case core.DialectMySQL, core.DialectSqlite:
+		return ""
+	}
 
-		if char == '@' && i+2 < len(expr) && expr[i+1] == 'p' && isDigit(expr[i+2]) {
+	sawDollarInBracket := false
+	for i := 0; i < len(expr); {
+		// When dialect is unspecified (e.g. db.Explain), [...] could be either PostgreSQL ARRAY[$1, $2]
+		// or a SQL Server bracketed identifier [cost$1] / [@p1]. Record $N inside [...] tentatively and
+		// keep scanning so a top-level @pN on SQL Server still wins.
+		if expr[i] == '[' {
+			j := i + 1
+			for j < len(expr) {
+				if expr[j] == ']' {
+					if j+1 < len(expr) && expr[j+1] == ']' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				if end, ok := core.ScanLexicalRegion(expr, j, core.DialectPostgres); ok {
+					j = end
+					continue
+				}
+				if core.IsPostgresParameterTokenAt(expr, j) {
+					sawDollarInBracket = true
+				}
+				j++
+			}
+			i = j
+			continue
+		}
+
+		if expr[i] == '`' {
+			end, _ := core.ScanLexicalRegion(expr, i, "")
+			i = end
+			continue
+		}
+
+		// Both numbered placeholder dialects (PostgreSQL $N and SQL Server @pN) follow standard SQL
+		// string quoting ('C:\' closes at the second quote; only PostgreSQL E'...' uses backslash escapes).
+		if end, ok := core.ScanLexicalRegion(expr, i, core.DialectPostgres); ok {
+			i = end
+			continue
+		}
+
+		if core.IsPostgresParameterTokenAt(expr, i) {
+			return "$"
+		}
+		if core.IsSqlServerParameterTokenAt(expr, i) {
 			return "@p"
 		}
+		i++
+	}
+
+	if sawDollarInBracket {
+		return "$"
 	}
 
 	return ""
 }
 
-// isDigit reports whether char is an ASCII decimal digit.
 func isDigit(char byte) bool {
 	return char >= '0' && char <= '9'
 }
 
-// interpolateNumbered renders the prefix form's placeholders ("$<n>" or "@p<n>") by their own
-// number, which is the order ReplacePlaceholders numbered them in. A marker that is not followed by
-// a usable number is left as it stands, and a placeholder inside a quoted literal is literal text
-// rather than a binding, so quoting is tracked and those are left intact instead of being
-// overwritten and having their quotes doubled.
+// interpolateNumbered renders "$<n>" or "@p<n>" placeholders by their 1-based ordinal while leaving
+// literals, identifiers, dollar-quoted strings, and SQL comments untouched.
 func interpolateNumbered(expr string, args []any, prefix string) string {
+	dialect := core.DialectPostgres
+	if prefix == "@p" {
+		dialect = core.DialectSqlServer
+	}
+
 	var out strings.Builder
-
-	var quote byte
-	for i := 0; i < len(expr); i++ {
-		char := expr[i]
-
-		if quote != 0 {
-			out.WriteByte(char)
-			if i+1 < len(expr) && (char == '\\' || char == quote && expr[i+1] == quote) {
-				i++
-				out.WriteByte(expr[i])
-				continue
-			}
-			if char == quote {
-				quote = 0
-			}
+	for i := 0; i < len(expr); {
+		if end, ok := core.ScanLexicalRegion(expr, i, dialect); ok {
+			out.WriteString(expr[i:end])
+			i = end
 			continue
 		}
 
-		if char == '\'' || char == '"' || char == '`' {
-			quote = char
-			out.WriteByte(char)
-			continue
+		matched := false
+		if prefix == "$" {
+			matched = core.IsPostgresParameterTokenAt(expr, i)
+		} else {
+			matched = core.IsSqlServerParameterTokenAt(expr, i)
 		}
-
-		if !strings.HasPrefix(expr[i:], prefix) {
-			out.WriteByte(char)
+		if !matched {
+			out.WriteByte(expr[i])
+			i++
 			continue
 		}
 
@@ -215,23 +227,15 @@ func interpolateNumbered(expr string, args []any, prefix string) string {
 			end++
 		}
 
-		if end == i+len(prefix) {
-			// The prefix is not followed by a number, so it is not a placeholder: write it
-			// through as text rather than consuming a binding.
-			out.WriteString(prefix)
-			i = end - 1
-			continue
-		}
-
 		number, err := strconv.Atoi(expr[i+len(prefix) : end])
 		if err != nil || number < 1 || number > len(args) {
 			out.WriteString(expr[i:end])
-			i = end - 1
+			i = end
 			continue
 		}
 
 		out.WriteString(renderLiteral(args[number-1]))
-		i = end - 1
+		i = end
 	}
 
 	return out.String()

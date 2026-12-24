@@ -70,12 +70,68 @@ func (g *BaseGrammar) Prefix() string { return g.prefix }
 
 // --- wrapping and parameters ---
 
+func (g *BaseGrammar) dialectHasQuestionOperator() bool {
+	for _, op := range g.dialect().GetOperators() {
+		if op == "?" {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *BaseGrammar) isPostgresQuery(b core.Query) bool {
+	if b != nil && core.CanonicalDialect(b.State().Driver) == core.DialectPostgres {
+		return true
+	}
+	return g.dialectHasQuestionOperator()
+}
+
+func (g *BaseGrammar) renderExpressionValue(value any, forcePostgres bool) string {
+	raw := core.ExpressionValue(value)
+	if core.IsUnboundExpression(value) && (forcePostgres || g.dialectHasQuestionOperator()) {
+		return core.EscapePostgresUnboundQuestionMarks(raw)
+	}
+	return raw
+}
+
+func (g *BaseGrammar) escapePostgresUnboundItems(b core.Query, items []any) []any {
+	if !g.isPostgresQuery(b) || g.dialectHasQuestionOperator() {
+		return items
+	}
+	var copied []any
+	for i, item := range items {
+		if core.IsUnboundExpression(item) {
+			escaped := core.EscapePostgresUnboundQuestionMarks(core.ExpressionValue(item))
+			if escaped != core.ExpressionValue(item) {
+				if copied == nil {
+					copied = append([]any(nil), items...)
+				}
+				copied[i] = core.Expression{Value: escaped, Unbound: true}
+			}
+		}
+	}
+	if copied != nil {
+		return copied
+	}
+	return items
+}
+
+func (g *BaseGrammar) escapePostgresUnboundTable(b core.Query, table any) any {
+	if g.isPostgresQuery(b) && !g.dialectHasQuestionOperator() && core.IsUnboundExpression(table) {
+		return core.Expression{
+			Value:   core.EscapePostgresUnboundQuestionMarks(core.ExpressionValue(table)),
+			Unbound: true,
+		}
+	}
+	return table
+}
+
 // Wrap quotes a column or value. Mirrors Grammar::wrap(): an expression is taken as written, an
 // aliased string is wrapped on both sides of its " as " connector — Laravel's wrapAliasedValue,
 // which runs before the JSON-selector test — and anything else is quoted segment by segment.
 func (g *BaseGrammar) Wrap(value any) string {
 	if core.IsExpression(value) {
-		return core.ExpressionValue(value)
+		return g.renderExpressionValue(value, false)
 	}
 
 	if s, ok := value.(string); ok {
@@ -107,7 +163,7 @@ func (g *BaseGrammar) Wrap(value any) string {
 // WrapTable quotes a table. Mirrors Grammar::wrapTable().
 func (g *BaseGrammar) WrapTable(table any) string {
 	if core.IsExpression(table) {
-		return core.ExpressionValue(table)
+		return g.renderExpressionValue(table, false)
 	}
 
 	if s, ok := table.(string); ok {
@@ -118,12 +174,14 @@ func (g *BaseGrammar) WrapTable(table any) string {
 }
 
 // GetValue returns an expression's raw SQL. Mirrors Grammar::getValue().
-func (g *BaseGrammar) GetValue(expression core.Expression) string { return expression.Value }
+func (g *BaseGrammar) GetValue(expression core.Expression) string {
+	return g.renderExpressionValue(expression, false)
+}
 
 // Parameter returns the placeholder for a value. Mirrors Grammar::parameter().
 func (g *BaseGrammar) Parameter(value any) string {
 	if core.IsExpression(value) {
-		return core.ExpressionValue(value)
+		return g.renderExpressionValue(value, false)
 	}
 
 	return "?"
@@ -372,12 +430,12 @@ func (g *BaseGrammar) CompileColumns(b core.Query, columns []any) string {
 		selectClause = "select distinct "
 	}
 
-	return selectClause + g.dialect().Columnize(columns)
+	return selectClause + g.dialect().Columnize(g.escapePostgresUnboundItems(b, columns))
 }
 
 // CompileFrom mirrors Grammar::compileFrom().
 func (g *BaseGrammar) CompileFrom(b core.Query, table any) string {
-	return "from " + g.dialect().WrapTable(table)
+	return "from " + g.dialect().WrapTable(g.escapePostgresUnboundTable(b, table))
 }
 
 // CompileIndexHint is dialect specific. The base compiles nothing.
@@ -389,7 +447,7 @@ func (g *BaseGrammar) CompileJoins(b core.Query, joins []core.Join) string {
 	parts := make([]string, 0, len(joins))
 
 	for _, join := range joins {
-		table := d.WrapTable(join.JoinTable())
+		table := d.WrapTable(g.escapePostgresUnboundTable(b, join.JoinTable()))
 
 		if len(join.State().Joins) > 0 {
 			table = "(" + table + " " + d.CompileJoins(join, join.State().Joins) + ")"
@@ -416,7 +474,7 @@ func (g *BaseGrammar) CompileJoins(b core.Query, joins []core.Join) string {
 
 // CompileGroups mirrors Grammar::compileGroups().
 func (g *BaseGrammar) CompileGroups(b core.Query, groups []any) string {
-	return "group by " + g.dialect().Columnize(groups)
+	return "group by " + g.dialect().Columnize(g.escapePostgresUnboundItems(b, groups))
 }
 
 // CompileHavings mirrors Grammar::compileHavings().
@@ -435,7 +493,11 @@ func (g *BaseGrammar) CompileHavings(b core.Query) string {
 func (g *BaseGrammar) CompileHaving(b core.Query, having core.Having) string {
 	switch having.Type {
 	case core.HavingRawType:
-		return fmt.Sprint(having.SQL)
+		raw := fmt.Sprint(having.SQL)
+		if having.Unbound && g.isPostgresQuery(b) {
+			return core.EscapePostgresUnboundQuestionMarks(raw)
+		}
+		return raw
 	case core.HavingBetweenType:
 		return g.compileHavingBetween(having)
 	case core.HavingNullType:
@@ -477,7 +539,11 @@ func (g *BaseGrammar) CompileOrders(b core.Query, orders []core.Order) string {
 	parts := make([]string, 0, len(orders))
 	for _, order := range orders {
 		if order.SQL != nil || order.Type == core.OrderRawType {
-			parts = append(parts, core.GetValueString(order.SQL))
+			raw := core.GetValueString(order.SQL)
+			if order.Unbound && g.isPostgresQuery(b) {
+				raw = core.EscapePostgresUnboundQuestionMarks(raw)
+			}
+			parts = append(parts, raw)
 			continue
 		}
 		parts = append(parts, g.dialect().Wrap(order.Column)+" "+order.Direction)
@@ -610,12 +676,15 @@ func (g *BaseGrammar) CompileJsonValueCast(value string) string { return value }
 // WrapUnion mirrors Grammar::wrapUnion().
 func (g *BaseGrammar) WrapUnion(sql string) string { return "(" + sql + ")" }
 
-// CompileUnions mirrors Grammar::compileUnions().
+// CompileUnions mirrors Grammar::compileUnions(), respecting dialect component order (e.g. SQL
+// Server's OFFSET ... ROWS FETCH NEXT ... ROWS ONLY where offset precedes limit and CompileLimit
+// inspects State().Offset).
 func (g *BaseGrammar) CompileUnions(b core.Query) string {
 	d := g.dialect()
 	var out strings.Builder
 
-	for _, union := range b.State().Unions {
+	state := b.State()
+	for _, union := range state.Unions {
 		if union.All {
 			out.WriteString(" union all ")
 		} else {
@@ -627,14 +696,56 @@ func (g *BaseGrammar) CompileUnions(b core.Query) string {
 		}
 	}
 
-	if len(b.State().UnionOrders) > 0 {
-		out.WriteString(" " + d.CompileOrders(b, b.State().UnionOrders))
+	if len(state.UnionOrders) > 0 {
+		if orders := d.CompileOrders(b, state.UnionOrders); orders != "" {
+			out.WriteString(" " + orders)
+		}
 	}
-	if b.State().UnionLimit != nil {
-		out.WriteString(" " + d.CompileLimit(b, b.State().UnionLimit))
-	}
-	if b.State().UnionOffset != nil {
-		out.WriteString(" " + d.CompileOffset(b, b.State().UnionOffset))
+
+	if state.UnionLimit != nil || state.UnionOffset != nil {
+		prevLimit, prevOffset := state.Limit, state.Offset
+		if state.Limit == nil {
+			state.Limit = state.UnionLimit
+		}
+		if state.Offset == nil {
+			state.Offset = state.UnionOffset
+		}
+
+		offsetBeforeLimit := false
+		for _, component := range d.SelectComponents() {
+			if component == "offset" {
+				offsetBeforeLimit = true
+				break
+			}
+			if component == "limit" {
+				break
+			}
+		}
+
+		appendLimit := func() {
+			if state.UnionLimit != nil {
+				if compiled := d.CompileLimit(b, state.UnionLimit); compiled != "" {
+					out.WriteString(" " + compiled)
+				}
+			}
+		}
+		appendOffset := func() {
+			if state.UnionOffset != nil {
+				if compiled := d.CompileOffset(b, state.UnionOffset); compiled != "" {
+					out.WriteString(" " + compiled)
+				}
+			}
+		}
+
+		if offsetBeforeLimit {
+			appendOffset()
+			appendLimit()
+		} else {
+			appendLimit()
+			appendOffset()
+		}
+
+		state.Limit, state.Offset = prevLimit, prevOffset
 	}
 
 	return strings.TrimLeft(out.String(), " ")

@@ -46,7 +46,7 @@ func (b *Builder) SelectSub(query any, as string) *Builder {
 
 // SelectRaw adds a raw select expression. Mirrors Builder::selectRaw().
 func (b *Builder) SelectRaw(expression string, bindings []any) *Builder {
-	b.AddSelect(Expression{Value: expression})
+	b.AddSelect(Expression{Value: expression, Unbound: len(bindings) == 0})
 
 	if len(bindings) > 0 {
 		_ = b.AddBinding(bindings, "select")
@@ -141,7 +141,7 @@ func (b *Builder) FromSub(query any, as string) *Builder {
 
 // FromRaw sets a raw table expression. Mirrors Builder::fromRaw().
 func (b *Builder) FromRaw(expression string, bindings []any) *Builder {
-	b.State().From = Expression{Value: expression}
+	b.State().From = Expression{Value: expression, Unbound: len(bindings) == 0}
 	_ = b.AddBinding(bindings, "from")
 
 	return b
@@ -267,7 +267,7 @@ func (b *Builder) GroupBy(groups ...any) *Builder {
 
 // GroupByRaw appends a raw grouping expression. Mirrors Builder::groupByRaw().
 func (b *Builder) GroupByRaw(sql string, bindings []any) *Builder {
-	b.State().Groups = append(b.State().Groups, Expression{Value: sql})
+	b.State().Groups = append(b.State().Groups, Expression{Value: sql, Unbound: len(bindings) == 0})
 	_ = b.AddBinding(bindings, "groupBy")
 
 	return b
@@ -333,7 +333,7 @@ func (b *Builder) addHaving(column any, args []any, boolean string) *Builder {
 
 // HavingRaw adds a raw having clause. Mirrors Builder::havingRaw().
 func (b *Builder) HavingRaw(sql string, bindings []any, boolean string) *Builder {
-	b.State().Havings = append(b.State().Havings, core.Having{Type: core.HavingRawType, SQL: sql, Boolean: boolean})
+	b.State().Havings = append(b.State().Havings, core.Having{Type: core.HavingRawType, SQL: sql, Unbound: len(bindings) == 0, Boolean: boolean})
 	_ = b.AddBinding(bindings, "having")
 
 	return b
@@ -433,7 +433,7 @@ func (b *Builder) OrderByDesc(column any) *Builder { return b.OrderBy(column, "d
 
 // OrderByRaw adds a raw order clause. Mirrors Builder::orderByRaw().
 func (b *Builder) OrderByRaw(sql string, bindings []any) *Builder {
-	order := core.Order{Type: core.OrderRawType, SQL: sql}
+	order := core.Order{Type: core.OrderRawType, SQL: sql, Unbound: len(bindings) == 0}
 	if len(b.State().Unions) > 0 {
 		b.State().UnionOrders = append(b.State().UnionOrders, order)
 		_ = b.AddBinding(bindings, "unionOrder")
@@ -676,14 +676,13 @@ func (b *Builder) SharedLock() *Builder { return b.Lock(false) }
 
 // aliased renders "table as alias" for strings and expressions.
 func aliased(table any, as string) any {
-	switch value := table.(type) {
-	case string:
-		return value + " as " + as
-	case Expression:
-		return Expression{Value: value.Value + " as " + as}
-	default:
-		return table
+	if value, ok := table.(Expression); ok {
+		return Expression{Value: value.Value + " as " + as, Unbound: value.Unbound}
 	}
+	if value, ok := table.(string); ok {
+		return value + " as " + as
+	}
+	return table
 }
 
 // joinTypeModifiers are the words that may precede the JOIN keyword in a raw join clause. They are
@@ -711,7 +710,7 @@ func (b *Builder) JoinRaw(expression string, bindings []any, typ string) *Builde
 		typ = "inner"
 	}
 
-	join := NewJoinClause(b, typ, Expression{Value: expression})
+	join := NewJoinClause(b, typ, Expression{Value: expression, Unbound: len(bindings) == 0})
 	_ = join.AddBinding(bindings, "join")
 
 	b.State().Joins = append(b.State().Joins, join)

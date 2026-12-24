@@ -111,12 +111,12 @@ func (r *Blueprint) RememberToken() driver.ColumnDefinition {
 }
 func (r *Blueprint) DropRememberToken() { r.DropColumn("remember_token") }
 func (r *Blueprint) DropMorphs(name string, indexName ...string) {
-	r.DropColumn(name+"_type", name+"_id")
-	if len(indexName) > 0 {
+	if len(indexName) > 0 && indexName[0] != "" {
 		r.DropIndexByName(indexName[0])
 	} else {
 		r.DropIndex(name+"_type", name+"_id")
 	}
+	r.DropColumn(name+"_type", name+"_id")
 }
 func (r *Blueprint) DropConstrainedForeignId(column string) {
 	r.DropForeign(column)

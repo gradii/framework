@@ -96,5 +96,5 @@ func (r *ToSql) Truncate() []string {
 }
 
 func (r *ToSql) generateWrite(statement string, bindings []any) string {
-	return r.generate(querybuilder.ReplacePlaceholders(statement, r.query.driver), bindings, r.query.writeReady())
+	return r.generate(querybuilder.ReplacePlaceholdersForBindings(statement, r.query.driver, len(bindings)), bindings, r.query.writeReady())
 }

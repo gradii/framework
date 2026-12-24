@@ -17,7 +17,7 @@ type insertConnection struct {
 }
 
 func (c *insertConnection) Insert(statement string, values []any, sequence string) error {
-	c.statement = querybuilder.ReplacePlaceholders(statement, c.query.driver)
+	c.statement = querybuilder.ReplacePlaceholdersForBindings(statement, c.query.driver, len(values))
 	c.values = values
 	c.begin = carbon.Now()
 	result, err := c.query.writeBuilder.ExecContext(c.query.ctx, c.statement, values...)
@@ -43,7 +43,7 @@ func (c *insertConnection) LastInsertID(sequence string) (any, error) {
 }
 
 func (c *insertConnection) SelectFromWriteConnection(statement string, values []any, sequence string) (any, error) {
-	statement = querybuilder.ReplacePlaceholders(statement, c.query.driver)
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, c.query.driver, len(values))
 	begin := carbon.Now()
 	var id int64
 	ctx := operationContext(c.query.ctx, c.query.writeBuilder, returningWriteOperation)

@@ -330,7 +330,7 @@ func (r *Tx) Rollback() error {
 }
 
 func (r *Tx) Select(dest any, sql string, args ...any) error {
-	sql = querybuilder.ReplacePlaceholders(sql, r.driverName)
+	sql = querybuilder.ReplacePlaceholdersForBindings(sql, r.driverName, len(args))
 	var (
 		builder contractsdb.CommonBuilder
 		realSql string
@@ -422,7 +422,7 @@ func (r *Tx) exec(sql string, args ...any) (*contractsdb.Result, error) {
 }
 
 func (r *Tx) execOperation(sql string, operation int, args ...any) (*contractsdb.Result, error) {
-	sql = querybuilder.ReplacePlaceholders(sql, r.driverName)
+	sql = querybuilder.ReplacePlaceholdersForBindings(sql, r.driverName, len(args))
 	var (
 		builder contractsdb.CommonBuilder
 		realSql string

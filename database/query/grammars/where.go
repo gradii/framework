@@ -105,11 +105,17 @@ func (g *BaseGrammar) CompileWhere(b core.Query, where core.Where) string {
 
 // WhereRaw mirrors Grammar::whereRaw().
 func (g *BaseGrammar) WhereRaw(b core.Query, where core.Where) string {
+	var raw string
 	if core.IsExpression(where.SQL) {
-		return core.ExpressionValue(where.SQL)
+		raw = core.ExpressionValue(where.SQL)
+	} else {
+		raw = fmt.Sprint(where.SQL)
+	}
+	if where.Unbound && g.isPostgresQuery(b) {
+		return core.EscapePostgresUnboundQuestionMarks(raw)
 	}
 
-	return fmt.Sprint(where.SQL)
+	return raw
 }
 
 // WhereBasic mirrors Grammar::whereBasic().

@@ -4,11 +4,24 @@ package core
 //
 // Mirrors Illuminate\Database\Query\Expression.
 type Expression struct {
-	Value string
+	Value   string
+	Unbound bool
 }
 
-// Raw creates a raw SQL expression.
-func Raw(value string) Expression { return Expression{Value: value} }
+// Raw creates a raw SQL expression with no deferred builder bindings.
+func Raw(value string) Expression { return Expression{Value: value, Unbound: true} }
+
+// IsUnboundExpression reports whether value is an Expression created without deferred bindings.
+func IsUnboundExpression(value any) bool {
+	switch v := value.(type) {
+	case Expression:
+		return v.Unbound
+	case *Expression:
+		return v != nil && v.Unbound
+	default:
+		return false
+	}
+}
 
 // GetValue returns the raw SQL. Mirrors Expression::getValue().
 func (e Expression) GetValue() string { return e.Value }

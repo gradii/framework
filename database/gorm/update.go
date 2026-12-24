@@ -3,11 +3,14 @@ package gorm
 import (
 	"context"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
 )
+
+var aliasedUpdateTableSplit = regexp.MustCompile(`(?i)\s+as\s+`)
 
 // This file turns the values an update accepts into the columns it sets.
 //
@@ -53,13 +56,14 @@ func (r *OrmBuilder) updateAssignments(values any) (map[string]any, error) {
 			return nil, errors.DatabaseUnsupportedType.Args(reflected.Type().String(), "map[string]any")
 		}
 
+		table, alias := r.updateTargetQualifiers(schema)
 		for key, value := range mapping {
-			column := resolveColumn(schema, key)
-			if !columnIncluded(filter, restricted, column, false) {
+			column, bare := resolveQualifiedModelColumn(schema, key, table, alias)
+			if !columnIncluded(filter, restricted, bare, false) {
 				continue
 			}
 
-			assignments[column] = modelColumnBinding(schema, column, value)
+			assignments[column] = modelColumnBinding(schema, bare, value)
 		}
 	case reflect.Struct:
 		assignFromStruct(r.ctx, assignments, filter, restricted, schema, reflected, func(column string) bool {
@@ -82,7 +86,8 @@ func (r *OrmBuilder) updateAssignments(values any) (map[string]any, error) {
 	// (performUpdate's updateTimestamps gate); a WithoutTimestamps scope or the model's own flag
 	// withholds it, leaving a value the caller supplied in place.
 	if r.usesTimestamps(r.parentModel()) {
-		if err := addAutoUpdateTime(assignments, filter, restricted, schema, reflected.Kind() == reflect.Struct, explicitNull); err != nil {
+		table, alias := r.updateTargetQualifiers(schema)
+		if err := addAutoUpdateTime(assignments, filter, restricted, schema, reflected.Kind() == reflect.Struct, explicitNull, table, alias, r.updateHasJoins()); err != nil {
 			return nil, err
 		}
 	}
@@ -107,17 +112,18 @@ func (r *OrmBuilder) saveAssignments(value any) (map[string]any, error) {
 
 	if mapping, ok := asColumnMap(value); ok {
 		assignments := make(map[string]any, len(mapping))
+		table, alias := r.updateTargetQualifiers(schema)
 		for key, item := range mapping {
-			column := resolveColumn(schema, key)
-			if !columnIncluded(filter, restricted, column, false) {
+			column, bare := resolveQualifiedModelColumn(schema, key, table, alias)
+			if !columnIncluded(filter, restricted, bare, false) {
 				continue
 			}
 
-			assignments[column] = modelColumnBinding(schema, column, item)
+			assignments[column] = modelColumnBinding(schema, bare, item)
 		}
 
 		if r.usesTimestamps(value) {
-			if err := addAutoUpdateTime(assignments, filter, restricted, schema, false, nil); err != nil {
+			if err := addAutoUpdateTime(assignments, filter, restricted, schema, false, nil, table, alias, r.updateHasJoins()); err != nil {
 				return nil, err
 			}
 		}
@@ -303,17 +309,87 @@ func assignFromStruct(ctx context.Context, assignments map[string]any, filter ma
 	}
 }
 
+// updateTargetQualifiers returns the base table name and (if aliased) table alias of the target
+// table being updated, so qualified keys targeting the model's own table ("users.updated_at" or
+// "u.updated_at") match schema fields without colliding with joined tables.
+func (r *OrmBuilder) updateTargetQualifiers(schema *modelSchema) (table string, alias string) {
+	declared := strings.TrimSpace(r.declaredTable())
+	if declared != "" {
+		table = declared
+		if parts := aliasedUpdateTableSplit.Split(declared, 2); len(parts) == 2 {
+			table = strings.TrimSpace(parts[0])
+			alias = strings.TrimSpace(parts[1])
+		}
+		return table, alias
+	}
+	if schema != nil {
+		return schema.Table, ""
+	}
+	return "", ""
+}
+
+// updateHasJoins reports whether the update statement compiles with JOIN clauses, in which case
+// automatic updated_at must be qualified with the model's table/alias (Eloquent\Builder::addUpdatedAtColumn)
+// to avoid ambiguous column references on join-in-place dialects (MySQL / SQL Server).
+func (r *OrmBuilder) updateHasJoins() bool {
+	if r.query != nil && len(r.query.State().Joins) > 0 {
+		return true
+	}
+	if len(r.scopes) > 0 {
+		scoped := r.applyScopes()
+		return scoped.query != nil && len(scoped.query.State().Joins) > 0
+	}
+	return false
+}
+
+// resolveQualifiedModelColumn preserves a caller's table/alias qualification on an assignment key
+// while returning the bare model DB column name when the prefix names the target table or alias.
+func resolveQualifiedModelColumn(schema *modelSchema, key, table, alias string) (assignmentKey string, bareColumn string) {
+	if prefix, rest, ok := strings.Cut(key, "."); ok && (prefix == table || (alias != "" && prefix == alias)) {
+		resolved := resolveColumn(schema, rest)
+		return prefix + "." + resolved, resolved
+	}
+	resolved := resolveColumn(schema, key)
+	return resolved, resolved
+}
+
+// lookupModelFieldAssignment checks whether assignments already carries a value for dbColumn,
+// either unqualified ("updated_at") or qualified with the model's table or alias ("users.updated_at").
+func lookupModelFieldAssignment(assignments map[string]any, dbColumn, table, alias string) (any, bool) {
+	if value, ok := assignments[dbColumn]; ok {
+		return value, true
+	}
+	if table != "" {
+		if value, ok := assignments[table+"."+dbColumn]; ok {
+			return value, true
+		}
+	}
+	if alias != "" {
+		if value, ok := assignments[alias+"."+dbColumn]; ok {
+			return value, true
+		}
+	}
+	return nil, false
+}
+
 // addAutoUpdateTime stamps the model's automatic update timestamp on the assignment set.
 //
 // It is added when the model declares one and the caller supplied no value for it, so a row always
-// records when it was written. A value the caller did supply is kept, and so is a struct's zero the
-// keep callback reports as an explicit null (WithZero naming the column); a nil keep keeps none.
-func addAutoUpdateTime(assignments map[string]any, filter map[string]bool, restricted bool, schema *modelSchema, structValues bool, keep func(column string) bool) error {
+// records when it was written. A value the caller did supply (unqualified or qualified with the
+// model's table/alias) is kept, and so is a struct's zero the keep callback reports as an explicit
+// null (WithZero naming the column); a nil keep keeps none. When qualify is true (joined updates),
+// the stamped key is qualified with the model's alias or table so joined timestamped tables cannot
+// produce an ambiguous column reference.
+func addAutoUpdateTime(assignments map[string]any, filter map[string]bool, restricted bool, schema *modelSchema, structValues bool, keep func(column string) bool, table, alias string, qualify bool) error {
 	if schema == nil {
 		return nil
 	}
 
 	now := carbon.Now().StdTime()
+	qualifier := table
+	if alias != "" {
+		qualifier = alias
+	}
 
 	for _, field := range schema.Fields {
 		if field.AutoUpdateTime == 0 {
@@ -324,7 +400,7 @@ func addAutoUpdateTime(assignments map[string]any, filter map[string]bool, restr
 		}
 		// A map explicitly supplies every key, including nil. Structs have no
 		// presence bit: an empty automatic timestamp is an unset field.
-		if value, ok := assignments[field.DBName]; ok && (!structValues || !zeroTimestamp(value)) {
+		if value, ok := lookupModelFieldAssignment(assignments, field.DBName, table, alias); ok && (!structValues || !zeroTimestamp(value)) {
 			continue
 		}
 		if keep != nil && keep(field.DBName) {
@@ -335,7 +411,12 @@ func addAutoUpdateTime(assignments map[string]any, filter map[string]bool, restr
 		if err != nil {
 			return err
 		}
-		assignments[field.DBName] = stamp
+		targetKey := field.DBName
+		if qualify && qualifier != "" {
+			targetKey = qualifier + "." + field.DBName
+			delete(assignments, field.DBName)
+		}
+		assignments[targetKey] = stamp
 	}
 	return nil
 }
