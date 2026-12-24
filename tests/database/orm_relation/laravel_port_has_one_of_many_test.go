@@ -16,18 +16,16 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentHasOneOfManyTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestHasOneOfMany_<method without the
-// test prefix>. The four tables mirror the corpus's createSchema(); rows are seeded through the
-// ORM, and relations are loaded explicitly through OrmBuilder.Load — the harness's lazy-loading
-// rule, since Go has no property-access magic.
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestHasOneOfMany_<method without the test prefix>. The four tables mirror the corpus's
+// createSchema(); rows are seeded through the ORM, and relations are loaded explicitly through
+// OrmBuilder.Load — the harness's lazy-loading rule, since Go has no property-access magic.
 //
 // Laravel checks compiled SQL strings in some tests and behaviour in others. Every SQL expectation
 // this file cites was measured with the oracle (.claude/laravel-oracle/oracle.php against
-// illuminate/database v12.55.1), not recalled. Where our ORM cannot produce Laravel's SQL or
-// behaviour, the test is skipped with the concrete divergence rather than weakened, and where the
-// assertion is relation-object introspection with no Go equivalent the skip says so.
-
-const hasOneOfManySkipPHPOnlyRelationName = "PHP-only assertion (no Go equivalent): the Go ORM has no relation-name introspection — a relation is named by its key in the model's Relations() map, and OfMany takes no relation-name argument"
+// illuminate/database v12.55.1), not recalled. PHP-only relation-object introspection tests and
+// intentionally unported divergences where our ORM cannot produce Laravel's SQL or behaviour are
+// omitted rather than weakened.
 
 // --- models ------------------------------------------------------------------
 
@@ -41,7 +39,7 @@ type hasOneOfManyUser struct {
 	LatestLoginWithShortcut         *hasOneOfManyLogin     `gorm:"-"`
 	LatestLoginWithSoftDeletes      *hasOneOfManySoftLogin `gorm:"-"`
 	LatestLoginWithInvalidAggregate *hasOneOfManyLogin     `gorm:"-"`
-	LatestLoginWithoutGlobalScope   *hasOneOfManyLogin     `gorm:"-"`
+	LatestLoginWithoutGlobalScope   *hasOneOfManySoftLogin `gorm:"-"`
 	FirstLogin                      *hasOneOfManyLogin     `gorm:"-"`
 	LatestLoginWithFooState         *hasOneOfManyLogin     `gorm:"-"`
 	States                          []*hasOneOfManyState   `gorm:"-"`
@@ -80,11 +78,15 @@ func (hasOneOfManyUser) Relations() map[string]contractsorm.Relation {
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "count") },
 		},
-		// latest_login_without_global_scope(): RemoveScope()->latestOfMany().
+		// latest_login_without_global_scope(): RemoveScope() before LatestOfMany() drops both
+		// mounted scopes and built-in SoftDeletingScope from the outer query and the inner
+		// aggregate subquery.
 		"LatestLoginWithoutGlobalScope": contractsorm.HasOne{
-			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
+			Related: &hasOneOfManySoftLogin{}, ForeignKey: "user_id",
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.RemoveScope(contractsorm.SoftDeletingScope).LatestOfMany()
+				return q.ApplyScope("test", func(sq contractsorm.Query) contractsorm.Query {
+					return sq.Where("logins.id", 0).OrderBy("logins.id")
+				}).RemoveScope("test").RemoveScope(contractsorm.SoftDeletingScope).LatestOfMany()
 			},
 		},
 		// first_login(): ofMany('id', 'min').
@@ -271,21 +273,6 @@ func hasOneOfManyCreateState(t *testing.T, query contractsorm.Query, user *hasOn
 
 // --- ports of the corpus -----------------------------------------------------
 
-func TestHasOneOfMany_ItGuessesRelationName(t *testing.T) {
-	t.Skip(hasOneOfManySkipPHPOnlyRelationName)
-}
-
-func TestHasOneOfMany_ItGuessesRelationNameAndAddsOfManyWhenTableNameIsRelationName(t *testing.T) {
-	t.Skip(hasOneOfManySkipPHPOnlyRelationName)
-}
-
-func TestHasOneOfMany_RelationNameCanBeSet(t *testing.T) {
-	// Laravel: ofMany('id', 'max', 'foo') / latestOfMAny('id', 'bar') / oldestOfMAny('id', 'baz'),
-	// each checked through Relation::getRelationName(). The Go ORM has neither the third argument
-	// nor the introspection.
-	t.Skip(hasOneOfManySkipPHPOnlyRelationName)
-}
-
 func TestHasOneOfMany_CorrectLatestOfManyQuery(t *testing.T) {
 	query := newRelationQuery(t)
 	hasOneOfManySchema(t, query)
@@ -337,7 +324,31 @@ func TestHasOneOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t *testi
 }
 
 func TestHasOneOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScope(t *testing.T) {
-	t.Skip("our ORM diverges: the pinned SQL composes a live relation's constraints with an eager in-list (addEagerConstraints has no Go equivalent — the port's eager read carries the in-list inside the subquery now, but no chain composes it with the live constraints), and its subquery alias 'latestOfMany' is Laravel's guessed relation name while ours names the subquery after the relation key")
+	query := newRelationQuery(t)
+	hasOneOfManySchema(t, query)
+
+	user := hasOneOfManySeedUser(t, query, 1)
+	live := hasOneOfManySoftLogin{UserID: user.ID}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&live))
+	deletedLatest := hasOneOfManySoftLogin{UserID: user.ID}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedLatest))
+	_, err := cloneRelationQuery(t, query).Delete(&deletedLatest)
+	require.NoError(t, err)
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []hasOneOfManyUser
+	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneOfManyUser{}).With("LatestLoginWithoutGlobalScope").Get(&found))
+	require.Len(t, found, 1)
+	require.NotNil(t, found[0].LatestLoginWithoutGlobalScope)
+	assert.Equal(t, deletedLatest.ID, found[0].LatestLoginWithoutGlobalScope.ID,
+		"removing scopes before LatestOfMany must include the soft-deleted newest login")
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2, "the main read and the eager ofMany read")
+	assert.Equal(t, `select "logins".* from "logins" inner join (select MAX("logins"."id") as "id_aggregate", "logins"."user_id" from "logins" where "logins"."user_id" in (1) group by "logins"."user_id") as "latest_login_without_global_scope" on "latest_login_without_global_scope"."id_aggregate" = "logins"."id" and "latest_login_without_global_scope"."user_id" = "logins"."user_id"`, logs[1].Query)
 }
 
 func TestHasOneOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScopeWithComplexQuery(t *testing.T) {
@@ -393,10 +404,6 @@ func TestHasOneOfMany_ItGetsCorrectResults(t *testing.T) {
 	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, latestLogin.ID, user.LatestLogin.ID)
-}
-
-func TestHasOneOfMany_ResultDoesNotHaveAggregateColumn(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): a typed Go model has no dynamic attributes, so the absence of Laravel's id_aggregate pseudo-column on the loaded model cannot be observed")
 }
 
 func TestHasOneOfMany_ItGetsCorrectResultsUsingShortcutMethod(t *testing.T) {

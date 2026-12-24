@@ -12,7 +12,7 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentIrregularPluralTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named
+// framework ORM: one Go test per applicable Laravel test method, named
 // TestIrregularPlural_<method without the test prefix>. The corpus's five tables mirror its
 // createSchema() in sqlite DDL; rows are seeded through the ORM, and relation writes go through
 // Relation(parent, name) — the harness's rules, since Go has no property-access magic.
@@ -45,7 +45,7 @@ import (
 //     only through TableName(), and a struct without one fails with the named error
 //     "*irregular_plural.<Model>: Table not set, please add a TableName() method returning the
 //     table name" (probed). testItPluralizesTheTableName asserts the derived name, so it is
-//     skipped.
+//     omitted.
 
 // --- models ------------------------------------------------------------------
 
@@ -126,12 +126,6 @@ func irregularPluralSchema(t *testing.T, query contractsorm.Query) {
 }
 
 // --- ports of the corpus -----------------------------------------------------
-
-func TestIrregularPlural_ItPluralizesTheTableName(t *testing.T) {
-	// Laravel: (new IrregularPluralHuman)->getTable() === 'irregular_plural_humans' — the oracle
-	// confirms the name Laravel derives by pluralising the class basename.
-	t.Skip("our ORM diverges: the Go ORM never derives or pluralises a table name from the model type — a model addresses a table only through TableName(), and a struct without one fails with the named error `*irregular_plural.<Model>: Table not set, please add a TableName() method returning the table name` (probed), so there is no getTable() pluralisation behaviour to observe")
-}
 
 func TestIrregularPlural_ItTouchesTheParentWithAnIrregularPlural(t *testing.T) {
 	query := newRelationQuery(t)

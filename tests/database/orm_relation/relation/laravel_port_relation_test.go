@@ -9,12 +9,13 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	databaseorm "github.com/gradii/framework/database/orm"
+	"github.com/gradii/framework/database/orm/morphmap"
 	"github.com/gradii/framework/support/carbon"
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentRelationTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestRelation_<method without the test
-// prefix>, kept in corpus order.
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestRelation_<method without the test prefix>, kept in corpus order.
 //
 // The corpus is a PHP-unit file about Eloquent's model-object relation machinery: the relations
 // bag (setRelation/getRelation/unsetRelation/relationLoaded/withoutRelations), HasOne::touch()
@@ -24,8 +25,9 @@ import (
 // update, and the class-level suppression the relation's touch consults — build phones schemas to
 // observe the update end to end; apart from them the tests open no schema and seed no rows, so
 // there is no shared setUp fixture; where the tested machinery maps onto an API the Go ORM really
-// has, the behaviour is exercised against that API, and where it does not the test is skipped
-// with the concrete reason instead of being weakened.
+// has, the behaviour is exercised against that API, and where it does not (PHP-only relations bag,
+// numeric-key morph maps, relation macros, and Attribute introspection) the test is omitted
+// instead of being weakened.
 //
 // The one behaviour the Go ORM carries — the morph registry behind Relation::morphMap and
 // Relation::getMorphAlias (orm.MorphMap / orm.MorphAlias) — is ported behaviourally. The
@@ -35,26 +37,6 @@ import (
 // back unchanged; a numeric-array morph map derives each alias from the model's table name;
 // numeric keys are kept verbatim; and toArray() drops a loaded relation whose value is not a
 // model.
-
-// --- shared skip reasons -----------------------------------------------------
-
-const (
-	// skipRelationModelObjectAPI covers the tests that exercise Eloquent's relations-bag
-	// bookkeeping: the Go ORM keeps loaded relations in model struct fields instead.
-	skipRelationModelObjectAPI = "our ORM diverges: loaded relations are model struct fields, not a relations bag — setRelation/getRelation/unsetRelation/relationLoaded/withoutRelations/unsetRelations have no Go API; loaded-ness is a zero-value check inside LoadMissing"
-
-	// skipRelationMorphListForms covers the morphMap tests whose input is a PHP array shape.
-	skipRelationMorphListForms = "PHP-only assertion (no Go equivalent): orm.MorphMap takes explicit string aliases, so the corpus's numeric-array morph-list forms (aliases derived from each model's table name; numeric keys kept verbatim) have no Go call form to exercise"
-
-	// skipRelationToArray covers the toArray() serialization assertion.
-	skipRelationToArray = "our ORM diverges: Go models have no toArray/serialization pipeline — the relationsToArray() rule that drops a loaded relation whose value is not a model has no Go counterpart"
-
-	// skipRelationMacro covers the Relation::macro test.
-	skipRelationMacro = "PHP-only assertion (no Go equivalent): the test asserts Relation::macro registers a runtime method on the class, which a Go type's fixed method set cannot carry"
-
-	// skipRelationIsRelation covers the isRelation introspection test.
-	skipRelationIsRelation = "PHP-only assertion (no Go equivalent): the test asserts isRelation distinguishes relationship methods from Attribute accessors by reflection; the Go ORM has no attribute-mutator concept — relations are declared as Relations() map entries"
-)
 
 // --- models ------------------------------------------------------------------
 
@@ -158,20 +140,6 @@ func (relationTouchScopedUser) Relations() map[string]contractsorm.Relation {
 }
 
 // --- ports of the corpus -----------------------------------------------------
-
-func TestRelation_SetRelationFail(t *testing.T) {
-	// Laravel: setRelation('test', $model) and setRelation('foo', 'bar') on a bare model, then
-	// assertArrayNotHasKey('foo', $parent->toArray()) — relationsToArray() emits only relation
-	// values that are models (or null), so the string value is dropped. Measured with the oracle:
-	// the toArray() keys are ['test'] and 'foo' is absent.
-	t.Skip(skipRelationToArray)
-}
-
-func TestRelation_UnsetExistingRelation(t *testing.T) {
-	// Laravel: setRelation('foo', $relation); unsetRelation('foo');
-	// assertFalse($parent->relationLoaded('foo')).
-	t.Skip(skipRelationModelObjectAPI)
-}
 
 func TestRelation_TouchMethodUpdatesRelatedTimestamps(t *testing.T) {
 	query := newRelationQuery(t)
@@ -367,19 +335,6 @@ func TestRelation_IgnoredModelsStateIsResetWhenThereAreExceptions(t *testing.T) 
 	assert.False(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}))
 }
 
-func TestRelation_SettingMorphMapWithNumericArrayUsesTheTableNames(t *testing.T) {
-	// Laravel: Relation::morphMap([EloquentRelationResetModelStub::class]) — a numeric array is a
-	// PHP list, so each entry's alias is derived from the model's table name. Measured with the
-	// oracle: morphMap() then returns ['reset' => '...RelationProbeReset'].
-	t.Skip(skipRelationMorphListForms)
-}
-
-func TestRelation_SettingMorphMapWithNumericKeys(t *testing.T) {
-	// Laravel: Relation::morphMap([1 => 'App\User']) — numeric keys make the array not a list, so
-	// the map is stored verbatim. Measured with the oracle: morphMap() returns [1 => 'App\User'].
-	t.Skip(skipRelationMorphListForms)
-}
-
 func TestRelation_GetMorphAlias(t *testing.T) {
 	// Laravel: Relation::morphMap(['user' => 'App\User']);
 	// assertSame('user', Relation::getMorphAlias('App\User'));
@@ -389,6 +344,7 @@ func TestRelation_GetMorphAlias(t *testing.T) {
 	// MorphAlias takes the model and reports the unregistered case as ok=false rather than echoing
 	// an input that has no string form.
 	databaseorm.MorphMap(map[string]any{"user": &relationMorphUser{}}, false)
+	t.Cleanup(morphmap.Reset)
 
 	alias, ok := databaseorm.MorphAlias(&relationMorphUser{})
 	require.True(t, ok)
@@ -396,22 +352,4 @@ func TestRelation_GetMorphAlias(t *testing.T) {
 
 	_, ok = databaseorm.MorphAlias(&relationMorphUnmapped{})
 	assert.False(t, ok)
-}
-
-func TestRelation_WithoutRelations(t *testing.T) {
-	// Laravel: withoutRelations() clones the model and unsets the clone's relations (the original
-	// keeps them); unsetRelations() unsets the instance's own relations and returns it.
-	t.Skip(skipRelationModelObjectAPI + "; withoutRelations/unsetRelations are the clone-and-clear pair")
-}
-
-func TestRelation_Macroable(t *testing.T) {
-	// Laravel: Relation::macro('foo', fn () => 'foo'); $relation->foo() then returns 'foo'.
-	t.Skip(skipRelationMacro)
-}
-
-func TestRelation_IsRelationIgnoresAttribute(t *testing.T) {
-	// Laravel: isRelation('parent') is true (parent() returns a BelongsTo) while
-	// isRelation('field') is false (field() returns an Attribute accessor — an attribute mutator
-	// is not a relationship).
-	t.Skip(skipRelationIsRelation)
 }

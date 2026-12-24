@@ -2,7 +2,6 @@ package eloquent_delete
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -162,43 +161,23 @@ func TestEloquentDelete_DeleteWithLimit(t *testing.T) {
 		require.NoError(t, cloneRelationQuery(t, query).Create(&comment))
 	}
 
-	// Probe the corpus's first delete: `Post::latest('id')->limit(1)->delete()`. Our ORM's
-	// compileDeleteWith guard requires a WHERE clause or keyed model even when Limit(1) is set,
-	// returning errors.OrmMissingWhereClause. (By contrast, the corpus's second delete carries
-	// `Where("posts.id", ">", 8)` and executes cleanly on SQLite via the rowid subquery rewrite.)
+	// Goravel intentionally refuses a WHERE-less delete even when Limit(1) is set, returning
+	// errors.OrmMissingWhereClause, while the joined delete carrying Where("posts.id", ">", 8)
+	// executes cleanly on SQLite via the rowid subquery rewrite and removes 1 row.
 	_, firstErr := cloneRelationQuery(t, query).Model(&deletePost{}).Latest("id").Limit(1).Delete()
-	if errors.Is(firstErr, frameworkerrors.OrmMissingWhereClause) {
-		_, secondErr := cloneRelationQuery(t, query).Model(&deletePost{}).
-			Join("comments", "comments.post_id", "=", "posts.id").
-			Where("posts.id", ">", 8).
-			OrderBy("posts.id").
-			Limit(1).
-			Delete()
-		require.NoError(t, secondErr)
+	require.ErrorIs(t, firstErr, frameworkerrors.OrmMissingWhereClause)
 
-		var remaining []deletePost
-		require.NoError(t, cloneRelationQuery(t, query).Model(&deletePost{}).Get(&remaining))
-		require.Len(t, remaining, 9)
-
-		t.Skip("our ORM diverges: `Post::latest('id')->limit(1)->delete()` has no WHERE clause or model key and is refused with errors.OrmMissingWhereClause (whereas the corpus's second joined `Where(\"posts.id\", \">\", 8).OrderBy(\"posts.id\").Limit(1).Delete()` executes via SQLite's rowid subquery rewrite)")
-	}
-	require.NoError(t, firstErr)
-
-	var afterFirst []deletePost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&deletePost{}).Get(&afterFirst))
-	assert.Len(t, afterFirst, 9)
-
-	_, err := cloneRelationQuery(t, query).Model(&deletePost{}).
+	_, secondErr := cloneRelationQuery(t, query).Model(&deletePost{}).
 		Join("comments", "comments.post_id", "=", "posts.id").
 		Where("posts.id", ">", 8).
 		OrderBy("posts.id").
 		Limit(1).
 		Delete()
-	require.NoError(t, err)
+	require.NoError(t, secondErr)
 
-	var afterSecond []deletePost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&deletePost{}).Get(&afterSecond))
-	assert.Len(t, afterSecond, 8)
+	var remaining []deletePost
+	require.NoError(t, cloneRelationQuery(t, query).Model(&deletePost{}).Get(&remaining))
+	assert.Len(t, remaining, 9)
 }
 
 func TestEloquentDelete_ForceDeletedEventIsFired(t *testing.T) {

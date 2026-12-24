@@ -11,13 +11,13 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentMorphToTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestMorphTo_<method without the test
-// prefix>. The corpus is mock-built end to end — a mocked Builder and mocked Models behind a real
-// MorphTo — so its relation-object internals (the lookup dictionary, the morphTo() construction
-// branches) have no Go counterpart and stay skipped with the concrete reason, while the
-// is()/isNot() comparison now runs against the relation object below. The two tests that exercise
-// real morph writing — associate() and dissociate() — are ported against the harness sqlite
-// database, seeded and read through the ORM.
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestMorphTo_<method without the test prefix>. The corpus is mock-built end to end — a mocked
+// Builder and mocked Models behind a real MorphTo — so its relation-object internals (the lookup
+// dictionary, the morphTo() construction branches) have no Go counterpart and are omitted, while
+// the is()/isNot() comparison now runs against the relation object below. The two tests that
+// exercise real morph writing — associate() and dissociate() — are ported against the harness
+// sqlite database, seeded and read through the ORM.
 //
 // The port keeps the corpus's columns: the MorphTo under test is declared the way getRelation()
 // constructs it — new MorphTo($builder, $parent, 'foreign_key', 'id', 'morph_type', 'relation') —
@@ -255,14 +255,6 @@ func TestMorphTo_DissociateMethodDeletesUnsetsKeyAndTypeOnModel(t *testing.T) {
 	assert.Nil(t, reloaded.Relation)
 }
 
-func TestMorphTo_LookupDictionaryIsProperlyConstructedForEnums(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): asserts MorphTo::addEagerConstraints fills the relation's internal getDictionary() keyed by the enum morph type and its value — relation-object internals the Go eager loader keeps private inside loadMorphTo, and PHP enums have no Go counterpart. Recorded residue (morph-to-surface round), oracle-executed evidence: php .claude/laravel-oracle/oracle.php /tmp/morphport-probes/dictionary.php (illuminate/database v12.55.1) prints enum dictionary keys ['MpdPost'] with the 9 key listing two instances — the dictionary lives only on the relation instance; the Go loader groups the same parents privately in loadMorphTo (eager_loader.go) and exposes no accessor")
-}
-
-func TestMorphTo_LookupDictionaryIsProperlyConstructed(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): asserts getDictionary() groups parents by (morph type, stringified foreign key) with duplicate entries listed under their key — relation-object internals; the Go loader builds the same per-type grouping privately in loadMorphTo and exposes no dictionary accessor. Recorded residue (morph-to-surface round), oracle-executed evidence: php .claude/laravel-oracle/oracle.php /tmp/morphport-probes/dictionary.php (illuminate/database v12.55.1) prints ['MpdPost' => [5 => [0 => comment, 1 => comment]], 'MpdVideo' => [7 => [0 => comment]]] and preserves the associative collection's keys (['a' => ..., 'b' => ...])")
-}
-
 func TestMorphTo_MorphToWithDefault(t *testing.T) {
 	query := newRelationQuery(t)
 	morphToSchema(t, query)
@@ -353,14 +345,6 @@ func TestMorphTo_MorphToWithArrayDefault(t *testing.T) {
 	filled, ok := parent.Relation.(*morphToArrayDefaultParent)
 	require.True(t, ok)
 	assert.Equal(t, "taylor", filled.Username)
-}
-
-func TestMorphTo_MorphToWithZeroMorphType(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): asserts Model::morphTo() routes a 0 type through morphInstanceTo() (class-name dispatch) and never through morphEagerTo() — a construction-time branch of the PHP relation; the Go ORM declares the MorphTo once and resolves each row's type through the morph map at load time. Recorded residue (morph-to-surface round), oracle-executed evidence: php .claude/laravel-oracle/oracle.php /tmp/morphport-probes/construction.php (illuminate/database v12.55.1) — an int 0 type takes the instance form (query model = the morph-mapped class, getOwnerKeyName() 'id'; unmapped, class resolution fails with PHP's class-name error)")
-}
-
-func TestMorphTo_MorphToWithEmptyStringMorphType(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): asserts Model::morphTo() routes an empty-string type through morphEagerTo() and never through morphInstanceTo() — the same construction-time branch as the zero-type test, with no Go counterpart. Recorded residue (morph-to-surface round), oracle-executed evidence: php .claude/laravel-oracle/oracle.php /tmp/morphport-probes/construction.php — the null-type and empty-string-type forms both build the eager shape (query model = the declaring class, getOwnerKeyName() NULL)")
 }
 
 func TestMorphTo_MorphToWithSpecifiedClassDefault(t *testing.T) {

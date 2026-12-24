@@ -1,7 +1,6 @@
 package eloquent_update
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,23 +8,20 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	databaseorm "github.com/gradii/framework/database/orm"
-	frameworkerrors "github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/str"
 )
 
 // This file ports Laravel's tests/Integration/Database/EloquentUpdateTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named
+// framework ORM: one Go test per applicable Laravel test method, named
 // TestEloquentUpdate_<method without the test prefix>, kept in corpus order.
 //
 // The corpus's afterRefreshingDatabase() creates three tables: `test_model1` (id, nullable name,
 // nullable title, no timestamps), `test_model2` (id, name, nullable job, softDeletes, timestamps),
-// and `test_model3` (id, counter, softDeletes, timestamps). Where our ORM diverges (WHERE-less
-// `Latest("id").Limit(3).Update(...)` refused by OrmMissingWhereClause, `Model::increment` vs
-// `Query.Increment` global-scope and in-memory field behavior, and plain structs keeping no
-// `getOriginal`/`getChanges`/`getPrevious` attribute snapshots), the divergence is probed and
-// skipped with the concrete reason rather than weakened.
-
-const skipEloquentUpdatePrevious = "our ORM diverges by user decision (2026-11-06): Go models are plain structs and keep no original/changes/previous attribute snapshots — Eloquent's getOriginal(), getChanges(), and getPrevious() have no Go counterpart"
+// and `test_model3` (id, counter, softDeletes, timestamps). Tests covering PHP-only or
+// intentionally unported divergences (WHERE-less `Latest("id").Limit(3).Update(...)` refused by
+// OrmMissingWhereClause, `Model::increment` vs `Query.Increment` global-scope and in-memory field
+// behavior, and plain structs keeping no `getOriginal`/`getChanges`/`getPrevious` attribute
+// snapshots) are omitted rather than weakened.
 
 // --- models ------------------------------------------------------------------
 
@@ -93,38 +89,6 @@ func TestEloquentUpdate_BasicUpdate(t *testing.T) {
 	var all []testUpdateModel1
 	require.NoError(t, cloneRelationQuery(t, query).Model(&testUpdateModel1{}).Get(&all))
 	assert.Empty(t, all)
-}
-
-func TestEloquentUpdate_UpdateWithLimitsAndOrders(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentUpdateSchema(t, query)
-
-	for i := 1; i <= 10; i++ {
-		require.NoError(t, cloneRelationQuery(t, query).Model(&testUpdateModel1{}).Create(map[string]any{"id": i}))
-	}
-
-	// Probe `TestUpdateModel1::latest('id')->limit(3)->update(['title' => 'Dr.'])`: test_model1
-	// carries neither SoftDeletes nor a WHERE clause, so compileUpdateScoped refuses the
-	// WHERE-less update with errors.OrmMissingWhereClause even though Limit(3) is set.
-	_, err := cloneRelationQuery(t, query).Model(&testUpdateModel1{}).
-		Latest("id").
-		Limit(3).
-		Update(map[string]any{"title": "Dr."})
-	if errors.Is(err, frameworkerrors.OrmMissingWhereClause) {
-		t.Skip("our ORM diverges: `TestUpdateModel1::latest('id')->limit(3)->update(['title' => 'Dr.'])` has no WHERE clause or model key and is refused with errors.OrmMissingWhereClause")
-	}
-	require.NoError(t, err)
-
-	var row8 testUpdateModel1
-	require.NoError(t, cloneRelationQuery(t, query).Find(&row8, 8))
-	require.NotNil(t, row8.Title)
-	assert.Equal(t, "Dr.", *row8.Title)
-
-	var row7 testUpdateModel1
-	require.NoError(t, cloneRelationQuery(t, query).Find(&row7, 7))
-	if row7.Title != nil {
-		assert.NotEqual(t, "Dr.", *row7.Title)
-	}
 }
 
 func TestEloquentUpdate_UpdatedAtWithJoins(t *testing.T) {
@@ -207,51 +171,4 @@ func TestEloquentUpdate_Increment(t *testing.T) {
 	require.Len(t, models, 2)
 	assert.Equal(t, 1, models[0].Counter)
 	assert.Equal(t, 0, models[1].Counter)
-}
-
-func TestEloquentUpdate_IncrementOrDecrementIgnoresGlobalScopes(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentUpdateSchema(t, query)
-
-	deletedModel := testUpdateModel3{Counter: 0}
-	require.NoError(t, cloneRelationQuery(t, query).WithZero("counter").Create(&deletedModel))
-	_, err := cloneRelationQuery(t, query).Delete(&deletedModel)
-	require.NoError(t, err)
-
-	// Probe `Model(&deletedModel).Increment("counter")`: in Laravel, `$deletedModel->increment('counter')`
-	// is an instance method (`Model::increment`) that runs on a scope-less `newModelQuery()` keyed to
-	// the model AND mutates `$deletedModel->counter` in-memory. In Go, Increment/Decrement exist only
-	// on Query (`Builder::increment`/`Builder::decrement`), which apply SoftDeletingScope (matching 0
-	// rows on a trashed model unless WithTrashed() is added) and leave the SQL-side expression out of
-	// the in-memory struct field.
-	res, err := cloneRelationQuery(t, query).Model(&deletedModel).Increment("counter")
-	require.NoError(t, err)
-	if res.RowsAffected == 0 || deletedModel.Counter == 0 {
-		t.Skip("our ORM diverges: Go models have no instance Model::increment/decrement method; Query.Model(&deletedModel).Increment(\"counter\") runs Builder::increment (applying SoftDeletingScope so the trashed row is skipped unless WithTrashed() is specified, and leaving the SQL-side expression unset on the in-memory struct)")
-	}
-
-	assert.Equal(t, 1, deletedModel.Counter)
-
-	var freshAfterInc testUpdateModel3
-	require.NoError(t, cloneRelationQuery(t, query).Fresh(&deletedModel, &freshAfterInc))
-	assert.Equal(t, 1, freshAfterInc.Counter)
-
-	_, err = cloneRelationQuery(t, query).Model(&deletedModel).Decrement("counter")
-	require.NoError(t, err)
-
-	var freshAfterDec testUpdateModel3
-	require.NoError(t, cloneRelationQuery(t, query).Fresh(&deletedModel, &freshAfterDec))
-	assert.Equal(t, 0, freshAfterDec.Counter)
-}
-
-func TestEloquentUpdate_UpdateSyncsPrevious(t *testing.T) {
-	t.Skip(skipEloquentUpdatePrevious)
-}
-
-func TestEloquentUpdate_SaveSyncsPrevious(t *testing.T) {
-	t.Skip(skipEloquentUpdatePrevious)
-}
-
-func TestEloquentUpdate_IncrementSyncsPrevious(t *testing.T) {
-	t.Skip(skipEloquentUpdatePrevious)
 }

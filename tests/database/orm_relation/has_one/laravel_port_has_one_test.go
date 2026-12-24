@@ -1,6 +1,7 @@
 package has_one
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -8,17 +9,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasedb "github.com/gradii/framework/database/db"
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentHasOneTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestHasOne_<method without the test
-// prefix>. The corpus is mock-driven: getRelation() builds new HasOne($builder, $parent,
-// 'table.foreign_key', 'id') over Mockery models — the parent carries key 1 and username
-// "taylor", the related stub carries the foreign_key attribute. Where a test has a real
-// observable, the port recreates that setup on the harness sqlite database — a users parent and a
-// phones table carrying the foreign_key column — seeding and reading through the ORM, and loading
-// relations explicitly (Load / With) because Go has no property-access magic. Tests whose only
-// assertion is a mock interaction are skipped as PHP-only.
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestHasOne_<method without the test prefix>. The corpus is mock-driven: getRelation() builds new
+// HasOne($builder, $parent, 'table.foreign_key', 'id') over Mockery models — the parent carries
+// key 1 and username "taylor", the related stub carries the foreign_key attribute. Where a test has
+// a real observable, the port recreates that setup on the harness sqlite database — a users parent
+// and a phones table carrying the foreign_key column — seeding and reading through the ORM, and
+// loading relations explicitly (Load / With) because Go has no property-access magic. Tests whose
+// only assertion is a PHP-only mock interaction (such as initRelation's setRelation) are omitted.
 //
 // Laravel behaviour cited below was measured with the oracle
 // (.claude/laravel-oracle/oracle.php against illuminate/database v12.55.1), not recalled:
@@ -35,7 +37,7 @@ import (
 //     force-fills the instance; an existing phone row wins over the default
 //   - is(null) is false
 //
-// # How the Go ORM diverges from Laravel's (each recorded on the skipped test)
+// # How the Go ORM maps onto Laravel's HasOne surface
 //
 //   - The RelationWriter now has Make — HasOneOrMany::make's unsaved instance carrying the
 //     attributes with the parent key pre-set — so the make test runs for real below; the relation
@@ -347,17 +349,40 @@ func TestHasOne_ForceCreateMethodProperlyCreatesNewModel(t *testing.T) {
 	assert.Equal(t, user.ID, reloaded.ForeignKey)
 }
 
-func TestHasOne_RelationIsProperlyInitialized(t *testing.T) {
-	// Laravel: initRelation([$model], 'foo') calls $model->setRelation('foo', null) on every
-	// parent, so an unmatched eager load leaves the relation key defined.
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts the mocked setRelation('foo', null) interaction on each parent — an Eloquent model-object call; a Go model's relation field is populated by Load/With and no initializer call is observable")
-}
-
 func TestHasOne_EagerConstraintsAreProperlyAdded(t *testing.T) {
-	// Laravel: addEagerConstraints([$model1, $model2]) must constrain the relation query to the
-	// parents' keys via whereIntegerInRaw('table.foreign_key', [1, 2]) (oracle: the real query
-	// compiles to `select * from "phones" where "phones"."foreign_key" in (1, 2)`).
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts the whereIntegerInRaw('table.foreign_key', [1, 2]) call on the mocked relation query — internal eager-load plumbing; the Go eager loader builds that constraint itself and exposes no hook to observe the call")
+	query := newRelationQuery(t)
+	hasOneSchema(t, query)
+
+	user1 := hasOneUser{ID: 1, Username: "taylor"}
+	user2 := hasOneUser{ID: 2, Username: "abigail"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&user1))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&user2))
+
+	phone1 := hasOnePhone{ForeignKey: user1.ID, Name: "phone-1"}
+	phone2 := hasOnePhone{ForeignKey: user2.ID, Name: "phone-2"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&phone1))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&phone2))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&hasOnePhone{ForeignKey: 3, Name: "unmatched"}))
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []hasOneUser
+	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneUser{}).With("Phone").OrderBy("id", "asc").Get(&found))
+	require.Len(t, found, 2)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2, "the parent read and the eager IN read")
+	assert.Equal(t, `select * from "phones" where "phones"."foreign_key" in (1, 2)`, logs[1].Query)
+
+	require.NotNil(t, found[0].Phone)
+	assert.Equal(t, phone1.ID, found[0].Phone.ID)
+	assert.Equal(t, "phone-1", found[0].Phone.Name)
+
+	require.NotNil(t, found[1].Phone)
+	assert.Equal(t, phone2.ID, found[1].Phone.ID)
+	assert.Equal(t, "phone-2", found[1].Phone.Name)
 }
 
 func TestHasOne_ModelsAreProperlyMatchedToParents(t *testing.T) {
@@ -406,11 +431,28 @@ func TestHasOne_ModelsAreProperlyMatchedToParents(t *testing.T) {
 }
 
 func TestHasOne_RelationCountQueryCanBeBuilt(t *testing.T) {
-	// Laravel: getRelationExistenceCountQuery($builder, $builder) selects count(*) via an
-	// Expression, correlates the parent key with the foreign key through whereColumn, and resets
-	// the select bindings (oracle: the real chain compiles to `select count(*) from "phones"
-	// where "users"."id" = "phones"."foreign_key"`).
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts the mocked builder chain getRelationExistenceCountQuery sets up (select count(*), whereColumn(parent key = foreign key), select-binding reset) — internal relation plumbing; the Go ORM builds count subqueries internally and exposes no such chain to observe")
+	query := newRelationQuery(t)
+	hasOneSchema(t, query)
+
+	// Laravel's getRelationExistenceCountQuery selects count(*) and correlates parent.local_key =
+	// related.foreign_key (`select count(*) from "phones" where "users"."id" = "phones"."foreign_key"`),
+	// powering both count-compared Has(...) queries and WithCount(...).
+	hasCountSQL := cloneRelationQuery(t, query).Model(&hasOneUser{}).Has("Phone", "=", 1).ToSql().Get(&[]hasOneUser{})
+	assert.Equal(t, `select * from "users" where (select count(*) from "phones" where "users"."id" = "phones"."foreign_key") = 1`, hasCountSQL)
+
+	withCountSQL := cloneRelationQuery(t, query).Model(&hasOneUser{}).WithCount("Phone").ToSql().Get(&[]hasOneUser{})
+	assert.Equal(t, `select "users".*, (select count(*) from "phones" where "users"."id" = "phones"."foreign_key") as "phone_count" from "users"`, withCountSQL)
+
+	user1 := hasOneUser{ID: 1, Username: "taylor"}
+	user2 := hasOneUser{ID: 2, Username: "abigail"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&user1))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&user2))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&hasOnePhone{ForeignKey: user1.ID, Name: "phone-1"}))
+
+	var matched []hasOneUser
+	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneUser{}).Has("Phone", "=", 1).Get(&matched))
+	require.Len(t, matched, 1)
+	assert.Equal(t, user1.ID, matched[0].ID)
 }
 
 // --- relation-object is() / isNot() ------------------------------------------

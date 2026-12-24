@@ -1,15 +1,14 @@
 // This file ports Laravel's tests/Database/DatabaseEloquentModelTest.php (12.x) onto the framework
-// ORM: one Go test per Laravel test method, named TestModel_<method without the test prefix>, kept
-// in corpus order.
+// ORM: one Go test per portable Laravel test method, named TestModel_<method without the test
+// prefix>, kept in corpus order.
 //
-// The corpus is largely PHP-unit style: Mockery collaborators, the Eloquent model object's own
-// attribute bag, casts, serialization and boot machinery. Where a test's behaviour maps onto a
-// query-level operation the framework really has (create/find/update/delete/eager loading/
-// observers/touch/increment), it is translated into a real behaviour test against the harness
-// sqlite database: rows are seeded through the ORM, the same observable outcome is asserted. Where
-// the tested machinery is PHP-only — mocks of internal PHP collaborators, the attribute bag,
-// casts, toArray, mass-assignment guarding, the model-object APIs — the test is skipped with the
-// concrete reason instead of being weakened.
+// Where a test's behaviour maps onto an operation the framework really has (create/find/update/
+// delete/eager loading/qualifyColumn/JSON fill/varied-connection relations/observers/touch/
+// increment), it is translated into a real behaviour test against the harness sqlite database: rows
+// are seeded through the ORM and the same observable outcome is asserted. PHP/ActiveRecord-only
+// tests (attribute bag, casts, mutators, mass-assignment, dirty tracking, replicate, push, PHP
+// attributes, serialization/toArray, and PHP boot/Mockery internals) are intentionally omitted
+// rather than skipped.
 //
 // Laravel loads relations by property access; the port calls the load functions explicitly
 // (With / Load), the harness's lazy-loading rule.
@@ -25,47 +24,23 @@ import (
 	"errors"
 	"testing"
 
-	contractsorm "github.com/gradii/framework/contracts/database/orm"
-	databasedb "github.com/gradii/framework/database/db"
-	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
 
-// --- shared skip reasons -----------------------------------------------------
-
-const (
-	// skipModelPHPOnly is for tests whose assertions only verify PHP-side interactions (Mockery
-	// expectations on internal collaborators, class introspection, magic property access) and so
-	// have no Go counterpart.
-	skipModelPHPOnly = "PHP-only assertion (no Go equivalent): the test verifies Mockery expectations on internal PHP collaborators / PHP class introspection, not a database outcome"
-
-	skipModelAttributeBag = "PHP-only assertion (no Go equivalent): the Go ORM keeps no attribute bag — a model's attributes are plain struct fields — so the test's magic getter/setter and attribute-array behaviour cannot be reproduced"
-
-	skipModelDirty = "our ORM diverges by user decision (2026-11-06): the implicit original-value tracking was removed and no replacement was added, so a model keeps no original-attribute snapshot — Eloquent's isDirty/isClean/getOriginal/getDirty/syncOriginal on a model value have no Go form; a struct write carries its non-zero fields plus the columns WithZero names"
-
-	skipModelCasts = "our ORM diverges: the Go ORM has no cast layer (no $casts/casts()) — a field's declared Go type is its only representation"
-
-	skipModelToArray = "our ORM diverges: Go models have no toArray/serialization pipeline (visible/hidden/appends/relationsToArray); structs serialize through their own tags"
-
-	skipModelGuards = "our ORM diverges: mass-assignment guarding (fillable/guarded/unguard/fill) has no counterpart — writes name their columns explicitly through Create/Update"
-
-	skipModelRelationIntrospection = "our ORM diverges: relations are declared as Relations() map entries with no introspection getters (getQualifiedForeignKeyName/getMorphClass/getRelationName), and Laravel's class-name-derived default keys differ from the Go table-derived convention"
-
-	skipModelMissingAttributes = "PHP-only assertion (no Go equivalent): missing-attribute handling exists only behind Eloquent's magic property access; Go reads struct fields directly"
-
-	skipModelModelAPI = "PHP-only assertion (no Go equivalent): the test exercises the Eloquent model object's own API (newInstance/booting/traits/factories), which typed Go structs do not carry"
-
-	skipModelConnection = "our ORM diverges: a model's connection is chosen per query (Orm.Connection, ModelWithConnection), not through a mutable setConnection on the instance"
-
-	skipModelDate = "our ORM diverges: dates exist only as the Go field types a model declares — there is no per-attribute date conversion (Carbon objects, getDateFormat, fromDateTime)"
-
-	skipModelEncrypted = "not a live test in the Laravel corpus: the four DirtyOnCastedEncrypted* methods are commented out (they need a mocked Encrypter) — skipped for enumeration parity"
-
-	skipModelMutators = "PHP-only assertion (no Go equivalent): attribute mutators/accessors (getXAttribute/setXAttribute, Attribute::make) do not exist — struct fields are read and written directly"
+	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasedb "github.com/gradii/framework/database/db"
+	databasegorm "github.com/gradii/framework/database/gorm"
+	databaseorm "github.com/gradii/framework/database/orm"
 )
 
 // --- models ------------------------------------------------------------------
+
+// eloquentModelStub ports Laravel's EloquentModelStub ($table = 'stub').
+type eloquentModelStub struct {
+	ID uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
+}
+
+func (eloquentModelStub) TableName() string { return "stub" }
 
 // modelSimpleUser is the corpus's plain users row: an auto-incrementing key and a name.
 type modelSimpleUser struct {
@@ -358,176 +333,6 @@ func modelObserver(t *testing.T, query contractsorm.Query, observer *modelEventC
 
 // --- ports of the corpus -----------------------------------------------------
 
-func TestModel_AttributeManipulation(t *testing.T) {
-	// Laravel sets/unets $model->name and round-trips list_items through its JSON mutator,
-	// asserting the attribute bag holds the json_encode'd value.
-	t.Skip(skipModelAttributeBag)
-}
-
-func TestModel_SetAttributeWithNumericKey(t *testing.T) {
-	// Laravel writes setAttribute(0, 'value') and asserts the numeric key sits in the attribute bag.
-	t.Skip(skipModelAttributeBag)
-}
-
-func TestModel_DirtyAttributes(t *testing.T) {
-	// Laravel mutates foo/bar/baz after syncOriginal and asserts isDirty() / isDirty('bar') /
-	// isDirty(['foo','bar']) — dirty tracking over the attribute bag.
-	t.Skip(skipModelDirty)
-}
-
-func TestModel_IntAndNullComparisonWhenDirty(t *testing.T) {
-	// Laravel records an int-cast attribute as null, syncs, then forceFill(0) and asserts dirty.
-	t.Skip(skipModelDirty)
-}
-
-func TestModel_FloatAndNullComparisonWhenDirty(t *testing.T) {
-	// As above with the float cast: null syncs, 0.0 is dirty.
-	t.Skip(skipModelDirty)
-}
-
-func TestModel_DirtyOnCastOrDateAttributes(t *testing.T) {
-	// Laravel compares dirty state through casts and dates: bool 1 vs true, '2017-03-18' vs
-	// '2017-03-18 00:00:00' both count clean, a nulled datetime dirty.
-	t.Skip(skipModelDirty + " (over cast values)")
-}
-
-func TestModel_DirtyOnCastedObjects(t *testing.T) {
-	// Laravel asserts a JSON-cast array and the array it decodes to compare equal, so the model
-	// is not dirty after assigning the same data back.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the decoded cast value")
-}
-
-func TestModel_DirtyOnCastedArrayObject(t *testing.T) {
-	// Same shape over the AsArrayObject cast.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the ArrayObject cast")
-}
-
-func TestModel_DirtyOnCastedCollection(t *testing.T) {
-	// Same shape over the AsCollection cast.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the Collection cast")
-}
-
-func TestModel_DirtyOnCastedCustomCollection(t *testing.T) {
-	// Same shape over a custom collection class.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through a custom Collection cast")
-}
-
-func TestModel_DirtyOnCastedCustomCollectionAsArray(t *testing.T) {
-	// Same shape over AsCollection::using(CustomCollection::class).
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the array-form custom Collection cast")
-}
-
-func TestModel_DirtyOnCastedStringable(t *testing.T) {
-	// Same shape over the AsStringable cast; a different Stringable value counts dirty.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the Stringable cast")
-}
-
-func TestModel_DirtyOnCastedHtmlString(t *testing.T) {
-	// Same shape over the AsHtmlString cast.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the HtmlString cast")
-}
-
-func TestModel_DirtyOnCastedUri(t *testing.T) {
-	// Same shape over the AsUri cast.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the Uri cast")
-}
-
-func TestModel_DirtyOnCastedFluent(t *testing.T) {
-	// Same shape over the AsFluent cast.
-	t.Skip(skipModelCasts + "; the dirty comparison runs through the Fluent cast")
-}
-
-func TestModel_DirtyOnCastedEncryptedCollection(t *testing.T) {
-	t.Skip(skipModelEncrypted)
-}
-
-func TestModel_DirtyOnCastedEncryptedCustomCollection(t *testing.T) {
-	t.Skip(skipModelEncrypted)
-}
-
-func TestModel_DirtyOnCastedEncryptedCustomCollectionAsArray(t *testing.T) {
-	t.Skip(skipModelEncrypted)
-}
-
-func TestModel_DirtyOnCastedEncryptedArrayObject(t *testing.T) {
-	t.Skip(skipModelEncrypted)
-}
-
-func TestModel_DirtyOnEnumCollectionObject(t *testing.T) {
-	// Laravel casts '["draft","pending"]' through AsEnumCollection(StringStatus) and asserts adding
-	// 'done' makes the model dirty.
-	t.Skip(skipModelCasts + "; the collection holds PHP backed-enum cases")
-}
-
-func TestModel_DirtyOnCustomEnumCollectionObject(t *testing.T) {
-	// As above via AsEnumCollection::of(StringStatus::class).
-	t.Skip(skipModelCasts + "; the collection holds PHP backed-enum cases")
-}
-
-func TestModel_DirtyOnEnumArrayObject(t *testing.T) {
-	// Same shape over AsEnumArrayObject.
-	t.Skip(skipModelCasts + "; the object holds PHP backed-enum cases")
-}
-
-func TestModel_DirtyOnCustomEnumArrayObjectUsing(t *testing.T) {
-	// As above via AsEnumArrayObject::of(StringStatus::class).
-	t.Skip(skipModelCasts + "; the object holds PHP backed-enum cases")
-}
-
-func TestModel_HasCastsOnEnumAttribute(t *testing.T) {
-	// Laravel asserts hasCast('enumAttribute', StringStatus::class) on the enum-cast model.
-	t.Skip(skipModelCasts + "; the cast stores a PHP enum class name")
-}
-
-func TestModel_CleanAttributes(t *testing.T) {
-	// isClean()/isClean('bar') over the attribute bag — the mirror of testDirtyAttributes.
-	t.Skip(skipModelDirty)
-}
-
-func TestModel_CleanWhenFloatUpdateAttribute(t *testing.T) {
-	// originalIsEquivalent('castedFloat') compares floats after assignment (8-6.4 vs 1.6 clean,
-	// 5.6 vs 5.5 dirty).
-	t.Skip(skipModelDirty + "; the comparison is originalIsEquivalent over a float cast")
-}
-
-func TestModel_CalculatedAttributes(t *testing.T) {
-	// Laravel's accessor turns password into '******' and its mutator stores sha1 into
-	// password_hash; the test asserts the derived attribute.
-	t.Skip(skipModelMutators)
-}
-
-func TestModel_ArrayAccessToAttributes(t *testing.T) {
-	// The model is used through ArrayAccess: isset($model['attributes']) and unset($model['table']).
-	t.Skip(skipModelAttributeBag + " (ArrayAccess over the bag)")
-}
-
-func TestModel_Only(t *testing.T) {
-	// only('project') / only(['first_name', 'last_name']) slice the attribute bag.
-	t.Skip(skipModelAttributeBag)
-}
-
-func TestModel_Except(t *testing.T) {
-	// except('project') — the complement of only(), over the attribute bag.
-	t.Skip(skipModelAttributeBag)
-}
-
-func TestModel_NewInstanceReturnsNewInstanceWithAttributesSet(t *testing.T) {
-	// newInstance(['name' => 'taylor']) builds a fresh model carrying attributes; Go has no model
-	// factory — a struct literal is the closest thing and carries no ORM state.
-	t.Skip(skipModelModelAPI + " (newInstance)")
-}
-
-func TestModel_NewInstanceReturnsNewInstanceWithTableSet(t *testing.T) {
-	// setTable('test') then newInstance() inherits the table; Go model tables are fixed by
-	// TableName(), and a query addresses another table explicitly through Query.Table.
-	t.Skip(skipModelModelAPI + "; model tables come from TableName() — see TestModel_GetAndSetTableOperations for the supported form")
-}
-
-func TestModel_NewInstanceReturnsNewInstanceWithMergedCasts(t *testing.T) {
-	// mergeCasts(['foo' => 'date']) then newInstance() carries the merged cast.
-	t.Skip(skipModelCasts + "; mergeCasts is part of that layer")
-}
-
 func TestModel_CreateMethodSavesNewModel(t *testing.T) {
 	query := newRelationQuery(t)
 	modelSchema(t, query)
@@ -546,20 +351,6 @@ func TestModel_CreateMethodSavesNewModel(t *testing.T) {
 	var reloaded modelSimpleUser
 	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
 	require.Equal(t, "taylor", reloaded.Name)
-}
-
-func TestModel_MakeMethodDoesNotSaveNewModel(t *testing.T) {
-	// Laravel's make() builds a model without persisting it. Our ORM diverges: there is no make()
-	// — an unsaved model is a plain struct literal and nothing is written until Create/Save runs —
-	// so the test's assertion (the database stays untouched) has no call to make.
-	t.Skip(skipModelModelAPI + "; there is no make() — an unsaved model is a struct literal and writes only through Create/Save")
-}
-
-func TestModel_ForceCreateMethodSavesNewModelWithGuardedAttributes(t *testing.T) {
-	// forceCreate(['id' => 21]) bypasses mass-assignment guarding. Our ORM diverges: without
-	// guarding, Create already writes exactly the attributes it is given, so forceCreate has no
-	// distinct behaviour to reproduce.
-	t.Skip(skipModelGuards + "; forceCreate's bypass is what Create does unconditionally")
 }
 
 func TestModel_FindMethodUseWritePdo(t *testing.T) {
@@ -946,13 +737,6 @@ func TestModel_UpdateProcessWithoutTimestamps(t *testing.T) {
 	assert.Equal(t, "taylor", reloaded.Name)
 }
 
-func TestModel_UpdateUsesOldPrimaryKey(t *testing.T) {
-	// Laravel changes the model's key from 1 to 2 and asserts the update still targets id = 1
-	// (where) while setting id = 2 — getOriginal on the key. Our ORM diverges: Save reads the key
-	// the model holds now, so it would target the new key; no original key is tracked.
-	t.Skip(skipModelDirty + "; Save addresses the row by the key the model holds now — no original-key tracking")
-}
-
 // modelMetaUser carries the JSON column the FillingJSONAttributes port writes into.
 type modelMetaUser struct {
 	ID   uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
@@ -960,43 +744,6 @@ type modelMetaUser struct {
 }
 
 func (modelMetaUser) TableName() string { return "users" }
-
-func TestModel_TimestampsAreReturnedAsObjects(t *testing.T) {
-	// Laravel asserts setRawAttributes(['created_at' => ..., 'updated_at' => ...]) exposes Carbon
-	// objects for both.
-	t.Skip(skipModelDate + "; asserts created_at/updated_at are returned as Carbon objects")
-}
-
-func TestModel_TimestampsAreReturnedAsObjectsFromPlainDatesAndTimestamps(t *testing.T) {
-	// As above: a plain date string and an integer timestamp both become Carbon objects.
-	t.Skip(skipModelDate)
-}
-
-func TestModel_TimestampsAreReturnedAsObjectsOnCreate(t *testing.T) {
-	// newInstance(['created_at' => now, 'updated_at' => now]) yields Carbon attributes.
-	t.Skip(skipModelDate + "; the attributes passed to newInstance are turned into Carbon objects")
-}
-
-func TestModel_DateTimeAttributesReturnNullIfSetToNull(t *testing.T) {
-	// A date attribute set to null must read back null, not "now".
-	t.Skip(skipModelDate + "; a nulled date attribute stays null")
-}
-
-func TestModel_TimestampsAreCreatedFromStringsAndIntegers(t *testing.T) {
-	// Assigning a date string, an integer timestamp, 0 and '2012-01-01' each yields a Carbon object.
-	t.Skip(skipModelDate)
-}
-
-func TestModel_FromDateTime(t *testing.T) {
-	// fromDateTime() formats Carbon/DateTime/DateTimeImmutable/strings/integers into the storage
-	// format and returns null for null.
-	t.Skip(skipModelDate + "; fromDateTime is part of the model's date layer")
-}
-
-func TestModel_FromDateTimeMilliseconds(t *testing.T) {
-	// The custom date format 'Y-m-d H:s.vi' is applied to a stored millisecond-precision value.
-	t.Skip(skipModelDate + "; the test asserts the custom date format round-trip")
-}
 
 func TestModel_InsertProcess(t *testing.T) {
 	query := newRelationQuery(t)
@@ -1079,41 +826,6 @@ func TestModel_PushNoRelations(t *testing.T) {
 	require.Equal(t, "taylor", reloaded.Name)
 }
 
-func TestModel_PushEmptyOneRelation(t *testing.T) {
-	// Laravel pushes a model whose relation is set to null and asserts the parent is saved.
-	t.Skip(pushNoGraphReason)
-}
-
-func TestModel_PushOneRelation(t *testing.T) {
-	// Laravel pushes a parent whose relation holds an unsaved model and asserts the related row is
-	// inserted too (id = 2) and both carry exists = true.
-	t.Skip(pushNoGraphReason + "; the recursive save of a loaded relation has no counterpart")
-}
-
-func TestModel_PushEmptyManyRelation(t *testing.T) {
-	// As above for an empty many-relation (count 0).
-	t.Skip(pushNoGraphReason)
-}
-
-func TestModel_PushManyRelation(t *testing.T) {
-	// Laravel pushes two unsaved related models and asserts both are inserted (ids 2, 3).
-	t.Skip(pushNoGraphReason + "; the recursive save of loaded relations has no counterpart")
-}
-
-func TestModel_PushCircularRelations(t *testing.T) {
-	// Laravel pushes a parent whose relations point back at it and asserts push() terminates
-	// without a recursion failure.
-	t.Skip(pushNoGraphReason + "; the recursion guard lives in push(), which the ORM does not have")
-}
-
-const pushNoGraphReason = "our ORM diverges: there is no push()/model-graph save — relations are written explicitly through Relation(parent, name).Save/Create — so a call that walks and saves a model's loaded relations has no counterpart"
-
-func TestModel_NewQueryReturnsEloquentQueryBuilder(t *testing.T) {
-	// Laravel asserts newQuery() returns an Eloquent Builder instance built over a mocked
-	// connection.
-	t.Skip(skipModelPHPOnly + "; asserts the builder class over a mocked connection")
-}
-
 func TestModel_GetAndSetTableOperations(t *testing.T) {
 	query := newRelationQuery(t)
 	modelSchema(t, query)
@@ -1143,122 +855,17 @@ func TestModel_GetKeyReturnsValueOfPrimaryKey(t *testing.T) {
 		cloneRelationQuery(t, query).Model(&model).ToSql().Update("name", "x"))
 }
 
-func TestModel_ConnectionManagement(t *testing.T) {
-	// Laravel: setConnection('foo') is stored on the model and getConnection() resolves it through
-	// the resolver.
-	t.Skip(skipModelConnection + "; setConnection mutates the model instance")
-}
-
-func TestModel_ConnectionEnums(t *testing.T) {
-	// The same management with a connection name given as a string or a PHP enum case.
-	t.Skip(skipModelConnection + "; the data sets include PHP enum cases")
-}
-
-func TestModel_ToArray(t *testing.T) {
-	// toArray() over attributes, hidden fields, relations (a null relation, an empty collection)
-	// and appends.
-	t.Skip(skipModelToArray)
-}
-
-func TestModel_ToArrayWithCircularRelations(t *testing.T) {
-	// relationsToArray() on a parent/child/self relation graph must terminate.
-	t.Skip(skipModelToArray + "; the recursion guard lives in relationsToArray")
-}
-
-func TestModel_GetQueueableRelationsWithCircularRelations(t *testing.T) {
-	// getQueueableRelations() enumerates self/children/children.parent/children.self without
-	// recursing forever.
-	t.Skip(skipModelToArray + " (queueable relations)")
-}
-
-func TestModel_VisibleCreatesArrayWhitelist(t *testing.T) {
-	// setVisible(['name']) narrows toArray() to the whitelist.
-	t.Skip(skipModelToArray + "; setVisible narrows the array form")
-}
-
-func TestModel_HiddenCanAlsoExcludeRelationships(t *testing.T) {
-	// setHidden(['foo', ...]) removes the relation from toArray() as well as attributes.
-	t.Skip(skipModelToArray + "; hidden names apply to relations too")
-}
-
-func TestModel_GetArrayableRelationsFunctionExcludeHiddenRelationships(t *testing.T) {
-	// getArrayableRelations() (invoked through reflection) excludes hidden relations.
-	t.Skip(skipModelPHPOnly + "; the test invokes a protected method through ReflectionClass")
-}
-
-func TestModel_ToArraySnakeAttributes(t *testing.T) {
-	// Relation keys are snake_cased in toArray() unless $snakeAttributes is false.
-	t.Skip(skipModelToArray + "; snake_attributes key conversion")
-}
-
-func TestModel_ToArrayUsesMutators(t *testing.T) {
-	// toArray() runs list_items through its JSON mutator and returns the array.
-	t.Skip(skipModelMutators + "; the assertion is the mutator's effect inside toArray()")
-}
-
-func TestModel_Hidden(t *testing.T) {
-	// setHidden(['age', 'id']) keeps name and drops the rest from toArray().
-	t.Skip(skipModelToArray + "; setHidden drops keys from the array form")
-}
-
-func TestModel_MergeHiddenMergesHidden(t *testing.T) {
-	// mergeHidden(['bar']) adds to the hidden list.
-	t.Skip(skipModelToArray + "; mergeHidden maintains the hidden list")
-}
-
-func TestModel_Visible(t *testing.T) {
-	// setVisible(['name', 'id']) keeps only those keys in toArray().
-	t.Skip(skipModelToArray + "; setVisible maintains the visible list")
-}
-
-func TestModel_MergeVisibleMergesVisible(t *testing.T) {
-	// mergeVisible(['bar']) adds to the visible list.
-	t.Skip(skipModelToArray + "; mergeVisible maintains the visible list")
-}
-
-func TestModel_DynamicHidden(t *testing.T) {
-	// getHidden() overridden on the model supplies the hidden list.
-	t.Skip(skipModelToArray + "; the hidden list comes from an overridden getHidden()")
-}
-
-func TestModel_WithHidden(t *testing.T) {
-	// makeVisible('age') reveals a hidden key for one toArray() pass.
-	t.Skip(skipModelToArray + "; makeVisible adjusts the array form")
-}
-
-func TestModel_MakeHidden(t *testing.T) {
-	// makeHidden('address') then makeHidden(['name', 'age']) drop keys from toArray().
-	t.Skip(skipModelToArray + "; makeHidden adjusts the array form")
-}
-
-func TestModel_DynamicVisible(t *testing.T) {
-	// getVisible() overridden on the model supplies the visible list.
-	t.Skip(skipModelToArray + "; the visible list comes from an overridden getVisible()")
-}
-
-func TestModel_MakeVisibleIf(t *testing.T) {
-	// makeVisibleIf(condition, 'age') reveals a key only when the condition holds.
-	t.Skip(skipModelToArray + "; conditional reveal runs inside the array form")
-}
-
-func TestModel_MakeHiddenIf(t *testing.T) {
-	// makeHiddenIf(condition, keys) hides keys only when the condition holds.
-	t.Skip(skipModelToArray + "; conditional hiding runs inside the array form")
-}
-
-func TestModel_Fillable(t *testing.T) {
-	// fillable(['name', 'age']) then fill([...]) assigns those attributes.
-	t.Skip(skipModelGuards)
-}
-
 func TestModel_QualifyColumn(t *testing.T) {
-	// Laravel asserts $model->qualifyColumn('column') === 'stub.column'.
-	t.Skip(skipModelModelAPI + "; qualifyColumn is a model method — the ORM qualifies key columns internally")
-}
+	query := newRelationQuery(t)
 
-func TestModel_ForceFillMethodFillsGuardedAttributes(t *testing.T) {
-	// forceFill(['id' => 21]) bypasses guarding.
-	t.Skip(skipModelGuards + "; forceFill's bypass is what a direct assignment does")
+	// Laravel: (new EloquentModelStub)->qualifyColumn('column') === 'stub.column', and an
+	// already-qualified column is returned unchanged.
+	q := cloneRelationQuery(t, query).Model(&eloquentModelStub{})
+	ob, ok := q.(*databasegorm.OrmBuilder)
+	require.True(t, ok, "the ORM query must narrow to *databasegorm.OrmBuilder")
+
+	assert.Equal(t, "stub.column", ob.QualifyColumn("column"))
+	assert.Equal(t, "other.column", ob.QualifyColumn("other.column"))
 }
 
 func TestModel_FillingJSONAttributes(t *testing.T) {
@@ -1299,99 +906,6 @@ func TestModel_FillingJSONAttributes(t *testing.T) {
 	var loaded2 modelMetaUser
 	require.NoError(t, cloneRelationQuery(t, query).Where("id", 2).First(&loaded2))
 	require.JSONEq(t, `{"name":"foo","price":"bar","size":{"width":"baz"}}`, loaded2.Meta)
-}
-
-func TestModel_UnguardAllowsAnythingToBeSet(t *testing.T) {
-	// Model::unguard() plus guard(['*']) lets fill() assign every attribute.
-	t.Skip(skipModelGuards + "; unguard state is model-level")
-}
-
-func TestModel_UnderscorePropertiesAreNotFilled(t *testing.T) {
-	// fill(['_method' => 'PUT']) stores nothing.
-	t.Skip(skipModelGuards + "; underscore-prefixed keys are filtered by fill()")
-}
-
-func TestModel_Guarded(t *testing.T) {
-	// guard(['name', 'age']) drops those from fill() while allowing foo; strict mode throws
-	// MassAssignmentException for a dropped key.
-	t.Skip(skipModelGuards + "; MassAssignmentException has no counterpart")
-}
-
-func TestModel_GuardedWithFillableConfig(t *testing.T) {
-	// guard([]) plus fillable(['name']) lets name and age through under unguard().
-	t.Skip(skipModelGuards)
-}
-
-func TestModel_UsesOverriddenHandlerWhenDiscardingAttributes(t *testing.T) {
-	// A custom discarded-attribute violation handler receives the model and the dropped keys.
-	t.Skip(skipModelGuards + "; the discarded-attribute handler is part of that layer")
-}
-
-func TestModel_FillableOverridesGuarded(t *testing.T) {
-	// fillable(['age', 'foo']) overrides guard([]) for those keys.
-	t.Skip(skipModelGuards)
-}
-
-func TestModel_GlobalGuarded(t *testing.T) {
-	// guard(['*']) makes fill() throw MassAssignmentException naming the first key.
-	t.Skip(skipModelGuards + "; MassAssignmentException has no counterpart")
-}
-
-func TestModel_UnguardedRunsCallbackWhileBeingUnguarded(t *testing.T) {
-	// Model::unguarded(fn) runs the callback unguarded and restores the state afterwards.
-	t.Skip(skipModelGuards + "; the static unguard state machine has no counterpart")
-}
-
-func TestModel_UnguardedCallDoesNotChangeUnguardedState(t *testing.T) {
-	// As above when already unguarded.
-	t.Skip(skipModelGuards + "; the static unguard state machine has no counterpart")
-}
-
-func TestModel_UnguardedCallDoesNotChangeUnguardedStateOnException(t *testing.T) {
-	// An exception inside the callback still restores the guarded state.
-	t.Skip(skipModelGuards + "; the static unguard state machine has no counterpart")
-}
-
-func TestModel_HasOneCreatesProperRelation(t *testing.T) {
-	// Laravel asserts the qualified foreign key ('save_stub.eloquent_model_stub_id') of a
-	// default-named hasOne.
-	t.Skip(skipModelRelationIntrospection + "; the default foreign key is derived from the class name")
-}
-
-func TestModel_MorphOneCreatesProperRelation(t *testing.T) {
-	// The morph variant asserts the qualified id/type columns and getMorphClass().
-	t.Skip(skipModelRelationIntrospection + "; the morph columns are introspected off the relation object")
-}
-
-func TestModel_CorrectMorphClassIsReturned(t *testing.T) {
-	// Relation::morphMap() registration must not change the class's own morph class.
-	t.Skip(skipModelRelationIntrospection + "; morph map registration and getMorphClass()")
-}
-
-func TestModel_HasManyCreatesProperRelation(t *testing.T) {
-	// The many variant, with an explicit key ('foo') in the second half.
-	t.Skip(skipModelRelationIntrospection + "; the qualified foreign key is introspected off the relation object")
-}
-
-func TestModel_MorphManyCreatesProperRelation(t *testing.T) {
-	// As MorphOne, for morphMany.
-	t.Skip(skipModelRelationIntrospection + "; the morph columns are introspected off the relation object")
-}
-
-func TestModel_BelongsToCreatesProperRelation(t *testing.T) {
-	// belongsTo asserts getForeignKeyName() for the default and the explicit key.
-	t.Skip(skipModelRelationIntrospection + "; the foreign key name is introspected off the relation object")
-}
-
-func TestModel_MorphToCreatesProperRelation(t *testing.T) {
-	// The four morphTo shapes assert the resolved foreign key, morph type and relation name.
-	t.Skip(skipModelRelationIntrospection + "; morphTo name/type/id resolution is introspected")
-}
-
-func TestModel_BelongsToManyCreatesProperRelation(t *testing.T) {
-	// The pivot variant asserts the qualified foreign/related pivot key names and the pivot table
-	// naming.
-	t.Skip(skipModelRelationIntrospection + "; pivot keys and relation names are introspected")
 }
 
 func TestModel_RelationsWithVariedConnections(t *testing.T) {
@@ -1520,49 +1034,6 @@ func TestModel_RelationsWithVariedConnections(t *testing.T) {
 	assert.Equal(t, "different_connection_many2many", m2mDiffConn[0].Name)
 }
 
-func TestModel_ModelsAssumeTheirName(t *testing.T) {
-	// Table names are guessed by pluralizing the class name ('eloquent_model_without_table_stubs').
-	t.Skip("our ORM diverges: the Go ORM never derives a table name — a model declares TableName() — so pluralized class-name guessing has no counterpart")
-}
-
-func TestModel_TheMutatorCacheIsPopulated(t *testing.T) {
-	// getMutatedAttributes() lists the discovered mutators (list_items, password, appendable).
-	t.Skip(skipModelMutators + "; the test asserts the discovered mutator name list")
-}
-
-func TestModel_RouteKeyIsPrimaryKey(t *testing.T) {
-	// getRouteKey() returns the model's id.
-	t.Skip(skipModelModelAPI + "; route keys are part of that API")
-}
-
-func TestModel_RouteNameIsPrimaryKeyName(t *testing.T) {
-	// getRouteKeyName() is 'id'.
-	t.Skip(skipModelModelAPI + "; route keys are part of that API")
-}
-
-func TestModel_CloneModelMakesAFreshCopyOfTheModel(t *testing.T) {
-	// replicate() must clear id/exists/timestamps while keeping attributes and relations.
-	t.Skip(replicateReason)
-}
-
-func TestModel_CloneModelMakesAFreshCopyOfTheModelWhenModelHasUuidPrimaryKey(t *testing.T) {
-	t.Skip(replicateReason + "; the uuid primary key is cleared by the same rule")
-}
-
-func TestModel_CloneModelMakesAFreshCopyOfTheModelWhenModelHasUuid(t *testing.T) {
-	t.Skip(replicateReason + "; both id and the unique uuid are cleared")
-}
-
-func TestModel_CloneModelMakesAFreshCopyOfTheModelWhenModelHasUlidPrimaryKey(t *testing.T) {
-	t.Skip(replicateReason + "; the ulid primary key is cleared by the same rule")
-}
-
-func TestModel_CloneModelMakesAFreshCopyOfTheModelWhenModelHasUlid(t *testing.T) {
-	t.Skip(replicateReason + "; both id and the unique ulid are cleared")
-}
-
-const replicateReason = "our ORM diverges: there is no replicate() — copying a Go struct copies its fields verbatim, including the key and timestamps, so the corpus's key-clearing/timestamp-stripping semantics have no API"
-
 func TestModel_ModelObserversCanBeAttachedToModels(t *testing.T) {
 	query := newRelationQuery(t)
 	modelSchema(t, query)
@@ -1576,46 +1047,6 @@ func TestModel_ModelObserversCanBeAttachedToModels(t *testing.T) {
 	require.NoError(t, cloneRelationQuery(t, query).Create(&modelSimpleUser{Name: "taylor"}))
 	require.Equal(t, 1, observer.creating)
 	require.Equal(t, 1, observer.saved)
-}
-
-func TestModel_ModelObserversCanBeAttachedToModelsWithString(t *testing.T) {
-	// observe(EloquentTestObserverStub::class) registers by class-string.
-	t.Skip(skipModelPHPOnly + "; the observer is named by a class-string")
-}
-
-func TestModel_ModelObserversCanBeAttachedToModelsThroughAnArray(t *testing.T) {
-	// observe([...class-strings...]) registers each of them.
-	t.Skip(skipModelPHPOnly + "; the observers are named by an array of class-strings")
-}
-
-func TestModel_ModelObserversCanBeAttachedToModelsWithStringUsingAttribute(t *testing.T) {
-	// #[ObservedBy(Observer::class)] on the class registers the observer.
-	t.Skip(skipModelPHPOnly + "; observer registration through a PHP attribute")
-}
-
-func TestModel_ModelObserversCanBeAttachedToModelsThroughAnArrayUsingAttribute(t *testing.T) {
-	// #[ObservedBy([...])] with an array.
-	t.Skip(skipModelPHPOnly + "; observer registration through a PHP attribute array")
-}
-
-func TestModel_ModelObserversCanBeAttachedToModelsThroughAttributesOnParentClasses(t *testing.T) {
-	// Attributes on the grandparent and parent classes must all be collected.
-	t.Skip(skipModelPHPOnly + "; observer registration through inherited PHP attributes")
-}
-
-func TestModel_ThrowExceptionOnAttachingNotExistsModelObserverWithString(t *testing.T) {
-	// observe(NotExistClass::class) throws InvalidArgumentException.
-	t.Skip(skipModelPHPOnly + "; validates a class-string's existence")
-}
-
-func TestModel_ThrowExceptionOnAttachingNotExistsModelObserversThroughAnArray(t *testing.T) {
-	// As above for an array of class-strings.
-	t.Skip(skipModelPHPOnly + "; validates class-strings' existence")
-}
-
-func TestModel_ModelObserversCanBeAttachedToModelsThroughCallingObserveMethodOnlyOnce(t *testing.T) {
-	// observe([A, B]) with two observers registers both, once each.
-	t.Skip(skipModelPHPOnly + "; class-string registrations are de-duplicated by the PHP boot machinery")
 }
 
 func TestModel_WithoutEventDispatcher(t *testing.T) {
@@ -1663,99 +1094,6 @@ func TestModel_WithoutEventDispatcher(t *testing.T) {
 	require.Equal(t, 2, observer.updating)
 	require.Equal(t, 2, observer.updated)
 	require.Equal(t, 3, observer.saved)
-}
-
-const (
-	skipModelObservableEvents = "PHP-only assertion (no Go equivalent): the model's observable-event name registry (set/add/removeObservableEvents) has no counterpart — the Go ORM dispatches a fixed set of event types"
-
-	skipModelBoot = "PHP-only assertion (no Go equivalent): the Eloquent boot lifecycle (boot/unboot/whenBooted, booting on unserialize, trait initializers) has no counterpart in Go"
-
-	skipModelTouchOwners = "PHP-only assertion (no Go equivalent): the corpus mocks the touched relation object and the partner model's touchOwners() through Mockery (setTouchedRelations plus expectations on touch() and touchOwners()), a relation-object protocol the Go ORM does not expose; the touch-owner walk itself is implemented in database/gorm's save/delete paths and pinned end-to-end by the integration touching family"
-
-	skipModelNamedScopes = "our ORM diverges: query scopes are explicit funcs passed to Scopes(...) — there is no named-scope dispatch on models (scopePublished etc.)"
-
-	skipModelIs = "our ORM diverges: models are plain structs with no is()/isNot() identity comparison; identity is a database concern (key + table + connection)"
-)
-
-func TestModel_SetObservableEvents(t *testing.T) {
-	// setObservableEvents(['foo']) replaces the model's observable-event list.
-	t.Skip(skipModelObservableEvents)
-}
-
-func TestModel_AddObservableEvent(t *testing.T) {
-	// addObservableEvents('foo') appends to it.
-	t.Skip(skipModelObservableEvents)
-}
-
-func TestModel_AddMultipleObserveableEvents(t *testing.T) {
-	// addObservableEvents('foo', 'bar') appends several.
-	t.Skip(skipModelObservableEvents)
-}
-
-func TestModel_RemoveObservableEvent(t *testing.T) {
-	// removeObservableEvents('bar') removes one.
-	t.Skip(skipModelObservableEvents)
-}
-
-func TestModel_RemoveMultipleObservableEvents(t *testing.T) {
-	// removeObservableEvents('foo', 'bar') removes several.
-	t.Skip(skipModelObservableEvents)
-}
-
-func TestModel_GetModelAttributeMethodThrowsExceptionIfNotRelation(t *testing.T) {
-	// Reading $model->incorrectRelationStub throws LogicException because the method must return a
-	// relation instance.
-	t.Skip(skipModelPHPOnly + "; magic __get validates that the method returns a relation")
-}
-
-func TestModel_ModelIsBootedOnUnserialize(t *testing.T) {
-	// unserialize() boots the model class again after unboot().
-	t.Skip(skipModelBoot)
-}
-
-func TestModel_CallbacksCanBeRunAfterBootingHasFinished(t *testing.T) {
-	// whenBooted() callbacks run once the class has booted.
-	t.Skip(skipModelBoot)
-}
-
-func TestModel_BootedCallbacksAreSeparatedByClass(t *testing.T) {
-	// A child class boots independently of its parent.
-	t.Skip(skipModelBoot)
-}
-
-func TestModel_ModelsTraitIsInitialized(t *testing.T) {
-	// A trait's initializeFooBarTrait() runs on model construction.
-	t.Skip(skipModelBoot + " (trait initializers)")
-}
-
-func TestModel_AppendingOfAttributes(t *testing.T) {
-	// $appends feeds toArray() and the appended keys resolve through accessors.
-	t.Skip(skipModelToArray + "; the appends list feeds the array form")
-}
-
-func TestModel_MergeAppendsMergesAppends(t *testing.T) {
-	// mergeAppends(['bar']) adds to the appends list.
-	t.Skip(skipModelToArray + "; mergeAppends maintains the appends list")
-}
-
-func TestModel_GetMutatedAttributes(t *testing.T) {
-	// The discovered mutators follow the snake/camel setting ($snakeAttributes).
-	t.Skip(skipModelMutators + "; the test asserts the discovered mutator name list")
-}
-
-func TestModel_ReplicateCreatesANewModelInstanceWithSameAttributeValues(t *testing.T) {
-	// replicate() copies attributes while clearing id/timestamps/exists.
-	t.Skip(replicateReason)
-}
-
-func TestModel_ReplicatingEventIsFiredWhenReplicatingModel(t *testing.T) {
-	// replicate() dispatches the replicating event.
-	t.Skip(replicateReason + "; the replicating event rides on the same API")
-}
-
-func TestModel_ReplicateQuietlyCreatesANewModelInstanceWithSameAttributeValuesAndIsQuiet(t *testing.T) {
-	// replicateQuietly() skips the replicating event.
-	t.Skip(replicateReason + "; the quiet variant rides on the same API")
 }
 
 func TestModel_IncrementOnExistingModelCallsQueryAndSetsAttribute(t *testing.T) {
@@ -1829,77 +1167,6 @@ func TestModel_DecrementQuietlyOnExistingModelCallsQueryAndSetsAttributeAndIsQui
 	require.Equal(t, 1, reloaded.Category)
 }
 
-func TestModel_RelationshipTouchOwnersIsPropagated(t *testing.T) {
-	// touchOwners() walks the touched-relations list and touches each loaded owner.
-	t.Skip(skipModelTouchOwners)
-}
-
-func TestModel_RelationshipTouchOwnersIsNotPropagatedIfNoRelationshipResult(t *testing.T) {
-	// A null relation result still calls the relation object's touch(), which no-ops.
-	t.Skip(skipModelTouchOwners)
-}
-
-func TestModel_ModelAttributesAreCastedWhenPresentInCastsPropertyOrCastsMethod(t *testing.T) {
-	// int/float/string/bool/object/array/json/date/collection casts convert on assignment and in
-	// toArray().
-	t.Skip(skipModelCasts + "; the test asserts the converted attribute types and their toArray() forms")
-}
-
-func TestModel_ModelDateAttributeCastingResetsTime(t *testing.T) {
-	// The 'date' cast zeroes the time component.
-	t.Skip(skipModelCasts + "; the 'date' cast resets time")
-}
-
-func TestModel_ModelAttributeCastingPreservesNull(t *testing.T) {
-	// Every cast passes null through.
-	t.Skip(skipModelCasts + "; null passes through every cast")
-}
-
-func TestModel_ModelAttributeCastingFailsOnUnencodableData(t *testing.T) {
-	// Unencodable data raises JsonEncodingException naming the attribute.
-	t.Skip(skipModelCasts + "; JsonEncodingException on unencodable JSON")
-}
-
-func TestModel_ModelJsonCastingFailsOnUnencodableData(t *testing.T) {
-	// Same for the json cast.
-	t.Skip(skipModelCasts + "; JsonEncodingException on unencodable JSON")
-}
-
-func TestModel_ModelAttributeCastingFailsOnUnencodableDataWithUnicode(t *testing.T) {
-	// Same through the json:unicode option.
-	t.Skip(skipModelCasts + "; JsonEncodingException on unencodable JSON")
-}
-
-func TestModel_JsonCastingRespectsUnicodeOption(t *testing.T) {
-	// json escapes non-ASCII; json:unicode keeps it literal.
-	t.Skip(skipModelCasts + "; the json:unicode option controls escaping")
-}
-
-func TestModel_ModelAttributeCastingWithFloats(t *testing.T) {
-	// 'Infinity'/'-Infinity'/'NaN' strings and float values convert through the float cast.
-	t.Skip(skipModelCasts + "; float cast special-value handling")
-}
-
-func TestModel_ModelAttributeCastingWithArrays(t *testing.T) {
-	// An array assigned to AsEnumArrayObject becomes an ArrayObject of enum cases.
-	t.Skip(skipModelCasts + "; the cast builds an ArrayObject of PHP enums")
-}
-
-func TestModel_MergeCastsMergesCasts(t *testing.T) {
-	// mergeCasts(['foo' => 'date']) adds to the casts.
-	t.Skip(skipModelCasts + "; mergeCasts maintains the cast list")
-}
-
-func TestModel_MergeCastsMergesCastsUsingArrays(t *testing.T) {
-	// The array form ['MyClass', 'myArgumentA'] normalizes to 'MyClass:myArgumentA'.
-	t.Skip(skipModelCasts + "; the array cast syntax normalizes to Class:args")
-}
-
-func TestModel_UnsetCastAttributes(t *testing.T) {
-	// unset($model->asToObjectCast) removes the attribute from the bag.
-	t.Skip(skipModelAttributeBag + "; unset() removes a cast attribute from the bag")
-}
-
 func TestModel_UpdatingNonExistentModelFails(t *testing.T) {
 	query := newRelationQuery(t)
 	modelSchema(t, query)
@@ -1916,16 +1183,6 @@ func TestModel_UpdatingNonExistentModelFails(t *testing.T) {
 	require.Len(t, reloaded, 2)
 	require.Equal(t, "a", reloaded[0].Name)
 	require.Equal(t, "b", reloaded[1].Name)
-}
-
-func TestModel_IssetBehavesCorrectlyWithAttributesAndRelationships(t *testing.T) {
-	// isset($model->nonexistent) is false; a set attribute or relation is true.
-	t.Skip(skipModelAttributeBag + "; the test uses isset() over the bag")
-}
-
-func TestModel_NonExistingAttributeWithInternalMethodNameDoesntCallMethod(t *testing.T) {
-	// A missing attribute named like a model method must not invoke the method.
-	t.Skip(skipModelPHPOnly + "; magic __get must not call model methods")
 }
 
 func TestModel_IntKeyTypePreserved(t *testing.T) {
@@ -1967,41 +1224,6 @@ func TestModel_StringKeyTypePreserved(t *testing.T) {
 	require.Equal(t, "n", reloaded.Name)
 }
 
-func TestModel_ScopesMethod(t *testing.T) {
-	// scopes([...]) resolves named scopes on the model and records the calls on $scopesCalled.
-	t.Skip(skipModelNamedScopes)
-}
-
-func TestModel_ScopesMethodWithString(t *testing.T) {
-	// scopes('published') is the single-name form.
-	t.Skip(skipModelNamedScopes)
-}
-
-func TestModel_IsWithNull(t *testing.T) {
-	// is(null) is false.
-	t.Skip(skipModelIs)
-}
-
-func TestModel_IsWithTheSameModelInstance(t *testing.T) {
-	// Two models with the same key are "the same".
-	t.Skip(skipModelIs)
-}
-
-func TestModel_IsWithAnotherModelInstance(t *testing.T) {
-	// Different keys are not.
-	t.Skip(skipModelIs)
-}
-
-func TestModel_IsWithAnotherTable(t *testing.T) {
-	// Same key but a different table is not.
-	t.Skip(skipModelIs + "; the table participates in identity")
-}
-
-func TestModel_IsWithAnotherConnection(t *testing.T) {
-	// Same key but a different connection is not.
-	t.Skip(skipModelIs + "; the connection participates in identity")
-}
-
 func TestModel_WithoutTouchingCallback(t *testing.T) {
 	// EloquentModelStub::withoutTouching(callback) runs the callback; the Go scope is the
 	// process-wide registry on databaseorm (WithoutTouching), and while it is open the base
@@ -2033,43 +1255,6 @@ func TestModel_WithoutTouchingOnCallback(t *testing.T) {
 
 	assert.True(t, called)
 	assert.False(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
-}
-
-func TestModel_ThrowsWhenAccessingMissingAttributes(t *testing.T) {
-	// With preventAccessingMissingAttributes(), reading a missing attribute raises
-	// MissingAttributeException.
-	t.Skip(skipModelMissingAttributes + "; preventAccessingMissingAttributes mode")
-}
-
-func TestModel_ThrowsWhenAccessingMissingAttributesWhichArePrimitiveCasts(t *testing.T) {
-	// Primitive-cast and enum attributes count as missing until present; castable/accessor-backed
-	// attributes do not.
-	t.Skip(skipModelMissingAttributes + "; the primitive-cast variant of the mode")
-}
-
-func TestModel_UsesOverriddenHandlerWhenAccessingMissingAttributes(t *testing.T) {
-	// A custom missing-attribute violation handler receives the model and the key.
-	t.Skip(skipModelMissingAttributes + "; the violation-handler override")
-}
-
-func TestModel_DoesntThrowWhenAccessingMissingAttributesOnModelThatIsNotSaved(t *testing.T) {
-	// The mode is skipped for models that are not saved.
-	t.Skip(skipModelMissingAttributes + "; unsaved models are exempt")
-}
-
-func TestModel_DoesntThrowWhenAccessingMissingAttributesOnModelThatWasRecentlyCreated(t *testing.T) {
-	// As above for recently created models.
-	t.Skip(skipModelMissingAttributes + "; recently created models are exempt")
-}
-
-func TestModel_DoesntThrowWhenAssigningMissingAttributes(t *testing.T) {
-	// Assigning a missing attribute is allowed under the mode.
-	t.Skip(skipModelMissingAttributes + "; assignment is exempt")
-}
-
-func TestModel_DoesntThrowWhenTestingMissingAttributes(t *testing.T) {
-	// isset() on a missing attribute is false, not an exception.
-	t.Skip(skipModelMissingAttributes + "; isset() is exempt")
 }
 
 func TestModel_TouchingModelWithTimestamps(t *testing.T) {
@@ -2134,99 +1319,4 @@ func modelAssertTouchRunsNoStatement(t *testing.T, query contractsorm.Query, mod
 	require.NotNil(t, res)
 	assert.Zero(t, res.RowsAffected)
 	assert.Empty(t, databasedb.GetQueryLog(ctx), "a touch on a model without an updated-at column runs no statement")
-}
-
-func TestModel_GetOriginalCastsAttributes(t *testing.T) {
-	// getOriginal() returns the cast original values after mutations.
-	t.Skip(skipModelCasts + "; and getOriginal itself has no Go form: " + skipModelDirty)
-}
-
-func TestModel_CastsMethodHasPriorityOverCastsProperty(t *testing.T) {
-	// casts() wins over $casts for the same attribute.
-	t.Skip(skipModelCasts + "; the casts() method / $casts property priority")
-}
-
-func TestModel_CastsMethodIsTakenInConsiderationOnSerialization(t *testing.T) {
-	// The casts survive serialize/unserialize.
-	t.Skip(skipModelCasts + "; the test serializes the model and reads a cast attribute back")
-}
-
-func TestModel_CastOnArrayFormatWithOneElement(t *testing.T) {
-	// The one-element array cast form [AsCollection::class] still casts.
-	t.Skip(skipModelCasts + "; the single-element array cast form")
-}
-
-func TestModel_UsingStringableObjectCastUsesStringRepresentation(t *testing.T) {
-	// A Stringable cast object used directly in $casts stringifies into the cast name.
-	t.Skip(skipModelCasts + "; Stringable cast objects")
-}
-
-func TestModel_MergeingStringableObjectCastUSesStringRepresentation(t *testing.T) {
-	// The same through mergeCasts.
-	t.Skip(skipModelCasts + "; Stringable cast objects")
-}
-
-func TestModel_UsingPlainObjectAsCastThrowsException(t *testing.T) {
-	// A plain object as a cast raises InvalidArgumentException.
-	t.Skip(skipModelCasts + "; non-Stringable cast objects are rejected")
-}
-
-func TestModel_UnsavedModel(t *testing.T) {
-	// An inbound-only cast ('Uppercase') uppercases on assignment.
-	t.Skip(skipModelCasts + "; inbound-only cast on assignment")
-}
-
-func TestModel_DiscardChanges(t *testing.T) {
-	// discardChanges() resets the model to its original attributes.
-	t.Skip(skipModelDirty + "; discardChanges() resets the attribute bag")
-}
-
-func TestModel_DiscardChangesWithCasts(t *testing.T) {
-	// discardChanges() also resets castable/accessor-derived values.
-	t.Skip(skipModelCasts + "; discardChanges() resets cast-derived values")
-}
-
-func TestModel_HasAttribute(t *testing.T) {
-	// hasAttribute() reports bag attributes, appended names and relation names.
-	t.Skip(skipModelAttributeBag + "; the test asserts hasAttribute() over bag/appends/relations")
-}
-
-func TestModel_ModelToJsonSucceedsWithPriorErrors(t *testing.T) {
-	// toJson(JSON_THROW_ON_ERROR) succeeds even after a prior json_last_error.
-	t.Skip(skipModelToArray + "; toJson with JSON_THROW_ON_ERROR")
-}
-
-func TestModel_ModelToPrettyJson(t *testing.T) {
-	// toPrettyJson() pretty-prints and honours JSON_NUMERIC_CHECK.
-	t.Skip(skipModelToArray + "; toPrettyJson formatting")
-}
-
-func TestModel_FillableWithMutators(t *testing.T) {
-	// fill() routes full_name/full_address through their mutators into the underlying attributes.
-	t.Skip(skipModelGuards + " and " + skipModelMutators)
-}
-
-func TestModel_GuardedWithMutators(t *testing.T) {
-	// As above with a guarded key.
-	t.Skip(skipModelGuards + " and " + skipModelMutators)
-}
-
-func TestModel_CollectedByAttribute(t *testing.T) {
-	// #[CollectedBy(CustomCollection::class)] makes newCollection() return that collection.
-	t.Skip(skipModelPHPOnly + "; custom collections are declared through a PHP attribute")
-}
-
-func TestModel_UseFactoryAttribute(t *testing.T) {
-	// #[UseFactory(...)] wires a factory class; factory()->make([...]) builds a model.
-	t.Skip(skipModelPHPOnly + "; factories are declared through a PHP attribute")
-}
-
-func TestModel_UseCustomBuilderWithUseEloquentBuilderAttribute(t *testing.T) {
-	// #[UseEloquentBuilder(CustomBuilder::class)] swaps the builder class.
-	t.Skip(skipModelPHPOnly + "; the builder class is introspected")
-}
-
-func TestModel_DefaultBuilderIsUsedWhenUseEloquentBuilderAttributeIsNotPresent(t *testing.T) {
-	// Without the attribute the default builder is used.
-	t.Skip(skipModelPHPOnly + "; the builder class is introspected")
 }

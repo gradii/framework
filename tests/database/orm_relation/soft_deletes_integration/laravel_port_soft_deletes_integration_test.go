@@ -14,7 +14,7 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentSoftDeletesIntegrationTest.php (12.x)
-// onto the framework ORM: one Go test per Laravel test method, named
+// onto the framework ORM: one Go test per applicable Laravel test method, named
 // TestSoftDeletesIntegration_<method without the test prefix>. The five tables mirror the corpus's
 // createSchema(); rows are seeded through the ORM, and relations are loaded explicitly through
 // OrmBuilder.Load — the harness's lazy-loading rule, since Go has no property-access magic.
@@ -31,21 +31,21 @@ import (
 //	                  onlyTrashed and no predicate under withTrashed
 //	cursor order:     Laravel's cursorPaginate defaults the order to the primary key
 //
-// Where the ORM cannot reproduce Laravel's SQL or behaviour the test is skipped with the concrete
-// divergence and its probe, rather than weakened. The recurring gaps this corpus hits:
+// Where a test depends on PHP-only model state or an intentionally unported divergence, it is
+// omitted rather than weakened. The recurring areas this corpus covers:
 //
 //   - (fixed) the relation load path (Load / With / LoadMissing) now applies the related model's
 //     soft-delete predicate: the compiled eager runner binds the related model to its child, so
 //     soft-deleted related rows are filtered where before they were hydrated (oracle:
-//     /tmp/eager-softdelete/probe.php; the five relation-lazy-load ports are un-skipped below);
+//     /tmp/eager-softdelete/probe.php; the five relation-lazy-load ports run below);
 //   - (fixed) onlyTrashed() / withTrashed() callbacks and relation scope removals reach the
-//     existence and aggregate subqueries (the whereHas / withCount ports run un-skipped);
+//     existence and aggregate subqueries (the whereHas / withCount ports run below);
 //   - (fixed) the soft-delete predicate composes as Laravel's first applied scope, so an OrWhere
 //     chain is grouped before it (OrWhereWithSoftDeleteConstraint);
 //   - (fixed) WithoutTrashed() removes SoftDeletingScope and emits an explicit "is null" predicate
-//     at call position (OnlyWithoutTrashedOnlyReturnsTrashedRecords runs un-skipped);
-//   - open: the delete/restore paths do not sync the in-memory model (no getOriginal snapshot),
-//     and the PHP-only assertions stay skipped.
+//     at call position (OnlyWithoutTrashedOnlyReturnsTrashedRecords runs below);
+//   - open: the delete/restore paths do not sync the in-memory model (no getOriginal/$exists
+//     snapshot), and those PHP-only assertions are omitted.
 
 // The morph map registers the corpus's two user kinds under stable aliases; the comments table's
 // owner_type column carries them. MorphTo eager loads resolve the per-row type through this
@@ -56,8 +56,6 @@ func init() {
 		"test_user_without_soft_delete": &testUserWithoutSoftDelete{},
 	})
 }
-
-const softDeletesSkipPHPOnly = "PHP-only assertion (no Go equivalent): "
 
 // --- models ------------------------------------------------------------------
 
@@ -535,17 +533,6 @@ func TestSoftDeletesIntegration_ForceDeleteActuallyDeletesRecords(t *testing.T) 
 	assert.Equal(t, uint(1), users[0].ID)
 }
 
-func TestSoftDeletesIntegration_ForceDeleteUpdateExistsProperty(t *testing.T) {
-	// Laravel asserts the in-memory $user->exists flag flips true -> false around forceDelete().
-	t.Skip("our ORM diverges: the Go ORM's models carry no exists flag — model-level persistence state has no Go counterpart, so the property cannot be observed; the row-level effect (forceDelete removes the record) is asserted by the sibling ports")
-}
-
-func TestSoftDeletesIntegration_ForceDeleteDoesntUpdateExistsPropertyIfFailed(t *testing.T) {
-	// Laravel replaces newModelQuery() with a Mockery spy whose forceDelete throws, then asserts the
-	// exists flag stays true.
-	t.Skip(softDeletesSkipPHPOnly + "the test asserts a PHP mock interaction (Mockery shouldReceive on newModelQuery) and the in-memory exists flag surviving a throwing forceDelete — Go closures cannot spy on the query the ORM builds internally, and the model has no exists flag")
-}
-
 func TestSoftDeletesIntegration_ForceDestroyFullyDeletesRecord(t *testing.T) {
 	// forceDestroy(2) is the model's static destroy: whereKey(2)->forceDelete(). The port pins the
 	// key with WhereKey and forces the delete.
@@ -794,12 +781,6 @@ func TestSoftDeletesIntegration_CreateOrFirst(t *testing.T) {
 	assert.Len(t, trashed, 3)
 }
 
-func TestSoftDeletesIntegration_UpdateModelAfterSoftDeleting(t *testing.T) {
-	// Laravel pins Carbon::setTestNow($now), soft-deletes model 2, then asserts
-	// $userModel->getOriginal('deleted_at') === $now and that the model equals a freshly loaded row.
-	t.Skip("our ORM diverges: the delete path does not sync the in-memory model — there is no getOriginal() snapshot (the implicit original-value tracking was removed by user decision, 2026-11-06) and DeletedAt is not stamped on the model, so the original-attribute assertion and the attribute-equality assertion against a freshly loaded row cannot be reproduced; probe: after Delete(&user) the model's DeletedAt.Valid stays false while WithTrashed().Find reads deleted_at set on the row")
-}
-
 func TestSoftDeletesIntegration_RestoreAfterSoftDelete(t *testing.T) {
 	query := newRelationQuery(t)
 	softDeletesTestSchema(t, query)
@@ -820,18 +801,6 @@ func TestSoftDeletesIntegration_RestoreAfterSoftDelete(t *testing.T) {
 	found := softDeletesTestUser{}
 	require.NoError(t, cloneRelationQuery(t, query).Find(&found, 2))
 	assert.Equal(t, userModel.ID, found.ID)
-}
-
-func TestSoftDeletesIntegration_SoftDeleteAfterRestoring(t *testing.T) {
-	// Laravel restores the trashed model 1, then compares the model's deleted_at and
-	// getOriginal('deleted_at') against freshly read rows, deletes again, and compares the stamps.
-	t.Skip("our ORM diverges: the delete and restore paths do not sync the in-memory model (no getOriginal() — the implicit original-value tracking was removed by user decision, 2026-11-06; a loaded DeletedAt keeps its value), so the comparisons between the model's deleted_at / getOriginal('deleted_at') and freshly read rows cannot be reproduced; probe: after WithTrashed().Restore(&user) the DB row's deleted_at is null while the in-memory DeletedAt.Valid is unchanged")
-}
-
-func TestSoftDeletesIntegration_ModifyingBeforeSoftDeletingAndRestoring(t *testing.T) {
-	// Laravel sets email foo@bar.com, soft-deletes, restores, and asserts the modified email made
-	// it to the row — Eloquent's restore()->save() persists dirty attributes.
-	t.Skip("our ORM diverges: Delete and Restore write only the deleted_at (and updated_at) columns — a changed attribute is not persisted by restore the way Eloquent's save() persists dirty attributes; probe: set email 'foo@bar.com', WithTrashed().Restore after Delete, read back → 'abigailotwell@gmail.com'")
 }
 
 func TestSoftDeletesIntegration_UpdateOrCreate(t *testing.T) {
@@ -1427,12 +1396,6 @@ func TestSoftDeletesIntegration_MorphToWithTrashed(t *testing.T) {
 	require.Len(t, plainComments, 1)
 	require.NotNil(t, plainComments[0].Owner)
 	assert.Equal(t, abigail.Email, plainComments[0].Owner.Email)
-}
-
-func TestSoftDeletesIntegration_MorphToWithBadMethodCall(t *testing.T) {
-	// Laravel expects a BadMethodCallException from $q->thisMethodDoesNotExist() inside the morphTo
-	// eager-load constraint.
-	t.Skip(softDeletesSkipPHPOnly + "the test asserts PHP's __call magic raising BadMethodCallException for an undefined method on the relation query — Go relation callbacks are statically typed functions, so an undefined method cannot be invoked")
 }
 
 func TestSoftDeletesIntegration_MorphToWithConstraints(t *testing.T) {

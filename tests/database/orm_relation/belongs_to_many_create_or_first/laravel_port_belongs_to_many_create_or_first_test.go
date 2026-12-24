@@ -14,7 +14,7 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentBelongsToManyCreateOrFirstTest.php
-// (12.x) onto the framework ORM: one Go test per Laravel test method, named
+// (12.x) onto the framework ORM: one Go test per applicable Laravel test method, named
 // TestBelongsToManyCreateOrFirst_<method without the test prefix>.
 //
 // The corpus drives a Mockery-mocked connection (whose insert / select / update expectations pin
@@ -22,8 +22,8 @@ import (
 // pin the delegation). None of its tests run against a real database. The port therefore runs
 // every scenario against the harness sqlite database through the relation writers (Query.Relation
 // - the Go BelongsToMany write surface), pinning each statement the corpus's expectations describe;
-// the two scenarios whose assertion is the method call itself stay skipped as PHP-only, with fresh
-// oracle output in their reasons. Every SQL string the corpus pins was measured with the oracle
+// the two scenarios whose assertion is the Mockery partial method call itself are omitted as
+// PHP-only. Every SQL string the corpus pins was measured with the oracle
 // (.claude/laravel-oracle/oracle.php against illuminate/database v12.55.1), not recalled:
 //
 //   - pivot-joined relation read (firstOrCreate's relation-scoped first(), createOrFirst's final
@@ -268,21 +268,6 @@ func TestBelongsToManyCreateOrFirst_FirstOrCreateMethodRetrievesExistingRelatedA
 	assert.Equal(t, int64(1), belongsToManyCreateOrFirstCount(t, query), "the attach must not insert a related row")
 }
 
-func TestBelongsToManyCreateOrFirst_FirstOrCreateMethodFallsBackToCreateOrFirst(t *testing.T) {
-	// Laravel: an anonymous subclass swaps the relation for a Mockery partial mock whose
-	// createOrFirst is stubbed to return a canned instance, then asserts firstOrCreate calls it
-	// with (['attr' => 'foo'], ['val' => 'bar'], [], true).
-	t.Skip("PHP-only assertion (no Go equivalent): the assertion is the method call itself - a Mockery partial's createOrFirst expectation over a canned return value, not a database outcome; Go has no partial-mock relation objects. The fallback the corpus pins now exists and is exercised for real: the writer's FirstOrCreate funnels a double miss into CreateOrFirst (database/gorm/relation_writes.go, the m2m branch), and TestBelongsToManyCreateOrFirst_CreateOrFirstMethodCreatesNewRelated pins the same insert + attach statements against sqlite (oracle v12.55.1, executed: `insert into \"related_table\" (\"attr\", \"val\", \"updated_at\", \"created_at\") values (?, ?, ?, ?)`; `insert into \"pivot_table\" (\"related_id\", \"source_id\") values (?, ?)`)")
-}
-
-func TestBelongsToManyCreateOrFirst_UpdateOrCreateMethodCreatesNewRelated(t *testing.T) {
-	// Laravel: the same anonymous subclass stubs the relation's firstOrCreate to return a canned
-	// instance with wasRecentlyCreated = true, then asserts updateOrCreate calls it with
-	// (['attr' => 'foo'], ['val' => 'baz'], [], true) and returns the stub unchanged (val stays
-	// 'bar').
-	t.Skip("PHP-only assertion (no Go equivalent): the assertion is the firstOrCreate method-call expectation on a Mockery partial plus the stub's canned return value - val stays 'bar' although the values carry 'baz', because the stub's wasRecentlyCreated = true skips the fill/save - not a database outcome; Go has no partial-mock relation objects. The branch itself is real now: the writer's UpdateOrCreate m2m arm is Laravel's firstOrCreate + conditional fill/save (database/gorm/relation_writes.go firstOrCreateMany2Many), and TestBelongsToManyCreateOrFirst_UpdateOrCreateMethodCreatesNewRelatedAndAttaches pins the fresh-create outcome against sqlite (oracle v12.55.1, executed, /tmp/followup-uo-m2m/probe.php updateOrCreate.miss: related insert + pivot insert, wasRecentlyCreated = true, no update)")
-}
-
 func TestBelongsToManyCreateOrFirst_UpdateOrCreateMethodUpdatesExistingRelated(t *testing.T) {
 	now := freezeBelongsToManyCreateOrFirstClock(t)
 	query := newRelationQuery(t)
@@ -386,7 +371,7 @@ func TestBelongsToManyCreateOrFirst_UpdateOrCreateMethodCreatesNewRelatedAndAtta
 	// "2023-01-01 00:00:00"]) and the pivot row (probe: `insert into "pivot_table" ("related_id",
 	// "source_id") values (?, ?)`); wasRecentlyCreated = true skips the fill/save - no update
 	// follows - and pivot=(no pivot loaded). The corpus's own testUpdateOrCreateMethodCreatesNewRelated
-	// pins this branch through a Mockery partial (kept skipped above); this is its real-database
+	// pins this branch through a Mockery partial (omitted as PHP-only); this is its real-database
 	// counterpart.
 	source := &belongsToManyCreateOrFirstSource{ID: 123}
 	var created belongsToManyCreateOrFirstRelated

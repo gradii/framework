@@ -1,28 +1,31 @@
 package belongs_to
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasedb "github.com/gradii/framework/database/db"
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentBelongsToTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestBelongsTo_<method without the
-// test prefix>. The corpus drives one BelongsTo($builder, $parent, 'foreign_key', 'id',
-// 'relation') whose builder answers `where "relation"."id" = 'foreign.value'`; almost every test
-// pins that arrangement through Mockery, so the ports fall into three groups:
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestBelongsTo_<method without the test prefix>. The corpus drives one BelongsTo($builder,
+// $parent, 'foreign_key', 'id', 'relation') whose builder answers
+// `where "relation"."id" = 'foreign.value'`; almost every test pins that arrangement through
+// Mockery, so the ports fall into three groups:
 //
 //   - The real FK writes — associate by model, associate by id, dissociate — run against the
 //     harness sqlite database through Query.Relation(parent, "Owner"), the Go relation writer.
 //   - testModelsAreProperlyMatchedToParents becomes an eager load: the corpus's four parents and
 //     four results turn into rows, and With("Owner") runs the match by dictionary key.
-//   - Mock-interaction tests (addEagerConstraints' whereIntegerInRaw / whereIn call shapes, and
-//     initRelation's setRelation) stay skipped with "PHP-only assertion (no Go equivalent)"; the
-//     is / isNot predicates now run against the relation object (typed stubs carry the corpus's
-//     string keys and mocked tables/connections).
+//   - PHP-only mock-interaction tests (BackedEnum key casting in addEagerConstraints and
+//     initRelation's setRelation) have no Go equivalent and are omitted; the is / isNot predicates
+//     now run against the relation object (typed stubs carry the corpus's string keys and mocked
+//     tables/connections).
 //   - The three withDefault tests run real assertions against orm.BelongsTo.WithDefault: a missing
 //     owner (or a null foreign key) loads a fresh related instance, the closure / array variants
 //     fill it, and a matched row still wins. Pinned by execution with the oracle
@@ -138,6 +141,68 @@ func (belongsToArrayDefaultParent) TableName() string { return "parents" }
 func (belongsToArrayDefaultParent) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Owner": contractsorm.BelongsTo{Related: &belongsToRelation{}, ForeignKey: "foreign_key", OwnerKey: "id", WithDefault: map[string]any{"name": "taylor"}},
+	}
+}
+
+// belongsToStringOwnerRelation ports a related model whose key type is string ($keyType = 'string').
+type belongsToStringOwnerRelation struct {
+	ID   string `gorm:"column:id;primaryKey"`
+	Name string `gorm:"column:name"`
+}
+
+func (belongsToStringOwnerRelation) TableName() string { return "string_relation" }
+
+// belongsToNullableStringFkParent ports MissingEloquentBelongsToModelStub against a string-keyed
+// related model when the foreign key column is NULL.
+type belongsToNullableStringFkParent struct {
+	ID         uint64                        `gorm:"column:id;primaryKey;autoIncrement"`
+	ForeignKey *string                       `gorm:"column:foreign_key"`
+	Owner      *belongsToStringOwnerRelation `gorm:"-"`
+}
+
+func (belongsToNullableStringFkParent) TableName() string { return "string_fk_parents" }
+
+func (belongsToNullableStringFkParent) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Owner": contractsorm.BelongsTo{Related: &belongsToStringOwnerRelation{}, ForeignKey: "foreign_key", OwnerKey: "id"},
+	}
+}
+
+// belongsToEmptyStringFkParent ports a value-typed string foreign key carrying empty "" values.
+type belongsToEmptyStringFkParent struct {
+	ID         uint64                        `gorm:"column:id;primaryKey;autoIncrement"`
+	ForeignKey string                        `gorm:"column:foreign_key"`
+	Owner      *belongsToStringOwnerRelation `gorm:"-"`
+}
+
+func (belongsToEmptyStringFkParent) TableName() string { return "string_fk_parents" }
+
+func (belongsToEmptyStringFkParent) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Owner": contractsorm.BelongsTo{Related: &belongsToStringOwnerRelation{}, ForeignKey: "foreign_key", OwnerKey: "id"},
+	}
+}
+
+// belongsToNonIncrementingRelation ports a related model with $incrementing = false.
+type belongsToNonIncrementingRelation struct {
+	ID   uint64 `gorm:"column:id;primaryKey;autoIncrement:false"`
+	Name string `gorm:"column:name"`
+}
+
+func (belongsToNonIncrementingRelation) TableName() string { return "non_inc_relation" }
+
+// belongsToNonIncrementingParent holds nullable foreign keys pointing at belongsToNonIncrementingRelation.
+type belongsToNonIncrementingParent struct {
+	ID         uint64                            `gorm:"column:id;primaryKey;autoIncrement"`
+	ForeignKey *uint64                           `gorm:"column:foreign_key"`
+	Owner      *belongsToNonIncrementingRelation `gorm:"-"`
+}
+
+func (belongsToNonIncrementingParent) TableName() string { return "parents" }
+
+func (belongsToNonIncrementingParent) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Owner": contractsorm.BelongsTo{Related: &belongsToNonIncrementingRelation{}, ForeignKey: "foreign_key", OwnerKey: "id"},
 	}
 }
 
@@ -259,31 +324,92 @@ func TestBelongsTo_BelongsToWithArrayDefault(t *testing.T) {
 }
 
 func TestBelongsTo_EagerConstraintsAreProperlyAdded(t *testing.T) {
-	// Laravel pins, through a mocked builder, one whereIntegerInRaw('relation.id',
-	// ['foreign.value', 'foreign.value.two']) call built from the parents' distinct non-null
-	// foreign keys. Oracle: the real call casts each key with (int) and renders
-	// `select * from "relation" where "relation"."id" in (0, 0)`.
-	t.Skip("PHP-only assertion (no Go equivalent): a mocked builder pins the parents' distinct non-null foreign keys into one whereIntegerInRaw('relation.id', ['foreign.value', 'foreign.value.two']) call; the Go eager loader compiles its IN clause internally (oracle: `... in (0, 0)`)")
+	query := newRelationQuery(t)
+	belongsToSchema(t, query)
+
+	owner1, owner2 := belongsToSeedOwners(t, query)
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToRelation{ID: 3, Name: "unreferenced"}))
+
+	// Laravel's addEagerConstraints collects the parents' distinct non-null foreign keys — two
+	// parents sharing owner1, one pointing at owner2, and one carrying a NULL foreign key — into
+	// a single IN query on "relation"."id", then matches each owner back onto its parents.
+	fk1 := owner1.ID
+	fk2 := owner2.ID
+	for i, fk := range []*uint64{&fk1, &fk1, &fk2, nil} {
+		require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{
+			ID:         uint64(i + 1),
+			ForeignKey: fk,
+		}))
+	}
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []belongsToParent
+	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	require.Len(t, found, 4)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2, "the parent read and one deduplicated eager read")
+	assert.Equal(t, `select * from "relation" where "relation"."id" in (1, 2)`, logs[1].Query)
+
+	require.NotNil(t, found[0].Owner)
+	assert.Equal(t, owner1.ID, found[0].Owner.ID)
+	assert.Equal(t, "first", found[0].Owner.Name)
+
+	require.NotNil(t, found[1].Owner)
+	assert.Equal(t, owner1.ID, found[1].Owner.ID)
+	assert.Equal(t, "first", found[1].Owner.Name)
+
+	require.NotNil(t, found[2].Owner)
+	assert.Equal(t, owner2.ID, found[2].Owner.ID)
+	assert.Equal(t, "second", found[2].Owner.Name)
+
+	assert.Nil(t, found[3].Owner, "a NULL foreign key must remain unmatched")
 }
 
 func TestBelongsTo_IdsInEagerConstraintsCanBeZero(t *testing.T) {
-	// Laravel pins, through a mocked builder, whereIntegerInRaw('relation.id',
-	// [0, 'foreign.value']): an integer zero foreign key stays in the key list. Oracle: the real
-	// call renders `select * from "relation" where "relation"."id" in (0, 0)`.
-	t.Skip("PHP-only assertion (no Go equivalent): a mocked builder pins that an integer zero foreign key stays in the eager key list - whereIntegerInRaw('relation.id', [0, 'foreign.value']); the Go loader builds the same IN clause with no observable seam")
-}
+	query := newRelationQuery(t)
+	belongsToSchema(t, query)
 
-func TestBelongsTo_IdsInEagerConstraintsCanBeBackedEnum(t *testing.T) {
-	// Laravel pins, through a mocked builder, whereIntegerInRaw('relation.id',
-	// [5, 'foreign.value']): a BackedEnum-cast foreign key contributes its value. Oracle: the real
-	// call renders `select * from "relation" where "relation"."id" in (5, 0)`.
-	t.Skip("PHP-only assertion (no Go equivalent): a mocked builder pins that a BackedEnum-cast foreign key contributes its value (5) to the eager key list - whereIntegerInRaw('relation.id', [5, 'foreign.value']); Go models have no attribute casts and the call is mock-only")
-}
+	// Seed an id=0 related row alongside id=1 so an integer 0 foreign key can match a real owner.
+	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToRelation{}).Create(map[string]any{
+		"id":   uint64(0),
+		"name": "zero",
+	}))
+	owner1 := belongsToRelation{ID: 1, Name: "first"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&owner1))
 
-func TestBelongsTo_RelationIsProperlyInitialized(t *testing.T) {
-	// Laravel: initRelation([$model], 'foo') must call setRelation('foo', null) on every model
-	// (the relation has no default) and return the models.
-	t.Skip("PHP-only assertion (no Go equivalent): asserts initRelation seeds each model's relation slot with the relation's default (null here) via setRelation and returns the models; the Go eager loader initializes relation fields internally and exposes no initRelation call")
+	// Laravel: a non-null integer 0 foreign key stays in the eager key list ([0, 1]), whereas a
+	// NULL foreign key is excluded and never matches id=0.
+	fk0 := uint64(0)
+	fk1 := uint64(1)
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 1, ForeignKey: &fk0}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 2, ForeignKey: &fk1}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 3, ForeignKey: nil}))
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []belongsToParent
+	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	require.Len(t, found, 3)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2, "the parent read and the eager read including 0")
+	assert.Equal(t, `select * from "relation" where "relation"."id" in (0, 1)`, logs[1].Query)
+
+	require.NotNil(t, found[0].Owner, "non-null integer 0 FK must load the id=0 owner")
+	assert.Equal(t, uint64(0), found[0].Owner.ID)
+	assert.Equal(t, "zero", found[0].Owner.Name)
+
+	require.NotNil(t, found[1].Owner)
+	assert.Equal(t, uint64(1), found[1].Owner.ID)
+	assert.Equal(t, "first", found[1].Owner.Name)
+
+	assert.Nil(t, found[2].Owner, "NULL FK must not match the id=0 related row")
 }
 
 func TestBelongsTo_ModelsAreProperlyMatchedToParents(t *testing.T) {
@@ -397,23 +523,94 @@ func TestBelongsTo_AssociateMethodSetsForeignKeyOnModelById(t *testing.T) {
 }
 
 func TestBelongsTo_DefaultEagerConstraintsWhenIncrementing(t *testing.T) {
-	// Laravel pins, via a mocked builder, whereIntegerInRaw('relation.id', []) for parents whose
-	// foreign keys are all null, when the related model auto-increments with an int key. Oracle:
-	// the real call renders `select * from "relation" where 0 = 1`.
-	t.Skip("PHP-only assertion (no Go equivalent): a mocked builder pins an all-null key set to whereIntegerInRaw('relation.id', []) for an int-keyed related model; the Go loader compiles the empty IN internally (oracle: `where 0 = 1`)")
+	query := newRelationQuery(t)
+	belongsToSchema(t, query)
+	belongsToSeedOwners(t, query)
+
+	// Two parents with NULL foreign keys against an incrementing integer-keyed related model:
+	// eager loading executes no invalid/unmatched related hit and leaves every Owner nil.
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 1, ForeignKey: nil}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 2, ForeignKey: nil}))
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []belongsToParent
+	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	require.Len(t, found, 2)
+	assert.Nil(t, found[0].Owner)
+	assert.Nil(t, found[1].Owner)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 1, "all-null foreign keys must not issue a related table hit")
 }
 
 func TestBelongsTo_DefaultEagerConstraintsWhenIncrementingAndNonIntKeyType(t *testing.T) {
-	// Laravel pins, via a mocked builder, whereIn('relation.id', []) — the whereIn branch, not
-	// whereIntegerInRaw — for an all-null key set when the related model's key type is not int.
-	// Oracle: the real call renders `select * from "relation" where 0 = 1`.
-	t.Skip("PHP-only assertion (no Go equivalent): a mocked builder pins an empty key set to the whereIn('relation.id', []) branch when the related model's key type is not int; the Go loader has no observable seam (oracle: `where 0 = 1`)")
+	query := newRelationQuery(t)
+	runRelationSchema(t, query,
+		`create table string_relation (id varchar primary key, name varchar not null)`,
+		`create table string_fk_parents (id integer primary key autoincrement, foreign_key varchar null)`,
+	)
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToStringOwnerRelation{ID: "rel-1", Name: "first"}))
+
+	// Nullable *string FKs (all NULL) against a string-keyed related model.
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNullableStringFkParent{ID: 1, ForeignKey: nil}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNullableStringFkParent{ID: 2, ForeignKey: nil}))
+
+	ctxNull := databasedb.EnableQueryLog(context.Background())
+	withCtxNull, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok)
+
+	var nullFound []belongsToNullableStringFkParent
+	require.NoError(t, withCtxNull.WithContext(ctxNull).Model(&belongsToNullableStringFkParent{}).With("Owner").OrderBy("id", "asc").Get(&nullFound))
+	require.Len(t, nullFound, 2)
+	assert.Nil(t, nullFound[0].Owner)
+	assert.Nil(t, nullFound[1].Owner)
+	require.Len(t, databasedb.GetQueryLog(ctxNull), 1)
+
+	// Value-typed string FKs carrying empty "" values against the same string-keyed related model.
+	_, err := cloneRelationQuery(t, query).Exec(`delete from string_fk_parents`)
+	require.NoError(t, err)
+	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToEmptyStringFkParent{}).Create(map[string]any{"id": 1, "foreign_key": ""}))
+	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToEmptyStringFkParent{}).Create(map[string]any{"id": 2, "foreign_key": ""}))
+
+	ctxEmpty := databasedb.EnableQueryLog(context.Background())
+	withCtxEmpty, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok)
+
+	var emptyFound []belongsToEmptyStringFkParent
+	require.NoError(t, withCtxEmpty.WithContext(ctxEmpty).Model(&belongsToEmptyStringFkParent{}).With("Owner").OrderBy("id", "asc").Get(&emptyFound))
+	require.Len(t, emptyFound, 2)
+	assert.Nil(t, emptyFound[0].Owner)
+	assert.Nil(t, emptyFound[1].Owner)
+	require.Len(t, databasedb.GetQueryLog(ctxEmpty), 1)
 }
 
 func TestBelongsTo_DefaultEagerConstraintsWhenNotIncrementing(t *testing.T) {
-	// In 12.x this test's body is identical to the incrementing case: a mocked builder pins
-	// whereIntegerInRaw('relation.id', []) for an all-null key set. Oracle: `where 0 = 1`.
-	t.Skip("PHP-only assertion (no Go equivalent): identical in 12.x to the incrementing case — a mocked builder pins whereIntegerInRaw('relation.id', []) for an all-null key set")
+	query := newRelationQuery(t)
+	runRelationSchema(t, query,
+		`create table non_inc_relation (id integer primary key, name varchar not null)`,
+		`create table parents (id integer primary key autoincrement, foreign_key integer null)`,
+	)
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNonIncrementingRelation{ID: 10, Name: "ten"}))
+
+	// All-null foreign keys against a non-incrementing related model.
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNonIncrementingParent{ID: 1, ForeignKey: nil}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNonIncrementingParent{ID: 2, ForeignKey: nil}))
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok)
+
+	var found []belongsToNonIncrementingParent
+	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToNonIncrementingParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	require.Len(t, found, 2)
+	assert.Nil(t, found[0].Owner)
+	assert.Nil(t, found[1].Owner)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 1, "all-null foreign keys must not issue a related table hit")
 }
 
 // --- relation-object is() / isNot() ------------------------------------------

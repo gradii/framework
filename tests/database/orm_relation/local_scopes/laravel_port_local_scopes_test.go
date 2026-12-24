@@ -10,7 +10,7 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentLocalScopesTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named
+// framework ORM: one Go test per applicable Laravel test method, named
 // TestLocalScopes_<method without the test prefix>.
 //
 // The corpus's setUp only boots an in-memory sqlite connection, and its tests never touch the
@@ -41,8 +41,8 @@ import (
 //
 // # How our ORM diverges from Laravel's
 //
-//   - hasNamedScope() is PHP method-existence introspection; in Go a local scope exists only as the
-//     function value passed to Scopes(...).
+//   - hasNamedScope() is PHP method-existence introspection (in Go a local scope exists only as the
+//     function value passed to Scopes(...)), so testCanCheckExistenceOfLocalScope is omitted.
 
 // --- models ------------------------------------------------------------------
 
@@ -124,13 +124,6 @@ func localScopesNestingSeed(t *testing.T, query contractsorm.Query) {
 }
 
 // --- ports of the corpus -----------------------------------------------------
-
-func TestLocalScopes_CanCheckExistenceOfLocalScope(t *testing.T) {
-	// Laravel: $model->hasNamedScope('active') and hasNamedScope('type') are true and
-	// hasNamedScope('nonExistentLocalScope') is false — method_exists introspection over the PHP
-	// scopeActive / scopeType methods.
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts hasNamedScope() method-existence introspection for 'active', 'type' and 'nonExistentLocalScope' — a compiled Go program cannot look a scope up by name, because a local scope exists only as the function value passed to Scopes(...)")
-}
 
 func TestLocalScopes_LocalScopeIsApplied(t *testing.T) {
 	query := newRelationQuery(t)

@@ -1,15 +1,16 @@
 package inverse_relation
 
 // This file ports Laravel's tests/Database/DatabaseEloquentInverseRelationTest.php (12.x): one Go
-// test per Laravel test method, named TestInverseRelation_<method without the test prefix>.
+// test per applicable Laravel test method, named
+// TestInverseRelation_<method without the test prefix>.
 //
 // The corpus is the unit test of the SupportsInverseRelations trait — inverse()/chaperone(),
 // withoutInverse(), inverse-relation-name guessing, and the after-query callback that writes the
 // parent back onto the models a relation read returns. It has no setUp and no schema: most of its
 // tests drive a stub Relation over a mocked Eloquent builder, so they assert mock interactions,
-// trait state and PHP name introspection — surfaces with no Go counterpart, and they stay skipped
-// (the withoutInverse trait-state assertion is the exception: it runs below through the relation
-// object's GetInverseRelationship / WithoutInverse accessors).
+// trait state and PHP name introspection — surfaces with no Go counterpart, so those PHP-only tests
+// are omitted (the withoutInverse trait-state assertion is the exception: it runs below through the
+// relation object's GetInverseRelationship / WithoutInverse accessors).
 //
 // The Go declaration surface is the relation descriptor's Inverse field (contracts/database/orm):
 // HasOne / HasMany / MorphOne / MorphMany name the related model's relation that receives the
@@ -123,14 +124,6 @@ func inverseRelationSeed(t *testing.T, query contractsorm.Query, count int) inve
 
 // --- ports of the corpus -----------------------------------------------------
 
-func TestInverseRelation_BuilderCallbackIsNotAppliedWhenInverseRelationIsNotSet(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts a stub relation constructed without an inverse registers no after-query callback on its mocked builder; the Go declaration is the static Inverse field, consulted by the loaders and the relation read path — there is no callback registry to observe. The observable rule this guards (no inverse declared, no write-back) is asserted for real by TestInverseRelation_InverseRelationIsNotSetIfInverseRelationIsUnset.")
-}
-
-func TestInverseRelation_BuilderCallbackIsNotSetIfInverseRelationIsEmptyString(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts inverse('') throws PHP's RelationNotFoundException because an empty inverse name resolves to no declared relation, distinguished from never calling inverse() at all; the Go declaration has a single empty value, so Inverse: \"\" means 'no write-back' and no separate empty-string error exists. The unknown-name error it shares is asserted by TestInverseRelation_BuilderCallbackIsNotSetIfInverseRelationshipDoesNotExist.")
-}
-
 func TestInverseRelation_BuilderCallbackIsNotSetIfInverseRelationshipDoesNotExist(t *testing.T) {
 	query := newRelationQuery(t)
 	inverseRelationSchema(t, query)
@@ -180,10 +173,6 @@ func TestInverseRelation_WithoutInverseMethodRemovesInverseRelation(t *testing.T
 	assert.Equal(t, "", many.GetInverseRelationship(), "the inverse state must read none after withoutInverse")
 }
 
-func TestInverseRelation_BuilderCallbackIsAppliedWhenInverseRelationIsSet(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test reflects into the after-query callback that inverse('test') registers on the mocked builder and asserts the closure is bound to the relation and its parent; the Go write-back runs inside the loaders and the relation read path, with no callback to reflect into.")
-}
-
 func TestInverseRelation_BuilderCallbackAppliesInverseRelationToAllModelsInResult(t *testing.T) {
 	query := newRelationQuery(t)
 	inverseRelationSchema(t, query)
@@ -225,46 +214,6 @@ func TestInverseRelation_InverseRelationIsNotSetIfInverseRelationIsUnset(t *test
 	for _, post := range user.PlainPosts {
 		assert.Nil(t, post.User)
 	}
-}
-
-func TestInverseRelation_ProvidesPossibleInverseRelationBasedOnParent(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts getPossibleInverseRelations() yields exactly [hasInverseRelationParentStub, parentStub, owner] — names derived from the parent's class name, the parent's foreign key and the literal 'owner'; the Go ORM derives no candidate names, an inverse is declared explicitly via the Inverse field.")
-}
-
-func TestInverseRelation_ProvidesPossibleInverseRelationBasedOnForeignKey(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts an explicit foreign key of 'test_id' contributes 'test' to the candidate inverse relation names; the Go ORM derives no relation names from foreign-key columns.")
-}
-
-func TestInverseRelation_ProvidesPossibleRecursiveRelationsIfRelatedIsTheSameClassAsParent(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts 'parent' joins the candidate inverse names when the related model and the parent are the same class; the Go ORM has no such recursion rule — a self-relation is just another name declared in the Relations() map.")
-}
-
-func TestInverseRelation_GuessesInverseRelationBasedOnParent(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts guessInverseRelation() returns the first candidate the (mocked) related model reports via isRelation() — 'hasInverseRelationParentStub', 'parentStub' or 'owner' per data-provider case; the Go ORM guesses no names — the Inverse field states the relation name, and the resolver only validates it.")
-}
-
-func TestInverseRelation_GuessesPossibleInverseRelationBasedOnForeignKey(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts guessInverseRelation() returns 'test' when the (mocked) related model reports an isRelation('test') and the foreign key is 'test_id'; the Go ORM has no guess path.")
-}
-
-func TestInverseRelation_GuessesRecursiveInverseRelationsIfRelatedIsSameClassAsParent(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test mocks getForeignKey()/getKeyName() on cloned related/parent models and asserts the guess resolves to the recursive candidate 'parent'; the Go ORM has no name guessing and no key introspection on models.")
-}
-
-func TestInverseRelation_SetsGuessedInverseRelationBasedOnParent(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts inverse() with no argument stores the guessed name — 'hasInverseRelationParentStub', 'parentStub' or 'owner' per data-provider case — in the relation's trait state; the Go declaration states a name or none, and the loaders keep no state.")
-}
-
-func TestInverseRelation_SetsRecursiveInverseRelationsIfRelatedIsSameClassAsParent(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts inverse() stores the recursive guess 'parent' when the related model and the parent are the same class; the Go ORM has no inverse state to set.")
-}
-
-func TestInverseRelation_SetsGuessedInverseRelationBasedOnForeignKey(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts inverse() stores 'test', guessed from the 'test_id' foreign key, in the relation's trait state; the Go ORM has no inverse state to set.")
-}
-
-func TestInverseRelation_OnlyHydratesInverseRelationOnModels(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts the collection write-back calls applyInverseRelationToModel exactly six times, touching only the Model instances of a mixed collection (integers, booleans, arrays, a class-name string and an anonymous object are skipped); the Go loaders only ever carry model rows, so there is no mixed collection and no per-model call count to assert.")
 }
 
 // TestInverseRelation_RelationQueryReadAppliesInverseRelationToAllModelsInResult drives the read

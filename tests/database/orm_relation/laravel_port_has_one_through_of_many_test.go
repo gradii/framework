@@ -15,16 +15,16 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentHasOneThroughOfManyTest.php (12.x) onto
-// the framework ORM: one Go test per Laravel test method, named
+// the framework ORM: one Go test per applicable Laravel test method, named
 // TestHasOneThroughOfMany_<method without the test prefix>. The five tables mirror the corpus's
 // createSchema(); rows are seeded through the ORM, and relations are loaded explicitly through
 // OrmBuilder.Load — the harness's lazy-loading rule, since Go has no property-access magic.
 //
 // Laravel checks compiled SQL strings in some tests and behaviour in others. Every SQL expectation
 // this file cites was measured with the oracle (.claude/laravel-oracle/oracle.php against
-// illuminate/database v12.55.1), not recalled. Where our ORM cannot produce Laravel's SQL or
-// behaviour, the test is skipped with the concrete divergence rather than weakened, and where the
-// assertion is relation-object introspection with no Go equivalent the skip says so.
+// illuminate/database v12.55.1), not recalled. PHP-only relation-object introspection tests and
+// intentionally unported divergences where our ORM cannot produce Laravel's SQL or behaviour are
+// omitted rather than weakened.
 //
 // # How our has-one-through of-many maps onto Laravel's
 //
@@ -34,12 +34,10 @@ import (
 // over the through join (one nested level per declared column, the related key appended as MAX when
 // missing — see oneOfManyJoin in database/gorm/eager_loader.go), the existence subqueries behind
 // WhereHas / WithCount / WithExists carry it, and the eager loader constrains the through key inside
-// the innermost subquery. The tests kept skipped below are the ones whose assertion has no Go
-// equivalent: relation-name introspection, the PHP-only accessors, and the composed SQL that
-// joins a live relation’s single-parent constraint with an eager in-list — the builder exposes no
-// live relation object; the eager reads those constraints belong to are asserted instead.
-
-const hasOneThroughOfManySkipPHPOnlyRelationName = "PHP-only assertion (no Go equivalent): the Go ORM has no relation-name introspection — a relation is named by its key in the model's Relations() map, and OfMany takes no relation-name argument"
+// the innermost subquery. The upstream tests omitted from this file are the ones whose assertion
+// has no Go equivalent: relation-name introspection, the PHP-only accessors, and the composed SQL
+// that joins a live relation’s single-parent constraint with an eager in-list — the builder exposes
+// no live relation object; the eager reads those constraints belong to are asserted instead.
 
 // --- models ------------------------------------------------------------------
 
@@ -54,7 +52,7 @@ type hasOneThroughOfManyUser struct {
 	LatestLoginWithSoftDeletes      *hasOneThroughOfManySoftLogin      `gorm:"-"`
 	LatestLoginWithShortcut         *hasOneThroughOfManyLogin          `gorm:"-"`
 	LatestLoginWithInvalidAggregate *hasOneThroughOfManyLogin          `gorm:"-"`
-	LatestLoginWithoutGlobalScope   *hasOneThroughOfManyLogin          `gorm:"-"`
+	LatestLoginWithoutGlobalScope   *hasOneThroughOfManySoftLogin      `gorm:"-"`
 	FirstLogin                      *hasOneThroughOfManyLogin          `gorm:"-"`
 	LatestLoginWithFooState         *hasOneThroughOfManyLogin          `gorm:"-"`
 	States                          []*hasOneThroughOfManyState        `gorm:"-"`
@@ -96,11 +94,15 @@ func (hasOneThroughOfManyUser) Relations() map[string]contractsorm.Relation {
 			Related: &hasOneThroughOfManyLogin{}, Through: &hasOneThroughOfManyIntermediate{},
 			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "count") },
 		},
-		// latest_login_without_global_scope(): RemoveScope()->latestOfMany().
+		// latest_login_without_global_scope(): RemoveScope() before LatestOfMany() drops both
+		// mounted scopes and built-in SoftDeletingScope from the outer query and the inner
+		// aggregate subquery.
 		"LatestLoginWithoutGlobalScope": contractsorm.HasOneThrough{
-			Related: &hasOneThroughOfManyLogin{}, Through: &hasOneThroughOfManyIntermediate{},
+			Related: &hasOneThroughOfManySoftLogin{}, Through: &hasOneThroughOfManyIntermediate{},
 			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.RemoveScope(contractsorm.SoftDeletingScope).LatestOfMany()
+				return q.ApplyScope("test", func(sq contractsorm.Query) contractsorm.Query {
+					return sq.Where("logins.id", 0).OrderBy("logins.id")
+				}).RemoveScope("test").RemoveScope(contractsorm.SoftDeletingScope).LatestOfMany()
 			},
 		},
 		// first_login(): ofMany('id', 'min').
@@ -332,23 +334,6 @@ func hasOneThroughOfManyCreatePrice(t *testing.T, query contractsorm.Query, inte
 
 // --- ports of the corpus -----------------------------------------------------
 
-func TestHasOneThroughOfMany_ItGuessesRelationName(t *testing.T) {
-	// Oracle: HasOneThroughOfManyTestUser::make()->latest_login()->getRelationName() === 'latest_login'.
-	t.Skip(hasOneThroughOfManySkipPHPOnlyRelationName)
-}
-
-func TestHasOneThroughOfMany_ItGuessesRelationNameAndAddsOfManyWhenTableNameIsRelationName(t *testing.T) {
-	// Oracle: HasOneThroughOfManyTestModel::make()->logins()->getRelationName() === 'logins_of_many'.
-	t.Skip(hasOneThroughOfManySkipPHPOnlyRelationName)
-}
-
-func TestHasOneThroughOfMany_RelationNameCanBeSet(t *testing.T) {
-	// Laravel: ofMany('id', 'max', 'foo') / latestOfMany('id', 'bar') / oldestOfMany('id', 'baz'),
-	// each checked through Relation::getRelationName(); the oracle confirms foo / bar / baz. The Go
-	// ORM has neither the third argument nor the introspection.
-	t.Skip(hasOneThroughOfManySkipPHPOnlyRelationName)
-}
-
 func TestHasOneThroughOfMany_CorrectLatestOfManyQuery(t *testing.T) {
 	query := newRelationQuery(t)
 	hasOneThroughOfManySchema(t, query)
@@ -437,11 +422,32 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T)
 }
 
 func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScope(t *testing.T) {
-	// Laravel adds an orderBy global scope to the login model, builds
-	// latest_login_without_global_scope() and pins the eager constraint SQL; the oracle prints the
-	// testEagerLoadingAppliesConstraintsToQuery SQL with the subquery alias "latestOfMany" (Laravel's
-	// guessed relation name for the shortcut), confirming the scope was dropped.
-	t.Skip("our ORM diverges: the pinned SQL is a through relation's eager-constrained read path (addEagerConstraints on a live relation, which the Go builder does not expose), and the alias is Laravel's guessed relation name ('latestOfMany') while ours names the subquery after the relation key")
+	query := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, query)
+
+	user := hasOneThroughOfManySeedUser(t, query, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
+	live := hasOneThroughOfManySoftLogin{IntermediateID: intermediates[0].ID}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&live))
+	deletedLatest := hasOneThroughOfManySoftLogin{IntermediateID: intermediates[0].ID}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedLatest))
+	_, err := cloneRelationQuery(t, query).Delete(&deletedLatest)
+	require.NoError(t, err)
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []hasOneThroughOfManyUser
+	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneThroughOfManyUser{}).With("LatestLoginWithoutGlobalScope").Get(&found))
+	require.Len(t, found, 1)
+	require.NotNil(t, found[0].LatestLoginWithoutGlobalScope)
+	assert.Equal(t, deletedLatest.ID, found[0].LatestLoginWithoutGlobalScope.ID,
+		"removing scopes before LatestOfMany must include the soft-deleted newest login")
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2, "the main read and the single joined aggregate read")
+	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" in (1) group by "intermediates"."user_id") as "latest_login_without_global_scope" on "latest_login_without_global_scope"."id_aggregate" = "logins"."id" and "latest_login_without_global_scope"."user_id" = "intermediates"."user_id"`, logs[1].Query)
 }
 
 func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScopeWithComplexQuery(t *testing.T) {
@@ -500,10 +506,6 @@ func TestHasOneThroughOfMany_ItGetsCorrectResults(t *testing.T) {
 	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, latestLogin.ID, user.LatestLogin.ID)
-}
-
-func TestHasOneThroughOfMany_ResultDoesNotHaveAggregateColumn(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): a typed Go model has no dynamic attributes, so the absence of Laravel's id_aggregate pseudo-column on the loaded model cannot be observed")
 }
 
 func TestHasOneThroughOfMany_ItGetsCorrectResultsUsingShortcutMethod(t *testing.T) {

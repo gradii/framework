@@ -13,8 +13,8 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentPivotTest.php (12.x) — the corpus of the
-// Eloquent Pivot model class — onto the framework ORM: one Go test per Laravel test method, named
-// TestPivot_<method without the test prefix>.
+// Eloquent Pivot model class — onto the framework ORM: one Go test per applicable Laravel test
+// method, named TestPivot_<method without the test prefix>.
 //
 // The corpus is a DB-less PHPUnit TestCase: every test builds a Pivot (or a stub subclass) through
 // Pivot::fromAttributes/fromRawAttributes over a mocked parent and asserts the Pivot object's own
@@ -25,10 +25,10 @@ import (
 //
 // The framework now carries the ported pivot model — relations.Pivot (database/gorm/relations/
 // pivot.go: Illuminate Pivot + AsPivot, illuminate/database v12.55.1) — so this corpus drives the
-// real type through the harness OrmBuilder. 11 of the 14 cases are flipped: the state cases assert
+// real type through the harness OrmBuilder. 11 of the 14 cases are ported: the state cases assert
 // the pivot instance's own facets, and the delete case asserts its behavioural reading against the
-// harness sqlite database. The 3 remaining skips are PHP-only facets of the corpus's
-// mutator/cast stubs, kept with the executed evidence quoted in the skip reasons.
+// harness sqlite database. The remaining 3 cases test PHP-only mutator/cast stub facets and are
+// omitted.
 //
 // Upstream: the vendor tree ships no tests directory, so the case list was read from
 // /Users/dog/OpenSource/framework/tests/Database/DatabaseEloquentPivotTest.php (the cited
@@ -108,14 +108,6 @@ func newPivotCorpusBuilder(t *testing.T) (*databasegorm.OrmBuilder, contractsorm
 	return builder, query
 }
 
-// --- shared skip reasons ---------------------------------------------------------------------
-
-const (
-	skipPivotMutators = `PHP-only assertion (no Go equivalent): the Go ORM has no mutator pipeline — setFooAttribute cannot exist, attributes are stored exactly as written (relations/pivot.go's class mapping) — so the stub's mutatorCalled flag has no counterpart; oracle v12.55.1, executed (/tmp/pivotflips/corpus_probe.php): mutator.fromAttributes.mutatorCalled => true; mutator.fromRawAttributes.mutatorCalled => false`
-
-	skipPivotCasts = `PHP-only assertion (no Go equivalent): the Go ORM has no cast layer (no $casts) — a raw attribute reads back exactly as stored — so the json cast's decode-once pipeline has no counterpart; oracle v12.55.1, executed (/tmp/pivotflips/corpus_probe.php): cast.foo.raw => "{\"name\":\"Taylor\"}"; cast.foo.decodedOnce => {"name":"Taylor"}`
-)
-
 // --- ports of the corpus ---------------------------------------------------------------------
 
 func TestPivot_PropertiesAreSetCorrectly(t *testing.T) {
@@ -143,25 +135,6 @@ func TestPivot_PropertiesAreSetCorrectly(t *testing.T) {
 	assert.Equal(t, "table", pivot.GetTable())
 	assert.True(t, pivot.Exists())
 	assert.Same(t, parent, pivot.GetPivotParent())
-}
-
-func TestPivot_MutatorsAreCalledFromConstructor(t *testing.T) {
-	// Laravel: DatabaseEloquentPivotTestMutatorStub::fromAttributes(...) runs setFooAttribute while
-	// filling the attributes, so getMutatorCalled() is true.
-	t.Skip(skipPivotMutators + "; the corpus asserts the constructor path calls the mutator")
-}
-
-func TestPivot_FromRawAttributesDoesNotDoubleMutate(t *testing.T) {
-	// Laravel: DatabaseEloquentPivotTestJsonCastStub::fromRawAttributes(...) with a JSON-encoded
-	// foo sets the raw value without mutators, and reading $pivot->foo applies the 'json' cast
-	// exactly once — the assertion is ['name' => 'Taylor'].
-	t.Skip(skipPivotCasts + "; the corpus pins the decode-once behaviour of the json cast pipeline")
-}
-
-func TestPivot_FromRawAttributesDoesNotMutate(t *testing.T) {
-	// Laravel: fromRawAttributes on the mutator stub never calls setFooAttribute —
-	// getMutatorCalled() stays false.
-	t.Skip(skipPivotMutators + "; the corpus asserts the raw-attributes path skips the mutator")
 }
 
 func TestPivot_PropertiesUnchangedAreNotDirty(t *testing.T) {

@@ -1,12 +1,14 @@
 package has_many
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasedb "github.com/gradii/framework/database/db"
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentHasManyTest.php (12.x) onto the
@@ -72,6 +74,28 @@ type hasManyItem struct {
 }
 
 func (hasManyItem) TableName() string { return "items" }
+
+// hasManyStringUser ports a HasMany parent whose primary/local key is a string ($keyType = 'string').
+type hasManyStringUser struct {
+	ID    string               `gorm:"column:id;primaryKey"`
+	Items []*hasManyStringItem `gorm:"-"`
+}
+
+func (hasManyStringUser) TableName() string { return "string_users" }
+
+func (hasManyStringUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Items": contractsorm.HasMany{Related: &hasManyStringItem{}, ForeignKey: "foreign_key", LocalKey: "id"},
+	}
+}
+
+type hasManyStringItem struct {
+	ID         uint64 `gorm:"column:id;primaryKey;autoIncrement"`
+	ForeignKey string `gorm:"column:foreign_key"`
+	Name       string `gorm:"column:name"`
+}
+
+func (hasManyStringItem) TableName() string { return "string_items" }
 
 // --- schema and seeding ------------------------------------------------------
 
@@ -556,13 +580,74 @@ func TestHasMany_RelationIsProperlyInitialized(t *testing.T) {
 // Laravel: addEagerConstraints([$model1, $model2]) adds whereIntegerInRaw('table.foreign_key',
 // [1, 2]) to the relation query for an integer local key.
 func TestHasMany_EagerConstraintsAreProperlyAdded(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts the relation's internal addEagerConstraints routes an integer local key through whereIntegerInRaw('table.foreign_key', [1, 2]) on the relation query (oracle: that compiles inline — `where \"foreign_key\" in (1, 2)` — versus whereIn's bound `in (?, ?)`); the Go eager loader is internal and exposes no constraint-level observable")
+	query := newRelationQuery(t)
+	hasManySchema(t, query)
+
+	user1 := hasManySeedUser(t, query, 1)
+	user2 := hasManySeedUser(t, query, 2)
+
+	item1 := hasManySeedItem(t, query, &user1, hasManyItem{Name: "one"})
+	item2 := hasManySeedItem(t, query, &user2, hasManyItem{Name: "two"})
+	require.NoError(t, cloneRelationQuery(t, query).Create(&hasManyItem{ForeignKey: 3, Name: "unmatched"}))
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []hasManyUser
+	require.NoError(t, withContext.WithContext(ctx).Model(&hasManyUser{}).With("Items").OrderBy("id", "asc").Get(&found))
+	require.Len(t, found, 2)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2, "the parent read and the eager IN read")
+	assert.Equal(t, `select * from "items" where "items"."foreign_key" in (1, 2)`, logs[1].Query)
+
+	require.Len(t, found[0].Items, 1)
+	assert.Equal(t, item1.ID, found[0].Items[0].ID)
+	assert.Equal(t, uint64(1), found[0].Items[0].ForeignKey)
+
+	require.Len(t, found[1].Items, 1)
+	assert.Equal(t, item2.ID, found[1].Items[0].ID)
+	assert.Equal(t, uint64(2), found[1].Items[0].ForeignKey)
 }
 
 // Laravel: addEagerConstraints([$model1, $model2]) adds whereIn('table.foreign_key', [1, 2]) to
 // the relation query for a string local key.
 func TestHasMany_EagerConstraintsAreProperlyAddedWithStringKey(t *testing.T) {
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts the relation's internal addEagerConstraints routes a string local key through whereIn('table.foreign_key', [1, 2]) on the relation query (oracle: whereIntegerInRaw for an integer key compiles inline `in (1, 2)` while whereIn binds `in (?, ?)`); the Go eager loader is internal and exposes no constraint-level observable")
+	query := newRelationQuery(t)
+	runRelationSchema(t, query,
+		`create table string_users (id text primary key)`,
+		`create table string_items (id integer primary key autoincrement, foreign_key text, name text)`,
+	)
+
+	require.NoError(t, cloneRelationQuery(t, query).Create(&hasManyStringUser{ID: "user-1"}))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&hasManyStringUser{ID: "user-2"}))
+
+	item1 := hasManyStringItem{ForeignKey: "user-1", Name: "one"}
+	item2 := hasManyStringItem{ForeignKey: "user-2", Name: "two"}
+	require.NoError(t, cloneRelationQuery(t, query).Create(&item1))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&item2))
+	require.NoError(t, cloneRelationQuery(t, query).Create(&hasManyStringItem{ForeignKey: "user-3", Name: "unmatched"}))
+
+	ctx := databasedb.EnableQueryLog(context.Background())
+	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
+	require.True(t, ok, "the ORM query must support WithContext")
+
+	var found []hasManyStringUser
+	require.NoError(t, withContext.WithContext(ctx).Model(&hasManyStringUser{}).With("Items").OrderBy("id", "asc").Get(&found))
+	require.Len(t, found, 2)
+
+	logs := databasedb.GetQueryLog(ctx)
+	require.Len(t, logs, 2, "the parent read and the string-keyed eager IN read")
+	assert.Equal(t, `select * from "string_items" where "string_items"."foreign_key" in ('user-1', 'user-2')`, logs[1].Query)
+
+	require.Len(t, found[0].Items, 1)
+	assert.Equal(t, item1.ID, found[0].Items[0].ID)
+	assert.Equal(t, "user-1", found[0].Items[0].ForeignKey)
+
+	require.Len(t, found[1].Items, 1)
+	assert.Equal(t, item2.ID, found[1].Items[0].ID)
+	assert.Equal(t, "user-2", found[1].Items[0].ForeignKey)
 }
 
 // Laravel: match() groups the results onto their parents by foreign key — one result for parent 1,

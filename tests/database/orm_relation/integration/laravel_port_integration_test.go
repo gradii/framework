@@ -1,17 +1,16 @@
 package integration
 
 // This file ports Laravel's tests/Database/DatabaseEloquentIntegrationTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestIntegration_<method without the
-// test prefix>. The corpus's setUp() schema is created with runRelationSchema in sqlite DDL, rows
-// are seeded through the ORM, and relations are loaded explicitly through OrmBuilder.Load /
-// LoadMissing / Related / With — the harness's lazy-loading rule, since Go has no property-access
-// magic.
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestIntegration_<method without the test prefix>. The corpus's setUp() schema is created with
+// runRelationSchema in sqlite DDL, rows are seeded through the ORM, and relations are loaded
+// explicitly through OrmBuilder.Load / LoadMissing / Related / With — the harness's lazy-loading
+// rule, since Go has no property-access magic.
 //
 // # Divergences this port is measured against
 //
-// The corpus exercises parts of Eloquent the Go ORM does not have; every affected test is skipped
-// with the probe that established the divergence (the reason strings below), and the divergence is
-// listed again in the port's report:
+// The corpus exercises parts of Eloquent the Go ORM does not have; PHP-only or intentionally
+// unported tests are omitted rather than weakened:
 //
 //   - Chunk / ChunkById / Each / EachById exist on the ORM query (the raw database/db query has
 //     its own too), so the corpus's paging reads — including the non-incrementing second-connection
@@ -47,20 +46,10 @@ import (
 	"github.com/gradii/framework/support/str"
 )
 
-// --- skip reasons --------------------------------------------------------------
-
-const (
-	integrationSkipJSONFields = "our ORM diverges: there is no json->path attribute write and no array cast on Go fields — probe: the update targets a pseudo-column a typed Go model does not have, and the json column comes back without a cast layer"
-	integrationSkipDateFormat = "PHP-only assertion (no Go equivalent): per-model date formats (setDateFormat / fromDateTime) have no Go counterpart — Go models carry typed *carbon.DateTime fields"
-	integrationSkipToArray    = "PHP-only assertion (no Go equivalent): Go models have no toArray()/serializeDate() — timestamps are typed *carbon.DateTime fields, not serialized strings"
-	integrationSkipKeyCast    = "PHP-only assertion (no Go equivalent): Eloquent's runtime key casting has no Go counterpart — a Go model's key is statically typed"
-	integrationSkipWillFails  = "our ORM diverges: the corpus makes saveOrFail fail by assigning the string 'invalid' to the integer key — a Go model's key is statically typed (uint64), so the mid-transaction failure cannot be reproduced"
-)
-
 // --- models --------------------------------------------------------------------
 
 // integrationUser ports EloquentTestUser for every column the ported tests observe. The corpus's
-// tag relation is omitted with its skipped tests; friendsOne / friendsTwo carry the wherePivot
+// tag relation is omitted with its unported tests; friendsOne / friendsTwo carry the wherePivot
 // scopes the self-referencing existence tests exercise.
 type integrationUser struct {
 	ID        uint64           `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
@@ -2625,7 +2614,7 @@ func TestIntegration_WhereAttachedTo(t *testing.T) {
 	// EloquentTestUser::get(); EloquentTestAchievement::fillAndInsert([['status' => 3], [], []])
 	// then [$achievement1, $achievement2, $achievement3] = EloquentTestAchievement::get(). The port
 	// seeds the users through the harness's insert path and the achievements through Create, the
-	// port's substitute for the skipped fillAndInsert.
+	// port's substitute for the omitted fillAndInsert.
 	integrationSeedUsers(t, query,
 		map[string]any{"email": "user1@gmail.com"},
 		map[string]any{"email": "user2@gmail.com"},
@@ -2925,10 +2914,6 @@ func TestIntegration_SaveOrFail(t *testing.T) {
 	assert.Equal(t, int64(1), count)
 }
 
-func TestIntegration_SavingJSONFields(t *testing.T) {
-	t.Skip(integrationSkipJSONFields)
-}
-
 func TestIntegration_SaveOrFailWithDuplicatedEntry(t *testing.T) {
 	query := newRelationQuery(t)
 	integrationSchema(t, query)
@@ -3024,26 +3009,6 @@ func TestIntegration_NestedTransactionsUsingSaveOrFailWillSucceed(t *testing.T) 
 	assert.Equal(t, uint64(1), fresh.ID)
 
 	require.NoError(t, tx.Commit())
-}
-
-func TestIntegration_NestedTransactionsUsingSaveOrFailWillFails(t *testing.T) {
-	t.Skip(integrationSkipWillFails)
-}
-
-func TestIntegration_ToArrayIncludesDefaultFormattedTimestamps(t *testing.T) {
-	t.Skip(integrationSkipToArray)
-}
-
-func TestIntegration_ToArrayIncludesCustomFormattedTimestamps(t *testing.T) {
-	t.Skip(integrationSkipToArray + "; the model overrides serializeDate with the d-m-y format")
-}
-
-func TestIntegration_IncrementingPrimaryKeysAreCastToIntegersByDefault(t *testing.T) {
-	t.Skip(integrationSkipKeyCast)
-}
-
-func TestIntegration_DefaultIncrementingPrimaryKeyIntegerCastCanBeOverwritten(t *testing.T) {
-	t.Skip(integrationSkipKeyCast + "; the model casts id to string")
 }
 
 func TestIntegration_RelationsArePreloadedInGlobalScope(t *testing.T) {
@@ -3371,34 +3336,6 @@ func TestIntegration_FreshMethodOnModel(t *testing.T) {
 	freshNotStoredUser := integrationUser{}
 	require.NoError(t, cloneRelationQuery(t, query).Fresh(&notStoredUser, &freshNotStoredUser))
 	assert.Zero(t, freshNotStoredUser)
-}
-
-func TestIntegration_FreshMethodOnCollection(t *testing.T) {
-	t.Skip("our ORM diverges: the corpus refreshes a collection (Eloquent Collection::fresh()) — Go slices have no method surface, so the collection flavour has no call form; the single-model flavour is TestIntegration_FreshMethodOnModel")
-}
-
-func TestIntegration_TimestampsUsingDefaultDateFormat(t *testing.T) {
-	t.Skip(integrationSkipDateFormat)
-}
-
-func TestIntegration_TimestampsUsingDefaultSqlServerDateFormat(t *testing.T) {
-	t.Skip(integrationSkipDateFormat + "; the corpus pins the SQL Server Y-m-d H:i:s.v format")
-}
-
-func TestIntegration_TimestampsUsingCustomDateFormat(t *testing.T) {
-	t.Skip(integrationSkipDateFormat + "; the corpus pins the custom Y-m-d H:i:s.u format")
-}
-
-func TestIntegration_TimestampsUsingOldSqlServerDateFormat(t *testing.T) {
-	t.Skip(integrationSkipDateFormat + "; the corpus pins the old Y-m-d H:i:s.000 format")
-}
-
-func TestIntegration_TimestampsUsingOldSqlServerDateFormatFallbackToDefaultParsing(t *testing.T) {
-	t.Skip(integrationSkipDateFormat + "; the corpus pins the fallback parsing and Date::hasFormat checks")
-}
-
-func TestIntegration_SpecialFormats(t *testing.T) {
-	t.Skip(integrationSkipDateFormat + "; the corpus pins the !Y-d-m \\Y and Y d m|* formats")
 }
 
 func TestIntegration_UpdatingChildModelTouchesParent(t *testing.T) {

@@ -15,10 +15,11 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentTimestampsTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestTimestamps_<method without the test
-// prefix>. The corpus's three tables mirror its createSchema() in sqlite DDL; rows are seeded through
-// the ORM while carbon.SetTestNow freezes the clock the way Carbon::setTestNow does, and every
-// assertion reads the in-memory model exactly as the corpus's toDateTimeString() comparisons do.
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestTimestamps_<method without the test prefix>. The corpus's three tables mirror its
+// createSchema() in sqlite DDL; rows are seeded through the ORM while carbon.SetTestNow freezes the
+// clock the way Carbon::setTestNow does, and every assertion reads the in-memory model exactly as
+// the corpus's toDateTimeString() comparisons do.
 //
 // Laravel's timestamp suspension family is ported as far as the Go model design reaches:
 // HasTimestamps::withoutTimestamps became the query-level Query.WithoutTimestamps scope (a closure
@@ -28,8 +29,8 @@ import (
 // databaseorm.Timestamps, read back through its UsesTimestamps method. The class-scoped statics —
 // Eloquent::withoutTimestamps(), withoutTimestampsOn() and isIgnoringTimestamps(), which PHP scopes
 // to the model class through one static list — still have no Go counterpart, because the Go scope
-// suspends a query rather than a class; the test built on them stays skipped with the concrete
-// divergence rather than weakened.
+// suspends a query rather than a class; the test built on them
+// (testWithoutTimestampsRespectsClasses) is omitted rather than weakened.
 //
 // The SQL behind the ported behaviour was measured with the oracle
 // (.claude/laravel-oracle/oracle.php against illuminate/database v12.55.1, sqlite):
@@ -56,8 +57,6 @@ import (
 // '1995-01-01T00:00:00Z' for all three tables, where Laravel writes '1995-01-01 00:00:00' for the
 // default models and '788918400' for the 'U' models. The assertions here read the in-memory values,
 // which match; the byte encoding is an ORM-level divergence this corpus does not observe.
-
-const timestampsSkipClassSuspension = "our ORM diverges: timestamp suspension is scoped to a query (Query.WithoutTimestamps), not tracked per model class — Eloquent::withoutTimestamps(), withoutTimestampsOn() and isIgnoringTimestamps() keep a class-scoped static list, so the global, class-list-shaped suspension cannot be reproduced"
 
 // errTimestampsThrown stands in for the RuntimeException the corpus's throwing closure raises: the
 // Go form of "the closure threw" is the callback returning an error, which WithoutTimestamps
@@ -296,13 +295,4 @@ func TestTimestamps_WithoutTimestampRestoresWhenClosureThrowsException(t *testin
 	// the query reports the suspension lifted.
 	assert.False(t, user.Disabled)
 	assert.True(t, attached.UsesTimestamps())
-}
-
-func TestTimestamps_WithoutTimestampsRespectsClasses(t *testing.T) {
-	// Laravel: Eloquent::withoutTimestamps() suspends every model's timestamps (oracle:
-	// usesTimestamps() false inside, Eloquent::isIgnoringTimestamps(UserWithCreatedAndUpdated::class)
-	// true), while withoutTimestampsOn() suspends only the listed classes. The Go suspension
-	// (Query.WithoutTimestamps) suspends one query rather than a model class, and there is no
-	// isIgnoringTimestamps()-style class list, so the class scoping cannot be reproduced.
-	t.Skip(timestampsSkipClassSuspension)
 }

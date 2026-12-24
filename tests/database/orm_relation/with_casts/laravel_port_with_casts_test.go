@@ -15,10 +15,12 @@ import (
 )
 
 // This file ports Laravel's tests/Database/DatabaseEloquentWithCastsTest.php (12.x) onto the
-// framework ORM: one Go test per Laravel test method, named TestWithCasts_<method without the test
-// prefix>. The corpus's setUp creates two tables — times and unique_times, each an auto-incrementing
-// id, a time column, and timestamps() — mirrored by withCastsSchema; rows are seeded through the ORM
-// and read back through the same firstOrNew/firstOrCreate calls the corpus makes.
+// framework ORM: one Go test per applicable Laravel test method, named
+// TestWithCasts_<method without the test prefix> (the PHP-only preventAccessingMissingAttributes
+// cast exception test is omitted, as typed Go models have no runtime attribute bag). The corpus's
+// setUp creates two tables — times and unique_times, each an auto-incrementing id, a time column,
+// and timestamps() — mirrored by withCastsSchema; rows are seeded through the ORM and read back
+// through the same firstOrNew/firstOrCreate calls the corpus makes.
 //
 // # The withCasts(['time' => 'string']) override, in a typed model
 //
@@ -199,10 +201,4 @@ func TestWithCasts_WithCreateOrFirst(t *testing.T) {
 	count, err := cloneRelationQuery(t, query).Model(&withCastsUniqueTime{}).Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count, "the rejected second insert must not leave a row")
-}
-
-func TestWithCasts_ThrowsExceptionIfCastableAttributeWasNotRetrievedAndPreventMissingAttributesIsEnabled(t *testing.T) {
-	// Laravel: after Model::preventAccessingMissingAttributes(), reading $time->time on a model
-	// loaded with select('id')->first() throws MissingAttributeException.
-	t.Skip("PHP-only assertion (no Go equivalent): the test asserts that reading a castable attribute that was not retrieved throws MissingAttributeException under Model::preventAccessingMissingAttributes(); a typed Go model has no attribute bag — an unretrieved column is simply the field's zero value")
 }

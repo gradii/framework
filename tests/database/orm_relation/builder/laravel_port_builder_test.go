@@ -22,12 +22,9 @@
 //	whereAttachedTo           exists over the pivot join, related-first ON, the model's key list inlined: ... "in (49)" / "in (3, 4)"
 //	scope where(email,b)    select * from "users" where "email" = ?
 //
-// Where our ORM diverges from the asserted Laravel behavior, the divergence was probed (the
-// equivalent Go chain compiled against the harness) and the test is skipped with the concrete
-// divergence — never weakened. The recurring divergence:
-//
-//   - an update with no where/key is refused (OrmMissingWhereClause) where Laravel compiles a
-//     full-table update.
+// PHP-only tests (macros, dynamic __call passthru, higher-order where property magic, pluck
+// mutators/casts, withCasts) and WHERE-less full-table update tests (where Goravel intentionally
+// retains OrmMissingWhereClause) are omitted rather than skipped.
 package builder
 
 import (
@@ -50,24 +47,6 @@ import (
 	"github.com/gradii/framework/database/orm/morphmap"
 	databasequery "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/errors"
-)
-
-// --- shared skip reasons -------------------------------------------------------
-
-const (
-	builderSkipPHPOnlyMacro = "PHP-only assertion (no Go equivalent): the macro system is PHP runtime method dispatch (Builder::macro / $builder->macro and the BadMethodCallException fallthrough); a compiled Go builder has no macro registry to define or look up"
-
-	builderSkipPHPOnlyPluckMutator = "PHP-only assertion (no Go equivalent): the test asserts pluck() applies the model's get mutators / casts / date formatting to the plucked values; a Go model has no attribute-accessor layer, so the pluck result is always the column as stored"
-
-	builderSkipPHPOnlyQueryPassThru = "PHP-only assertion (no Go equivalent): $builder->foobar() / insert() / raw() pass through PHP __call to the base query builder; Go has no dynamic method dispatch and the base builder is reached through typed methods"
-
-	builderSkipPHPOnlyHigherOrder = "PHP-only assertion (no Go equivalent): the higher-order $builder->orWhere->two() / $builder->whereNot->two() property-magic dispatch has no Go counterpart — a Go caller chains OrWhere(func) / Where(func) explicitly"
-
-	builderSkipPHPOnlyWithCasts = "PHP-only assertion (no Go equivalent): mergeCasts is PHP cast declaration on the model; Go models carry concrete field types and there is no cast registry to merge into"
-
-	builderSkipPHPOnlyPassthruCase = "PHP-only assertion (no Go equivalent): PHP method dispatch is case-insensitive and the $passthru lowercase-naming convention is PHP-internal (no Go method can assert its own dispatch casing)"
-
-	builderSkipUpdateGuard = "our ORM diverges: an update with no where clause or model key is refused (OrmMissingWhereClause — ToSql().Update returns \"\"), where the corpus compiles the full-table `update \"table\" set \"foo\" = ?, \"updated_at\" = ?` (oracle, sqlite grammar); with a keyed model the Go statement adds `where \"id\" = ?`, so the pinned statement cannot be produced"
 )
 
 // --- models --------------------------------------------------------------------
@@ -1904,57 +1883,6 @@ func TestBuilder_LazyByIdIsLazy(t *testing.T) {
 	require.Equal(t, 1, len(databasedb.GetQueryLog(ctx)), "the stopped walk never reads the second page")
 }
 
-// --- skips: pluck mutators -------------------------------------------------------
-
-func TestBuilder_PluckReturnsTheMutatedAttributesOfAModel(t *testing.T) {
-	// Laravel: pluck applies the model's get mutator to each value (stub returns foo_<value>).
-	t.Skip(builderSkipPHPOnlyPluckMutator)
-}
-
-func TestBuilder_PluckReturnsTheCastedAttributesOfAModel(t *testing.T) {
-	// Laravel: pluck returns casts-applied attribute values for a cast column.
-	t.Skip(builderSkipPHPOnlyPluckMutator)
-}
-
-func TestBuilder_PluckReturnsTheDateAttributesOfAModel(t *testing.T) {
-	// Laravel: pluck formats date attributes through asDateTime (stub returns date_<value>).
-	t.Skip(builderSkipPHPOnlyPluckMutator)
-}
-
-func TestBuilder_QualifiedPluckReturnsTheMutatedAttributesOfAModel(t *testing.T) {
-	// Laravel: the qualified column (foo_table.name) still applies the get mutator.
-	t.Skip(builderSkipPHPOnlyPluckMutator)
-}
-
-func TestBuilder_QualifiedPluckReturnsTheCastedAttributesOfAModel(t *testing.T) {
-	// Laravel: the qualified column still applies casts.
-	t.Skip(builderSkipPHPOnlyPluckMutator)
-}
-
-func TestBuilder_QualifiedPluckReturnsTheDateAttributesOfAModel(t *testing.T) {
-	// Laravel: the qualified column still formats a date attribute.
-	t.Skip(builderSkipPHPOnlyPluckMutator)
-}
-
-// --- skips: macros ---------------------------------------------------------------
-
-func TestBuilder_LocalMacrosAreCalledOnBuilder(t *testing.T) {
-	// Laravel: $builder->macro('fooBar', ...) registers an instance macro and $builder->fooBar()
-	// dispatches to it, hasMacro() reports it.
-	t.Skip(builderSkipPHPOnlyMacro)
-}
-
-func TestBuilder_GlobalMacrosAreCalledOnBuilder(t *testing.T) {
-	// Laravel: Builder::macro registers a global macro callable on any builder (and hasGlobalMacro
-	// reports it).
-	t.Skip(builderSkipPHPOnlyMacro)
-}
-
-func TestBuilder_MissingStaticMacrosThrowsProperException(t *testing.T) {
-	// Laravel: calling an undefined static macro throws BadMethodCallException with the method name.
-	t.Skip(builderSkipPHPOnlyMacro)
-}
-
 // --- ports: eager introspection --------------------------------------------------
 
 func TestBuilder_EagerLoadRelationsCanBeFlushed(t *testing.T) {
@@ -2031,13 +1959,7 @@ func TestBuilder_EagerLoadParsingSetsProperRelationships(t *testing.T) {
 	assert.Equal(t, 2, calledLines)
 }
 
-// --- skips: query passthru / qualify ---------------------------------------------
-
-func TestBuilder_QueryPassThru(t *testing.T) {
-	// Laravel: unknown methods (foobar/insert/insertOrIgnore/insertGetId/insertUsing/raw) pass
-	// through to the base query builder and return its result.
-	t.Skip(builderSkipPHPOnlyQueryPassThru)
-}
+// --- ports: qualify --------------------------------------------------------------
 
 func TestBuilder_QualifyColumn(t *testing.T) {
 	base := newRelationQuery(t)
@@ -2170,39 +2092,7 @@ func TestBuilder_OrWhereNot(t *testing.T) {
 		built.ToSql().Get(&builderStub{}))
 }
 
-// --- skips: higher-order where magic ---------------------------------------------
-
-func TestBuilder_RealQueryHigherOrderOrWhereScopes(t *testing.T) {
-	// Laravel: $builder->one()->orWhere->two() dispatches the "two" scope under an or-where group.
-	t.Skip(builderSkipPHPOnlyHigherOrder)
-}
-
-func TestBuilder_RealQueryChainedHigherOrderOrWhereScopes(t *testing.T) {
-	// Laravel: chained ->orWhere->two()->orWhere->three() scope dispatch.
-	t.Skip(builderSkipPHPOnlyHigherOrder)
-}
-
-func TestBuilder_RealQueryHigherOrderWhereNotScopes(t *testing.T) {
-	// Laravel: $builder->one()->whereNot->two() dispatches under an "and not" group.
-	t.Skip(builderSkipPHPOnlyHigherOrder)
-}
-
-func TestBuilder_RealQueryChainedHigherOrderWhereNotScopes(t *testing.T) {
-	// Laravel: chained ->whereNot->two()->whereNot->three() scope dispatch.
-	t.Skip(builderSkipPHPOnlyHigherOrder)
-}
-
-func TestBuilder_RealQueryHigherOrderOrWhereNotScopes(t *testing.T) {
-	// Laravel: $builder->one()->orWhereNot->two() dispatches under an "or not" group.
-	t.Skip(builderSkipPHPOnlyHigherOrder)
-}
-
-func TestBuilder_RealQueryChainedHigherOrderOrWhereNotScopes(t *testing.T) {
-	// Laravel: chained ->orWhereNot->two()->orWhereNot->three() scope dispatch.
-	t.Skip(builderSkipPHPOnlyHigherOrder)
-}
-
-// --- ports: whereAttachedTo; skips: delete override ----------------------------------------
+// --- ports: whereAttachedTo / delete override ------------------------------------
 
 func TestBuilder_WhereAttachedTo(t *testing.T) {
 	query := newRelationQuery(t)
@@ -3698,42 +3588,6 @@ func TestBuilder_WhereIn(t *testing.T) {
 	assert.Equal(t, []uint64{live.ID, trashed.ID}, matchedIDs)
 }
 
-// --- skips: update family --------------------------------------------------------
-
-func TestBuilder_Update(t *testing.T) {
-	// Laravel: update(['foo' => 'bar']) pins `update "table" set "foo" = ?[, "updated_at" = ?]` with
-	// the current timestamp stamped on.
-	t.Skip(builderSkipUpdateGuard)
-}
-
-func TestBuilder_UpdateWithTimestampValue(t *testing.T) {
-	// Laravel: a caller-supplied updated_at (null) replaces the stamp and stays null in the
-	// statement.
-	t.Skip(builderSkipUpdateGuard)
-}
-
-func TestBuilder_UpdateWithQualifiedTimestampValue(t *testing.T) {
-	// Laravel: qualified keys (table.foo / table.updated_at) pin the same qualified assignment list.
-	t.Skip(builderSkipUpdateGuard)
-}
-
-func TestBuilder_UpdateWithoutTimestamp(t *testing.T) {
-	// Laravel: a model with UPDATED_AT = null pins the statement without any timestamp column.
-	t.Skip(builderSkipUpdateGuard)
-}
-
-func TestBuilder_UpdateWithAlias(t *testing.T) {
-	// Laravel: from('table as alias')->update pins the statement over the aliased table with the
-	// alias-qualified timestamp.
-	t.Skip(builderSkipUpdateGuard)
-}
-
-func TestBuilder_UpdateWithAliasWithQualifiedTimestampValue(t *testing.T) {
-	// Laravel: the aliased update with a caller-supplied alias.updated_at pins the alias-qualified
-	// assignment left null.
-	t.Skip(builderSkipUpdateGuard)
-}
-
 // --- touch without timestamp ------------------------------------------------------
 
 func TestBuilder_TouchWithoutUpdatedAtColumn(t *testing.T) {
@@ -3762,12 +3616,7 @@ func TestBuilder_TouchWithoutUpdatedAtColumn(t *testing.T) {
 	assert.Contains(t, logs[0].Query, `update "table" set "foo" = `)
 }
 
-// --- skips: casts / clone model / passthru / pipe --------------------------------
-
-func TestBuilder_WithCastsMethod(t *testing.T) {
-	// Laravel: withCasts(['foo' => 'bar']) merges the casts into the model.
-	t.Skip(builderSkipPHPOnlyWithCasts)
-}
+// --- ports: clone model / pipe ---------------------------------------------------
 
 func TestBuilder_CloneModelMakesAFreshCopyOfTheModel(t *testing.T) {
 	base := newRelationQuery(t)
@@ -3788,17 +3637,6 @@ func TestBuilder_CloneModelMakesAFreshCopyOfTheModel(t *testing.T) {
 	assert.Equal(t, `select * from "users" where "email" = ?`, cloned.ToSql().Get(&[]builderUser{}))
 	assert.Equal(t, 1, onCloneCallbackCalledCount)
 	assert.Same(t, cloned, onCloneQuery)
-}
-
-func TestBuilder_PassthruMethodsCallsAreNotCaseSensitive(t *testing.T) {
-	// Laravel: TORAWSQL / toRawSql / toRawSQL all reach the same passthru method.
-	t.Skip(builderSkipPHPOnlyPassthruCase)
-}
-
-func TestBuilder_PassthruArrayElementsMustAllBeLowercase(t *testing.T) {
-	// Laravel: every entry of the $passthru array must be lowercase for PHP's case-insensitive
-	// dispatch to reach it.
-	t.Skip(builderSkipPHPOnlyPassthruCase)
 }
 
 func TestBuilder_PipeCallback(t *testing.T) {
