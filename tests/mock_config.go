@@ -28,6 +28,7 @@ func mockDatabaseConfigWithoutWriteAndRead(mockConfig *mocksconfig.Config, confi
 	mockConfig.EXPECT().Get("database.connections." + connection + ".connector").Return(config.Connector).Maybe()
 	mockConfig.EXPECT().GetString("database.connections." + connection + ".driver").Return(config.Driver).Maybe()
 	mockConfig.EXPECT().GetString("database.connections." + connection + ".collation").Return("").Maybe()
+	mockConfig.EXPECT().GetString("database.connections." + connection + ".engine").Return("").Maybe()
 	mockConfig.EXPECT().GetString("app.timezone", "UTC").Return("UTC").Maybe()
 	mockConfig.EXPECT().Get("database.connections." + connection + ".search_path").Return(nil).Maybe()
 	mockConfig.EXPECT().GetBool("database.connections."+connection+".sticky", false).Return(false).Maybe()

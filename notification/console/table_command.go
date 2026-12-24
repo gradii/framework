@@ -37,18 +37,19 @@ func (c *NotificationsTableCommand) Extend() command.Extend {
 }
 
 func (c *NotificationsTableCommand) Handle(ctx console.Context) error {
-	timestamp := time.Now().Format("20060102150405")
-	filename := timestamp + "_create_notifications_table.go"
-	dest := filepath.Join("database", "migrations", filename)
-
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	migrationsDir := filepath.Join("database", "migrations")
+	if err := os.MkdirAll(migrationsDir, 0o755); err != nil {
 		return err
 	}
 
-	if _, err := os.Stat(dest); err == nil {
-		ctx.Warning("Migration already exists: " + dest)
+	if existing, err := filepath.Glob(filepath.Join(migrationsDir, "*_create_notifications_table.go")); err == nil && len(existing) > 0 {
+		ctx.Warning("Migration already exists: " + existing[0])
 		return nil
 	}
+
+	timestamp := time.Now().Format("20060102150405")
+	filename := timestamp + "_create_notifications_table.go"
+	dest := filepath.Join(migrationsDir, filename)
 
 	if err := os.WriteFile(dest, []byte(migrationStub(timestamp)), 0o644); err != nil {
 		return err

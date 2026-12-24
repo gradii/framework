@@ -71,6 +71,18 @@ func TestNotificationsTableCommand_Handle_WarnsAndSkips_WhenMigrationAlreadyExis
 	entries, err = os.ReadDir("database/migrations")
 	assert.NoError(t, err)
 	assert.Len(t, entries, 1)
+
+	// Rename to an older timestamp to verify detection across second boundaries.
+	olderDest := "database/migrations/20260101000000_create_notifications_table.go"
+	assert.NoError(t, os.Rename("database/migrations/"+entries[0].Name(), olderDest))
+
+	thirdCtx := mocksconsole.NewContext(t)
+	thirdCtx.EXPECT().Warning("Migration already exists: " + olderDest).Once()
+	assert.NoError(t, cmd.Handle(thirdCtx))
+
+	entries, err = os.ReadDir("database/migrations")
+	assert.NoError(t, err)
+	assert.Len(t, entries, 1)
 }
 
 func TestNotificationsTableCommand_RegisterMigration_ReturnsError_WhenNotBootstrapSetup(t *testing.T) {
