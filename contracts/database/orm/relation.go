@@ -3,13 +3,13 @@ package orm
 // RelationCallback is the signature of a closure used to scope a relationship existence query.
 // Mirrors the (q) => void closure shape from the QueriesRelationships mixin. The returned Query
 // is the inner subquery used for has / whereHas / withCount / etc.
-type RelationCallback func(query Query) Query
+type RelationCallback func(query EngineQuery) EngineQuery
 
 // MorphRelationCallback is the per-type variant of RelationCallback used by the *HasMorph family,
 // matching the `function ($query, $type)` callback for whereHasMorph. The second argument is the
 // morph type currently being scoped (the related model's morph class - the table name in GORM's
 // polymorphic convention).
-type MorphRelationCallback func(query Query, morphType string) Query
+type MorphRelationCallback func(query EngineQuery, morphType string) EngineQuery
 
 // PivotQuery is a small builder surface for scoping the pivot-table SQL emitted by Sync / Detach /
 // UpdateExistingPivot. It is intentionally narrower than the full Query
@@ -68,24 +68,24 @@ type PivotCallback func(query PivotQuery) PivotQuery
 type QueryWithRelations interface {
 	// Has adds a relationship count / exists condition to the query.
 	// Defaults to operator ">=" and count 1.
-	Has(relation string, args ...any) Query
+	Has(relation string, args ...any) EngineQuery
 	// OrHas adds a relationship count / exists condition to the query with an "or" conjunction.
-	OrHas(relation string, args ...any) Query
+	OrHas(relation string, args ...any) EngineQuery
 	// DoesntHave adds a relationship absence condition - equivalent to Has(rel, "<", 1).
-	DoesntHave(relation string, args ...any) Query
+	DoesntHave(relation string, args ...any) EngineQuery
 	// OrDoesntHave adds a relationship absence condition with an "or" conjunction.
-	OrDoesntHave(relation string, args ...any) Query
+	OrDoesntHave(relation string, args ...any) EngineQuery
 	// WhereHas adds a relationship count / exists condition to the query with where clauses.
 	// Identical semantics to Has but conventionally used with a callback first arg.
-	WhereHas(relation string, args ...any) Query
+	WhereHas(relation string, args ...any) EngineQuery
 	// OrWhereHas adds a relationship count / exists condition to the query with where clauses
 	// and an "or" conjunction.
-	OrWhereHas(relation string, args ...any) Query
+	OrWhereHas(relation string, args ...any) EngineQuery
 	// WhereDoesntHave adds a relationship absence condition to the query with where clauses.
-	WhereDoesntHave(relation string, args ...any) Query
+	WhereDoesntHave(relation string, args ...any) EngineQuery
 	// OrWhereDoesntHave adds a relationship absence condition to the query with where clauses
 	// and an "or" conjunction.
-	OrWhereDoesntHave(relation string, args ...any) Query
+	OrWhereDoesntHave(relation string, args ...any) EngineQuery
 
 	// HasMorph adds a polymorphic relationship count / exists condition to the query.
 	// types is a slice of model instances (e.g. []any{&Post{}, &Video{}}); the morph value
@@ -93,97 +93,97 @@ type QueryWithRelations interface {
 	// resolve the distinct morph values from the parent table's type column at compile time,
 	// mirroring Eloquent's hasMorph(['*']) auto-discovery; Has()/WhereHas() on a MorphTo
 	// relation takes that path automatically, the way Eloquent's has() delegates to hasMorph.
-	HasMorph(relation string, types []any, args ...any) Query
+	HasMorph(relation string, types []any, args ...any) EngineQuery
 	// OrHasMorph adds a polymorphic relationship count / exists condition with an "or" conjunction.
-	OrHasMorph(relation string, types []any, args ...any) Query
+	OrHasMorph(relation string, types []any, args ...any) EngineQuery
 	// DoesntHaveMorph adds a polymorphic relationship absence condition.
-	DoesntHaveMorph(relation string, types []any, args ...any) Query
+	DoesntHaveMorph(relation string, types []any, args ...any) EngineQuery
 	// OrDoesntHaveMorph adds a polymorphic relationship absence condition with an "or" conjunction.
-	OrDoesntHaveMorph(relation string, types []any, args ...any) Query
+	OrDoesntHaveMorph(relation string, types []any, args ...any) EngineQuery
 	// WhereHasMorph adds a polymorphic relationship count / exists condition to the query with
 	// where clauses. Callbacks may be MorphRelationCallback for per-type scoping.
-	WhereHasMorph(relation string, types []any, args ...any) Query
+	WhereHasMorph(relation string, types []any, args ...any) EngineQuery
 	// OrWhereHasMorph adds a polymorphic relationship count / exists condition with where clauses
 	// and an "or" conjunction.
-	OrWhereHasMorph(relation string, types []any, args ...any) Query
+	OrWhereHasMorph(relation string, types []any, args ...any) EngineQuery
 	// WhereDoesntHaveMorph adds a polymorphic relationship absence condition with where clauses.
-	WhereDoesntHaveMorph(relation string, types []any, args ...any) Query
+	WhereDoesntHaveMorph(relation string, types []any, args ...any) EngineQuery
 	// OrWhereDoesntHaveMorph adds a polymorphic relationship absence condition with where clauses
 	// and an "or" conjunction.
-	OrWhereDoesntHaveMorph(relation string, types []any, args ...any) Query
+	OrWhereDoesntHaveMorph(relation string, types []any, args ...any) EngineQuery
 
 	// WithAggregate adds a sub-select query to include an aggregate value for a relationship.
 	// fn must be one of: count, max, min, sum, avg, exists. column accepts a column name, a
 	// table-qualified name, "*", or a raw expression (database/query's Raw/Expression), the
 	// string|Expression union Laravel's withAggregate accepts; relation may carry an "as" rename
 	// ("Books as book_total").
-	WithAggregate(relation string, column any, fn string, args ...any) Query
+	WithAggregate(relation string, column any, fn string, args ...any) EngineQuery
 	// WithCount adds sub-select queries to count the relations. Each entry may be either a
 	// string ("Books", or "Books as book_total" for a rename) or a RelationCount struct for
 	// scoped/aliased counts.
-	WithCount(relations ...any) Query
+	WithCount(relations ...any) EngineQuery
 	// WithMax adds sub-select queries to include the max of the relation's column.
-	WithMax(relation string, column any, args ...any) Query
+	WithMax(relation string, column any, args ...any) EngineQuery
 	// WithMin adds sub-select queries to include the min of the relation's column.
-	WithMin(relation string, column any, args ...any) Query
+	WithMin(relation string, column any, args ...any) EngineQuery
 	// WithSum adds sub-select queries to include the sum of the relation's column.
-	WithSum(relation string, column any, args ...any) Query
+	WithSum(relation string, column any, args ...any) EngineQuery
 	// WithAvg adds sub-select queries to include the average of the relation's column.
-	WithAvg(relation string, column any, args ...any) Query
+	WithAvg(relation string, column any, args ...any) EngineQuery
 	// WithExists adds sub-select queries to include the existence of related models. The column
 	// is Laravel's `exists(...) as alias` (an integer 0/1 on MySQL and SQLite, a native boolean on
 	// PostgreSQL), and `CASE WHEN EXISTS (...) THEN 1 ELSE 0 END` on SQL Server, where EXISTS cannot
 	// stand in a select list. Laravel casts the alias to bool; a `bool` dest field reads it on every
 	// driver, an integer one does not on PostgreSQL.
-	WithExists(relations ...string) Query
+	WithExists(relations ...string) EngineQuery
 
 	// WhereRelation adds a relationship existence condition with a single where on the related
 	// rows, mirroring Laravel's whereRelation: WhereRelation("Books", "title", "Go") is
 	// WhereHas("Books", func(q) { q.Where("title", "Go") }). A callback may be given in place of
 	// the column to constrain the related rows freely.
-	WhereRelation(relation string, column any, args ...any) Query
+	WhereRelation(relation string, column any, args ...any) EngineQuery
 	// OrWhereRelation is WhereRelation with an "or" conjunction.
-	OrWhereRelation(relation string, column any, args ...any) Query
+	OrWhereRelation(relation string, column any, args ...any) EngineQuery
 	// WhereDoesntHaveRelation adds a relationship absence condition with a single where on the
 	// related rows, mirroring Laravel's whereDoesntHaveRelation.
-	WhereDoesntHaveRelation(relation string, column any, args ...any) Query
+	WhereDoesntHaveRelation(relation string, column any, args ...any) EngineQuery
 	// OrWhereDoesntHaveRelation is WhereDoesntHaveRelation with an "or" conjunction.
-	OrWhereDoesntHaveRelation(relation string, column any, args ...any) Query
+	OrWhereDoesntHaveRelation(relation string, column any, args ...any) EngineQuery
 	// WithWhereHas constrains the query by the relation and eager loads it with the same
 	// constraint, mirroring Laravel's withWhereHas.
-	WithWhereHas(relation string, args ...any) Query
+	WithWhereHas(relation string, args ...any) EngineQuery
 	// WhereBelongsTo constrains the query to the rows that belong to the given model (or models),
 	// mirroring Laravel's whereBelongsTo: the parent's foreign key is matched against the related
 	// models' keys. The relation defaults to the related model's type name.
-	WhereBelongsTo(related any, relation ...string) Query
+	WhereBelongsTo(related any, relation ...string) EngineQuery
 	// OrWhereBelongsTo is WhereBelongsTo with an "or" conjunction.
-	OrWhereBelongsTo(related any, relation ...string) Query
+	OrWhereBelongsTo(related any, relation ...string) EngineQuery
 	// WhereAttachedTo constrains the query to the rows attached to the given model through a
 	// many-to-many relation, mirroring Laravel's whereAttachedTo: the relation defaults to the
 	// plural camel form of the related model's type name, and the related model's key list matches
 	// inside the relation's existence subquery the way whereKey writes it (integer keys inlined
 	// through whereIntegerInRaw, other keys bound).
-	WhereAttachedTo(related any, relation ...string) Query
+	WhereAttachedTo(related any, relation ...string) EngineQuery
 	// OrWhereAttachedTo is WhereAttachedTo with an "or" conjunction. Mirrors Laravel's
 	// orWhereAttachedTo.
-	OrWhereAttachedTo(related any, relation ...string) Query
+	OrWhereAttachedTo(related any, relation ...string) EngineQuery
 	// WhereAttachedToCollection is WhereAttachedTo for a collection of models, mirroring Laravel's
 	// whereAttachedTo called with a collection: every model's key joins the list the existence
 	// subquery matches against the related table's key.
-	WhereAttachedToCollection(related any, relation ...string) Query
+	WhereAttachedToCollection(related any, relation ...string) EngineQuery
 	// WhereMorphedTo constrains the query to rows whose MorphTo relation points to the given model,
 	// slice of models (homogeneous or heterogeneous), model reflect.Type, morph type string, or nil
 	// (morph_type IS NULL). Mirrors Laravel's QueriesRelationships::whereMorphedTo.
-	WhereMorphedTo(relation string, model any) Query
+	WhereMorphedTo(relation string, model any) EngineQuery
 	// OrWhereMorphedTo is WhereMorphedTo with an "or" conjunction. Mirrors orWhereMorphedTo.
-	OrWhereMorphedTo(relation string, model any) Query
+	OrWhereMorphedTo(relation string, model any) EngineQuery
 	// WhereNotMorphedTo constrains the query to rows whose MorphTo relation does not point to the
 	// given model, slice of models, model reflect.Type, or morph type string, using null-safe
 	// equality (<=> / IS on SQLite) so rows with NULL morph_type are preserved. Mirrors
 	// QueriesRelationships::whereNotMorphedTo.
-	WhereNotMorphedTo(relation string, model any) Query
+	WhereNotMorphedTo(relation string, model any) EngineQuery
 	// OrWhereNotMorphedTo is WhereNotMorphedTo with an "or" conjunction. Mirrors orWhereNotMorphedTo.
-	OrWhereNotMorphedTo(relation string, model any) Query
+	OrWhereNotMorphedTo(relation string, model any) EngineQuery
 }
 
 // RelationCount is an entry accepted by WithCount that pairs a relation name with an optional

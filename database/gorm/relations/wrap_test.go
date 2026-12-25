@@ -106,7 +106,7 @@ func TestRelationQuery_GetResults_SingleMissMaterialisesDefault(t *testing.T) {
 	core := &relationQuery{
 		info: RelationInfo{Kind: KindHasOne},
 		hooks: Hooks{
-			FirstRow: func(query contractsorm.Query, dest any) (bool, error) { return false, nil },
+			FirstRow: func(query contractsorm.EngineQuery, dest any) (bool, error) { return false, nil },
 			BuildDefault: func(value any, parent any) (any, bool, error) {
 				return &defaultModel{Name: "fallback"}, true, nil
 			},

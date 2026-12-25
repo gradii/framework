@@ -13,7 +13,7 @@ import (
 func TestHasManyThroughRelation_One_NarrowsTheKind(t *testing.T) {
 	firstRows := 0
 	hooks := Hooks{
-		FirstRow: func(query contractsorm.Query, dest any) (bool, error) {
+		FirstRow: func(query contractsorm.EngineQuery, dest any) (bool, error) {
 			firstRows++
 
 			return true, nil

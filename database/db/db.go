@@ -148,24 +148,57 @@ func (r *DB) BeginTransaction() (contractsdb.Tx, error) {
 }
 
 func (r *DB) Connection(name string) contractsdb.DB {
-	if name == "" {
+	if r == nil {
+		return nil
+	}
+	if name == "" && r.config != nil {
 		name = r.config.GetString("database.default")
 	}
 
+	if db := r.cachedConnection(name); db != nil {
+		return r.bindContext(db)
+	}
+
+	db := r.buildAndCacheConnection(name)
+	if db == nil {
+		return nil
+	}
+
+	return r.bindContext(db)
+}
+
+func (r *DB) HasConnection() bool {
+	if r == nil {
+		return false
+	}
+	if r.connection != nil || r.state.pretend() {
+		return true
+	}
+	if tx, ok := r.Tx.(*Tx); ok && tx != nil && (tx.txBuilder != nil || tx.pinned != nil) {
+		return true
+	}
+	return false
+}
+
+func (r *DB) cachedConnection(name string) contractsdb.DB {
 	r.queries.mu.RLock()
+	defer r.queries.mu.RUnlock()
 	if db, ok := r.queries.m[name]; ok && connectionIsCurrent(db) {
-		r.queries.mu.RUnlock()
 		return db
 	}
-	r.queries.mu.RUnlock()
+	return nil
+}
 
+func (r *DB) buildAndCacheConnection(name string) contractsdb.DB {
 	r.queries.mu.Lock()
 	defer r.queries.mu.Unlock()
 	if db, ok := r.queries.m[name]; ok && connectionIsCurrent(db) {
 		return db
 	}
 
-	db, err := BuildDB(r.ctx, r.config, r.logger.Log(), name, r.telemetryResolver)
+	// Build cached connections with context.Background() so a short-lived request
+	// context never leaks into the cached handle's ServerVersion closures.
+	db, err := BuildDB(context.Background(), r.config, r.logger.Log(), name, r.telemetryResolver)
 	if err != nil {
 		r.logger.Panicf(r.ctx, err.Error())
 		return nil
@@ -180,6 +213,21 @@ func (r *DB) Connection(name string) contractsdb.DB {
 	return db
 }
 
+func (r *DB) bindContext(db contractsdb.DB) contractsdb.DB {
+	if db == nil || r.ctx == nil {
+		return db
+	}
+	if concrete, ok := db.(*DB); ok && concrete.ctx == r.ctx {
+		return db
+	}
+	if r.ctx == context.Background() {
+		if concrete, ok := db.(*DB); ok && concrete.ctx == nil {
+			return db
+		}
+	}
+	return db.WithContext(r.ctx)
+}
+
 func connectionIsCurrent(connection contractsdb.DB) bool {
 	db, ok := connection.(*DB)
 	return !ok || db.connection == nil || db.connection.IsCurrent()
@@ -190,16 +238,56 @@ func (r *DB) Transaction(callback func(contractsdb.Tx) error, attempts ...int) e
 }
 
 func (r *DB) WithContext(ctx context.Context) contractsdb.DB {
-	db, err := NewDB(ctx, r.config, r.driver, r.logger, r.connection, r.telemetryResolver)
-	if err != nil {
-		r.logger.Panicf(r.ctx, err.Error())
+	if r == nil {
 		return nil
 	}
-	if r.state != nil {
-		db.state = r.state.newContext()
-		db.Tx.(*Tx).state = db.state
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return db
+	if r.driver == nil || len(r.driver.Pool().Writers) == 0 {
+		if r.logger != nil {
+			r.logger.Panicf(r.ctx, errors.DatabaseConnectionIsNil.Error())
+		}
+		return nil
+	}
+	instrument := r.instrument
+	if instrument == nil && r.connection != nil {
+		instrument = r.connection.Instrument()
+	}
+	tx := NewTx(ctx, r.config, r.driver, r.logger, r.connection, nil, &[]TxLog{}, instrument)
+	if tx.initErr != nil {
+		r.logger.Panicf(r.ctx, tx.initErr.Error())
+		return nil
+	}
+	state := tx.state
+	if r.state != nil {
+		state = r.state.newContext()
+		tx.state = state
+	} else {
+		if r.config != nil && r.connection != nil {
+			state.sticky = r.config.GetBool("database.connections."+r.connection.Name()+".sticky", false)
+			state.useUpsertAlias = r.config.GetBool("database.connections."+r.connection.Name()+".use_upsert_alias", false)
+		}
+		if r.connection != nil {
+			state.serverVersion = r.connection.ServerVersion
+		}
+	}
+	queries := r.queries
+	if queries == nil {
+		queries = &queriesCache{m: make(map[string]contractsdb.DB)}
+	}
+	return &DB{
+		Tx:                tx,
+		state:             state,
+		ctx:               ctx,
+		config:            r.config,
+		driver:            r.driver,
+		connection:        r.connection,
+		instrument:        instrument,
+		logger:            r.logger,
+		queries:           queries,
+		telemetryResolver: r.telemetryResolver,
+	}
 }
 
 type Tx struct {

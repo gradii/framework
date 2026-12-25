@@ -3,16 +3,17 @@ package orm
 import (
 	"context"
 	"database/sql"
+	"reflect"
 
 	"github.com/gradii/framework/contracts/database"
 	"github.com/gradii/framework/contracts/database/db"
 )
 
-type Orm interface {
+type Engine interface {
 	// Config gets the database config.
 	Config() database.Config
 	// Connection gets an Orm instance from the connection pool.
-	Connection(name string) Orm
+	Connection(name string) Engine
 	// DB gets the underlying database connection.
 	DB() (*sql.DB, error)
 	// Factory gets a new factory instance for the given model name.
@@ -58,16 +59,16 @@ type Orm interface {
 
 	// Observe registers an observer with the Orm.
 	Observe(model any, observer Observer)
-	// Query gets a new query builder instance.
-	Query() Query
+	// NewQuery gets a new engine query builder instance.
+	NewQuery() EngineQuery
 	// Fresh resets the Orm instance.
 	Fresh()
 	// SetQuery sets the query builder instance.
-	SetQuery(query Query)
+	SetQuery(query EngineQuery)
 	// Transaction runs a callback wrapped in a database transaction.
-	Transaction(txFunc func(tx Query) error) error
+	Transaction(txFunc func(tx EngineQuery) error) error
 	// WithContext sets the context to be used by the Orm.
-	WithContext(ctx context.Context) Orm
+	WithContext(ctx context.Context) Engine
 }
 
 // OfManyColumn is one column/aggregate pair of an OfManyColumns configuration — the Go form of one
@@ -78,7 +79,7 @@ type OfManyColumn struct {
 	Aggregate string
 }
 
-type Query interface {
+type EngineQuery interface {
 	// QueryWithRelations exposes the QueriesRelationships surface (Has / WhereHas / WithCount /
 	// HasMorph / etc.). Embedding it into Query lets users chain relationship queries with the
 	// rest of the builder: q.Where(...).Has("Books", ">=", 3).Get(&users).
@@ -97,9 +98,9 @@ type Query interface {
 	Relation(parent any, name string) RelationWriter
 	// Begin begins a new transaction
 	// DEPRECATED Use BeginTransaction instead.
-	Begin() (Query, error)
+	Begin() (EngineQuery, error)
 	// BeginTransaction begins a new transaction
-	BeginTransaction() (Query, error)
+	BeginTransaction() (EngineQuery, error)
 	// Commit commits the changes in a transaction.
 	Commit() error
 	// Context gets the context used by the query.
@@ -141,9 +142,12 @@ type Query interface {
 	DB() (*sql.DB, error)
 	// Delete deletes records matching given conditions, if the conditions are empty will delete all records.
 	Delete(value ...any) (*db.Result, error)
+	// Destroy retrieves the models matching the given primary keys and deletes each hydrated model
+	// individually so per-model retrieved, deleting, and deleted events fire.
+	Destroy(ids ...any) (int64, error)
 	// Distinct preserves the selected fields and returns distinct results. Optional columns
 	// specify DISTINCT ON in PostgreSQL and the distinct columns for aggregate queries.
-	Distinct(columns ...string) Query
+	Distinct(columns ...string) EngineQuery
 	// Driver gets the driver for the query.
 	Driver() string
 	// Each executes the callback over every matching model one at a time, reading 1000 rows per
@@ -234,17 +238,17 @@ type Query interface {
 	Get(dest any, columns ...any) error
 	// Group specifies the group method on the query.
 	// DEPRECATED Use GroupBy instead.
-	Group(column string) Query
+	Group(column string) EngineQuery
 	// GroupBy specifies the group method on the query.
-	GroupBy(column ...string) Query
+	GroupBy(column ...string) EngineQuery
 	// Having specifying HAVING conditions for the query.
-	Having(query any, args ...any) Query
+	Having(query any, args ...any) EngineQuery
 	// InRandomOrder specifies the order randomly.
-	InRandomOrder() Query
+	InRandomOrder() EngineQuery
 	// InTransaction checks if the query is in a transaction.
 	InTransaction() bool
 	// Join specifying JOIN conditions for the query.
-	Join(query string, args ...any) Query
+	Join(query string, args ...any) EngineQuery
 	// Lazy walks the query in pages of chunkSize (default 1000) and hands each hydrated model to
 	// callback through dest — a non-nil pointer to a model — with index counting the models seen
 	// so far, mirroring BuildsQueries::lazy: a query without an order is ordered by the model's
@@ -260,7 +264,7 @@ type Query interface {
 	// LazyByIdDesc is LazyById in descending order, mirroring BuildsQueries::lazyByIdDesc.
 	LazyByIdDesc(chunkSize uint64, dest any, callback func(index int) error, column ...string) error
 	// Limit the number of records returned.
-	Limit(limit int) Query
+	Limit(limit int) EngineQuery
 	// Take is an alias of Limit, mirroring Eloquent's Builder::take. On the has-family and
 	// through relation objects both Take and Limit are Eloquent's relation-level limit
 	// (HasOneOrMany::limit HasOneOrMany.php:555, HasOneOrManyThrough::limit
@@ -271,7 +275,7 @@ type Query interface {
 	// object carries the same branch (BelongsToMany::take BelongsToMany.php:1492 / BelongsToMany
 	// ::limit :1503), partitioned by the qualified foreign pivot key; oracle
 	// /tmp/eager-m2m-limit/probe.php B2 / B4.
-	Take(limit int) Query
+	Take(limit int) EngineQuery
 	// Load loads a relationship for the model. args may be a callback or other
 	// shapes accepted by With (e.g. "Books:id,name" column pruning is supported by
 	// embedding the column list in relation; a callback may be passed via args).
@@ -292,13 +296,13 @@ type Query interface {
 	// place without overwriting already-loaded attributes or relations.
 	LoadMorphCount(dest any, relation string, relations map[string]any) error
 	// LockForUpdate locks the selected rows in the table for updating.
-	LockForUpdate() Query
+	LockForUpdate() EngineQuery
 	// Make builds an unsaved model instance carrying the query's pending attributes (recorded by
 	// WithAttributes) and the attributes it is given, mirroring Laravel's Builder::make: the
 	// pending attributes merge underneath, so an attribute passed here wins; nothing is written.
 	Make(dest any, attributes ...any) error
 	// Model sets the model instance to be queried.
-	Model(value any) Query
+	Model(value any) EngineQuery
 	// OfMany configures a HasOne, MorphOne or HasOneThrough relation to return one row per parent
 	// through the aggregate join Laravel's ofMany installs, mirroring its string form: the
 	// column's aggregate is taken per parent and the related model's key joins the aggregate set
@@ -326,30 +330,30 @@ type Query interface {
 	// repeatedly while it collides (case-insensitively on the unqualified table name) with the
 	// related table, the through table, or (in correlated existence/aggregate subqueries) the
 	// enclosing parent qualifier. There is no explicit alias parameter.
-	OfMany(column, aggregate string, constraint ...func(Query) Query) Query
+	OfMany(column, aggregate string, constraint ...func(EngineQuery) EngineQuery) EngineQuery
 	// OfManyColumns configures the relation the way ofMany's ordered column map does, e.g.
 	// ofMany(['published_at' => 'max', 'id' => 'max']): the pairs are taken in order with each
 	// later pair breaking ties in the earlier ones, and the related model's key is appended with
 	// MAX when the columns omit it. constraint is ofMany's closure, as for OfMany. Uses the same
 	// join alias convention as OfMany (snake_case of the Relations() map key, with "_of_many"
 	// appended on table collision; no explicit alias parameter).
-	OfManyColumns(columns []OfManyColumn, constraint ...func(Query) Query) Query
+	OfManyColumns(columns []OfManyColumn, constraint ...func(EngineQuery) EngineQuery) EngineQuery
 	// LatestOfMany is shorthand for ofMany with every column aggregated "MAX" — Laravel's
 	// latestOfMany($column), which defaults to "id". The related model's key is appended as MAX
 	// when the columns omit it. Mirrors fedaco's latestOfMany(). Uses the same join alias
 	// convention as OfMany (snake_case of the Relations() map key, with "_of_many" appended on
 	// table collision; no explicit alias parameter).
-	LatestOfMany(column ...string) Query
+	LatestOfMany(column ...string) EngineQuery
 	// OldestOfMany is shorthand for ofMany with every column aggregated "MIN" — Laravel's
 	// oldestOfMany($column), which defaults to "id". The related model's key is appended as MAX
 	// when the columns omit it, exactly as ofMany appends it. Mirrors fedaco's oldestOfMany().
 	// Uses the same join alias convention as OfMany (snake_case of the Relations() map key, with
 	// "_of_many" appended on table collision; no explicit alias parameter).
-	OldestOfMany(column ...string) Query
+	OldestOfMany(column ...string) EngineQuery
 	// Offset specifies the number of records to skip before starting to return the records.
-	Offset(offset int) Query
+	Offset(offset int) EngineQuery
 	// Omit specifies columns that should be omitted from the query.
-	Omit(columns ...string) Query
+	Omit(columns ...string) EngineQuery
 	// WithZero names columns a struct write (Create, Save, Update with a struct, and the relation
 	// writes, which carry the list to the child they persist) carries even when the field holds its
 	// Go zero value. A Go struct cannot tell an unset field from one set to zero, so struct writes
@@ -358,61 +362,61 @@ type Query interface {
 	// primary key, which join only when named; Omit wins over it. The attribute and value
 	// maps FirstOrCreate, CreateOrFirst, UpdateOrCreate and IncrementOrCreate are given are added to
 	// the list for that call only, since a map value is an explicit assignment.
-	WithZero(columns ...string) Query
+	WithZero(columns ...string) EngineQuery
 	// Order specifies the order in which the results should be returned.
 	// DEPRECATED Use OrderByRaw instead.
-	Order(value any) Query
+	Order(value any) EngineQuery
 	// OrderBy specifies the order should be ascending, or the given direction. The direction must be asc
 	// or desc, as Laravel requires; a custom direction such as "DESC NULLS LAST" goes through OrderByRaw.
-	OrderBy(column string, direction ...string) Query
+	OrderBy(column string, direction ...string) EngineQuery
 	// OrderByDesc specifies the order should be descending.
-	OrderByDesc(column string) Query
+	OrderByDesc(column string) EngineQuery
 	// OrderByRaw specifies the order should be raw.
-	OrderByRaw(raw string) Query
+	OrderByRaw(raw string) EngineQuery
 	// Latest orders by the given column descending, defaulting to the model's created-at column,
 	// mirroring Laravel's Builder::latest.
-	Latest(column ...string) Query
+	Latest(column ...string) EngineQuery
 	// Oldest orders by the given column ascending, defaulting to the model's created-at column,
 	// mirroring Laravel's Builder::oldest.
-	Oldest(column ...string) Query
+	Oldest(column ...string) EngineQuery
 	// OrWhere adds an "or where" clause to the query. Supports the same shapes as Where, including
 	// subquery values (`Query`, `func(Query) Query`, `RelationCallback`, or `func(Query)`).
-	OrWhere(query any, args ...any) Query
+	OrWhere(query any, args ...any) EngineQuery
 	// OrWhereBetween adds an "or where column between x and y" clause to the query.
-	OrWhereBetween(column string, x, y any) Query
+	OrWhereBetween(column string, x, y any) EngineQuery
 	// OrWhereColumn adds an "or where column" comparison clause to the query, mirroring
 	// Builder::orWhereColumn. One trailing column means equality with that column; two mean the
 	// operator and then the column.
-	OrWhereColumn(column1 string, column2 ...string) Query
+	OrWhereColumn(column1 string, column2 ...string) EngineQuery
 	// OrWhereIn adds an "or where column in" clause to the query. column may be a column name or
 	// Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
-	OrWhereIn(column any, values any) Query
+	OrWhereIn(column any, values any) EngineQuery
 	// OrWhereJsonContains adds an "or where JSON contains" clause to the query.
-	OrWhereJsonContains(column string, value any) Query
+	OrWhereJsonContains(column string, value any) EngineQuery
 	// OrWhereJsonContainsKey add a clause that determines if a JSON path exists to the query.
-	OrWhereJsonContainsKey(column string) Query
+	OrWhereJsonContainsKey(column string) EngineQuery
 	// OrWhereJsonDoesntContain add an "or where JSON not contains" clause to the query.
-	OrWhereJsonDoesntContain(column string, value any) Query
+	OrWhereJsonDoesntContain(column string, value any) EngineQuery
 	// OrWhereJsonDoesntContainKey add a clause that determines if a JSON path does not exist to the query.
-	OrWhereJsonDoesntContainKey(column string) Query
+	OrWhereJsonDoesntContainKey(column string) EngineQuery
 	// OrWhereJsonLength add an "or where JSON length" clause to the query. Mirrors
 	// Laravel's Builder::orWhereJsonLength, so args is either (length) for an
 	// equality check or (operator, length) for a comparison.
-	OrWhereJsonLength(column string, args ...any) Query
+	OrWhereJsonLength(column string, args ...any) EngineQuery
 	// OrWhereNot adds a negated "or where" clause, mirroring Eloquent's Builder::orWhereNot
 	// (Builder.php:420). A callback with no other arguments runs as one nested group
 	// carrying the "or not" connector; a column with its value (including a subquery `Query` or
 	// `func(Query) Query`) is handed to the underlying query builder, which renders "or not col = ?";
 	// an array first argument expands through the inner builder's addArrayOfWheres under the
 	// "or not" boolean — `or not (not "b" = ? or not "c" = ?)`.
-	OrWhereNot(query any, args ...any) Query
+	OrWhereNot(query any, args ...any) EngineQuery
 	// OrWhereNotBetween adds an "or where column not between x and y" clause to the query.
-	OrWhereNotBetween(column string, x, y any) Query
+	OrWhereNotBetween(column string, x, y any) EngineQuery
 	// OrWhereNotIn adds an "or where column not in" clause to the query. column may be a column name
 	// or Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
-	OrWhereNotIn(column any, values any) Query
+	OrWhereNotIn(column any, values any) EngineQuery
 	// OrWhereNull adds a "or where column is null" clause to the query.
-	OrWhereNull(column string) Query
+	OrWhereNull(column string) EngineQuery
 	// Paginate the given query into a simple paginator.
 	Paginate(page, limit int, dest any, total *int64) error
 	// SimplePaginate retrieves one page of rows without counting the total, mirroring Laravel's
@@ -431,7 +435,7 @@ type Query interface {
 	// error, and so is more than one.
 	Sole(dest any) error
 	// Raw creates a raw query.
-	Raw(sql string, values ...any) Query
+	Raw(sql string, values ...any) EngineQuery
 	// Restore restores a soft deleted model.
 	Restore(model ...any) (*db.Result, error)
 	// Rollback rolls back the changes in a transaction.
@@ -448,17 +452,17 @@ type Query interface {
 	Scan(dest any) error
 	// Scopes applies one or more query scopes immediately — Eloquent's Builder::scopes(), not the
 	// deferred global-scope registration — so clauses chained after the call follow the scope's.
-	Scopes(funcs ...func(Query) Query) Query
+	Scopes(funcs ...func(EngineQuery) EngineQuery) EngineQuery
 	// Select specifies fields that should be retrieved from the database.
-	Select(columns ...string) Query
+	Select(columns ...string) EngineQuery
 	// SelectRaw specifies a raw SQL query for selecting fields.
-	SelectRaw(query any, args ...any) Query
+	SelectRaw(query any, args ...any) EngineQuery
 	// SelectSub adds a subselect expression aliased as `as`, mirroring Laravel's
 	// Builder::selectSub: query may be an ORM Query, an ORM/query builder closure, a
 	// *query.Builder, or a raw SQL string.
-	SelectSub(query any, as string) Query
+	SelectSub(query any, as string) EngineQuery
 	// SharedLock locks the selected rows in the table.
-	SharedLock() Query
+	SharedLock() EngineQuery
 	// Sum calculates the sum of a column's values and populates the destination object.
 	Sum(column string, dest any) error
 	// Avg calculates the average of a column's values.
@@ -483,11 +487,11 @@ type Query interface {
 	// example a catalog name that must be addressed verbatim — and it is rendered as given, with no
 	// prefix added. That mirrors Laravel's withoutTablePrefix(), which the query builder itself does
 	// not expose.
-	Table(name any, args ...any) Query
+	Table(name any, args ...any) EngineQuery
 	// ToSql returns the query as a SQL string.
-	ToSql() ToSql
+	ToSql() EngineToSql
 	// ToRawSql returns the query as a raw SQL string.
-	ToRawSql() ToSql
+	ToRawSql() EngineToSql
 	// Update updates records with the given column and values
 	Update(column any, value ...any) (*db.Result, error)
 	// UpdateOrCreate finds the first record that matches the given attributes
@@ -513,9 +517,9 @@ type Query interface {
 	ValueOrFail(column string, dest any) error
 	// UseWritePdo forces the query's reads to run on the write connection rather than the reader
 	// replica. Mirrors Laravel's Builder::useWritePdo.
-	UseWritePdo() Query
+	UseWritePdo() EngineQuery
 	// When executes the callback if the condition is true, otherwise the falseCallback if it is given.
-	When(condition bool, callback func(query Query) Query, falseCallback ...func(query Query) Query) Query
+	When(condition bool, callback func(query EngineQuery) EngineQuery, falseCallback ...func(query EngineQuery) EngineQuery) EngineQuery
 	// Where adds a "where" clause to the query, mirroring Eloquent's Builder::where. A callback
 	// with no other arguments runs against a new query without relationships: its eager loads
 	// merge into this query and its wheres join this query as one nested group. Subquery values
@@ -523,42 +527,42 @@ type Query interface {
 	// right-hand side, left-hand side (when an operator/value follows), and inside array/map
 	// conditions. Every other condition is applied to the underlying query builder as it is written;
 	// raw SQL goes through WhereRaw, the way Eloquent separates where() from whereRaw().
-	Where(query any, args ...any) Query
+	Where(query any, args ...any) EngineQuery
 	// WhereRaw adds a raw where clause, mirroring Eloquent's Builder::whereRaw: the fragment renders
 	// verbatim and the values bind to its placeholders in order.
-	WhereRaw(query string, args ...any) Query
+	WhereRaw(query string, args ...any) EngineQuery
 	// OrWhereRaw adds a raw where clause with the "or" connector, mirroring Builder::orWhereRaw.
-	OrWhereRaw(query string, args ...any) Query
+	OrWhereRaw(query string, args ...any) EngineQuery
 	// WhereAll adds a "where all columns match" clause to the query. Supports subquery values
 	// (`Query` or `func(Query) Query`).
-	WhereAll(columns []string, args ...any) Query
+	WhereAll(columns []string, args ...any) EngineQuery
 	// WhereAny adds a "where any of columns match" clause to the query. Supports subquery values
 	// (`Query` or `func(Query) Query`).
-	WhereAny(columns []string, args ...any) Query
+	WhereAny(columns []string, args ...any) EngineQuery
 	// WhereBetween adds a "where column between x and y" clause to the query.
-	WhereBetween(column string, x, y any) Query
+	WhereBetween(column string, x, y any) EngineQuery
 	// WhereColumn adds a "where" clause comparing two columns to the query, mirroring
 	// Builder::whereColumn. One trailing column means equality with that column; two mean the
 	// operator and then the column.
-	WhereColumn(column1 string, column2 ...string) Query
+	WhereColumn(column1 string, column2 ...string) EngineQuery
 	// WhereIn adds a "where column in" clause to the query. column may be a column name or
 	// Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
-	WhereIn(column any, values any) Query
+	WhereIn(column any, values any) EngineQuery
 	// WhereJsonContains add a "where JSON contains" clause to the query.
-	WhereJsonContains(column string, value any) Query
+	WhereJsonContains(column string, value any) EngineQuery
 	// WhereJsonContainsKey add a clause that determines if a JSON path exists to the query.
-	WhereJsonContainsKey(column string) Query
+	WhereJsonContainsKey(column string) EngineQuery
 	// WhereJsonDoesntContain add a "where JSON not contains" clause to the query.
-	WhereJsonDoesntContain(column string, value any) Query
+	WhereJsonDoesntContain(column string, value any) EngineQuery
 	// WhereJsonDoesntContainKey add a clause that determines if a JSON path does not exist to the query.
-	WhereJsonDoesntContainKey(column string) Query
+	WhereJsonDoesntContainKey(column string) EngineQuery
 	// WhereJsonLength add a "where JSON length" clause to the query. Mirrors
 	// Laravel's Builder::whereJsonLength, so args is either (length) for an
 	// equality check or (operator, length) for a comparison.
-	WhereJsonLength(column string, args ...any) Query
+	WhereJsonLength(column string, args ...any) EngineQuery
 	// WhereNone adds a "where none of columns match" clause to the query. Supports subquery values
 	// (`Query` or `func(Query) Query`).
-	WhereNone(columns []string, args ...any) Query
+	WhereNone(columns []string, args ...any) EngineQuery
 	// WhereNot adds a negated where clause, mirroring Eloquent's Builder::whereNot
 	// (Builder.php:407), which is where($column, $operator, $value, $boolean.' not'). A callback
 	// with no other arguments runs as one nested group carrying the "and not" connector; a
@@ -568,30 +572,30 @@ type Query interface {
 	// addArrayOfWheres under the "and not" boolean, negating every column inside one group —
 	// `and not (not "b" = ? and not "c" = ?)` — where the raw Query\Builder::whereNot nests twice
 	// (`and not (("b" = ? and "c" = ?))`).
-	WhereNot(query any, args ...any) Query
+	WhereNot(query any, args ...any) EngineQuery
 	// WhereNotBetween adds a "where column not between x and y" clause to the query.
-	WhereNotBetween(column string, x, y any) Query
+	WhereNotBetween(column string, x, y any) EngineQuery
 	// WhereNotIn adds a "where column not in" clause to the query. column may be a column name or
 	// Expression; values may be a slice of scalars or a subquery (`Query` or `func(Query) Query`).
-	WhereNotIn(column any, values any) Query
+	WhereNotIn(column any, values any) EngineQuery
 	// WhereNotNull adds a "where column is not null" clause to the query.
-	WhereNotNull(column string) Query
+	WhereNotNull(column string) EngineQuery
 	// WhereNull adds a "where column is null" clause to the query.
-	WhereNull(column string) Query
+	WhereNull(column string) EngineQuery
 	// WhereKey constrains the query to the row (or rows) with the given primary key, mirroring
 	// Laravel's Builder::whereKey. A slice stands for several keys; a model stands for its own key.
-	WhereKey(id any) Query
+	WhereKey(id any) EngineQuery
 	// WhereKeyNot excludes the row (or rows) with the given primary key, mirroring Laravel's
 	// Builder::whereKeyNot.
-	WhereKeyNot(id any) Query
+	WhereKeyNot(id any) EngineQuery
 	// Except excludes the given models by primary key, mirroring Laravel's Builder::except.
-	Except(models any) Query
+	Except(models any) EngineQuery
 	// WithAttributes adds the attributes as where equalities and remembers them for every model the
 	// query creates afterwards, mirroring Laravel's Builder::withAttributes. Pass a map, or a column
 	// with its value. asConditions false records the attributes without adding the where clauses.
-	WithAttributes(attributes any, args ...any) Query
+	WithAttributes(attributes any, args ...any) EngineQuery
 	// WithoutEvents disables event firing for the query.
-	WithoutEvents() Query
+	WithoutEvents() EngineQuery
 	// ApplyScope mounts a named scope on this query — Laravel's withGlobalScope($name, $scope) — and
 	// returns the query. The scope runs when a statement is prepared from the query, not at call
 	// time (Scopes() is the immediate form), on the copy that statement compiles from, in mount
@@ -601,7 +605,7 @@ type Query interface {
 	//
 	// The scope belongs to this query alone: a query built elsewhere never inherits it, and Clone()
 	// copies the mount rather than sharing it.
-	ApplyScope(name string, scope func(Query) Query) Query
+	ApplyScope(name string, scope func(EngineQuery) EngineQuery) EngineQuery
 	// RemoveScope removes the scope mounted under name from this query and records the removal, so
 	// the scopes the framework mounts by itself — the built-in soft-delete predicates, mounted per
 	// model when the statement is prepared — are dropped too. Laravel's withoutGlobalScope($name)
@@ -613,10 +617,10 @@ type Query interface {
 	// OnlyTrashed's "is not null" stays when the soft-delete scope is removed afterwards.
 	//
 	// The built-in scopes answer to the names in contracts/database/orm/scope.go.
-	RemoveScope(name string) Query
+	RemoveScope(name string) EngineQuery
 	// Without removes the given relations from the eager-load list set by With.
 	// Mirrors fedaco's without().
-	Without(relations ...string) Query
+	Without(relations ...string) EngineQuery
 	// WithoutTimestamps runs the callback with the query's automatic created_at / updated_at
 	// stamping suspended, mirroring Eloquent's HasTimestamps::withoutTimestamps for the query-level
 	// Go surface: while a scope is active, writes through the query write neither column — a value
@@ -625,16 +629,16 @@ type Query interface {
 	// propagates. The callback's error is returned unchanged.
 	WithoutTimestamps(callback func() error) error
 	// WithTrashed allows soft deleted models to be included in the results.
-	WithTrashed() Query
+	WithTrashed() EngineQuery
 	// WithoutTrashed restricts the results to non-soft-deleted models, mirroring Laravel's
 	// SoftDeletes::withoutTrashed: SoftDeletingScope is removed and replaced by an explicit
 	// "deleted_at is null" predicate at the call position, so calling WithoutTrashed after
 	// WithTrashed restores the non-deleted filter.
-	WithoutTrashed() Query
+	WithoutTrashed() EngineQuery
 	// OnlyTrashed restricts the results to the soft deleted models, mirroring Laravel's
 	// SoftDeletes::onlyTrashed: the automatic "not deleted" predicate is dropped and replaced by a
 	// "deleted_at is not null" one.
-	OnlyTrashed() Query
+	OnlyTrashed() EngineQuery
 	// With eagerly loads the given relationships using Goravel's own loader (does not
 	// delegate to GORM Preload). Accepts the union of fedaco's with(...) shapes:
 	//
@@ -649,25 +653,51 @@ type Query interface {
 	//
 	// Supports HasOne, HasMany, BelongsTo, BelongsToMany, MorphOne, MorphMany,
 	// HasOneThrough and HasManyThrough.
-	With(args ...any) Query
+	With(args ...any) EngineQuery
 	// WithOnly clears the eager-load list set by With, then adds the given
 	// relations. Mirrors fedaco's withOnly().
-	WithOnly(args ...any) Query
+	WithOnly(args ...any) EngineQuery
 }
 
 type QueryWithContext interface {
-	WithContext(ctx context.Context) Query
+	WithContext(ctx context.Context) EngineQuery
 }
 
-// QueryWithClone is the optional capability a Query implements when it can hand out an independent
-// copy. Orm.Query() uses it to return a new builder per call, which is what the Query() contract
-// promises and what Laravel's Connection::query() does. A Query without it is returned as stored.
+// QueryWithClone is the optional capability an EngineQuery implements when it can hand out an independent
+// copy.
 type QueryWithClone interface {
-	Clone() Query
+	Clone() EngineQuery
 }
 
 type QueryWithObserver interface {
 	Observe(model any, observer Observer)
+}
+
+// QueryWithTargetModel is the optional capability an EngineQuery implements when it can bind a
+// target model reflect.Type directly without executing an eager Model(new(T)) call on mocks.
+type QueryWithTargetModel interface {
+	WithTargetModel(target reflect.Type) EngineQuery
+}
+
+// QueryWithSession is the optional capability an EngineQuery implements when it can spawn a fresh,
+// clause-free EngineQuery sharing the same underlying transaction/connection session.
+type QueryWithSession interface {
+	NewSessionQuery() EngineQuery
+}
+
+// QueryWithRowPresence is the optional capability an EngineQuery implements when single-row reads
+// report explicit row presence without overloading zero-valued structs or scalar values.
+type QueryWithRowPresence interface {
+	FirstFound(dest any) (bool, error)
+	FindFound(dest any, conds ...any) (bool, error)
+	FreshFound(model any, dest any, with ...string) (bool, error)
+	ValueFound(column string, dest any) (bool, error)
+}
+
+// RelationWithRowPresence is the optional capability a RelationQuery implements when GetResults
+// reports explicit row presence (including WithDefault materialization) for single-result relations.
+type RelationWithRowPresence interface {
+	GetResultsFound(dest any) (bool, error)
 }
 
 type ModelWithConnection interface {
@@ -715,7 +745,7 @@ type PivotKeyed interface {
 	PivotKeys() []string
 }
 
-type ToSql interface {
+type EngineToSql interface {
 	Count() string
 	Create(value any) string
 	Delete(value ...any) string

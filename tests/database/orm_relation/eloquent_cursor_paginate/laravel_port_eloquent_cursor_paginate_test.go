@@ -24,7 +24,7 @@ import (
 //     tests/database/orm_relation/soft_deletes_integration), whereas Eloquent's
 //     ensureOrderForCursorPagination defaults to `$this->orderBy($this->model->getQualifiedKeyName(), 'asc')`.
 //     Tests where Laravel omits orderBy specify that qualified primary-key order explicitly.
-//   - Union cursor pagination: `contracts/database/orm.Query` does not expose `Union` / `UnionAll`
+//   - Union cursor pagination: `contracts/database/orm.Query[T]` does not expose `Union` / `UnionAll`
 //     directly (in Laravel, `Eloquent\Builder` forwards `unionAll` via `__call` onto its base
 //     `Query\Builder`, and the other two union tests in this file call `->toBase()->union(...)`
 //     explicitly). Those three union cases execute on the base `contracts/database/db.Query`
@@ -58,10 +58,10 @@ func (ecpTestUser) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-func eloquentCursorPaginateSchema(t *testing.T, query contractsorm.Query) {
+func eloquentCursorPaginateSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table test_posts (id integer primary key autoincrement, title varchar null, user_id integer null, created_at datetime null, updated_at datetime null)`,
 		`create table test_users (id integer primary key autoincrement, name varchar null, created_at datetime null, updated_at datetime null)`,
 	)
@@ -93,8 +93,8 @@ func cursorParameterNames(t *testing.T, encoded string) []string {
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentCursorPaginate_CursorPaginationOnTopOfColumns(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
 	posts := make([]map[string]any, 0, 16)
 	for i := 1; i <= 16; i++ {
@@ -102,15 +102,15 @@ func TestEloquentCursorPaginate_CursorPaginationOnTopOfColumns(t *testing.T) {
 			"title": fmt.Sprintf("Title %d", i),
 		})
 	}
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err := tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	var dest []ecpTestPost
-	page1, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).
+	dest1, page1, err := tx.Query[ecpTestPost]().
 		Select("id", "title").
 		OrderBy("test_posts.id").
-		CursorPaginate(15, "", &dest)
+		CursorPaginate(15, "")
 	require.NoError(t, err)
+	require.Len(t, dest1, 15)
 	require.Len(t, page1.Items, 15)
 	assert.Equal(t, 15, page1.PerPage)
 	assert.True(t, page1.HasMorePages)
@@ -124,12 +124,12 @@ func TestEloquentCursorPaginate_CursorPaginationOnTopOfColumns(t *testing.T) {
 	}
 
 	// Traverse forward to page 2 and verify the 16th row.
-	dest = nil
-	page2, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).
+	dest2, page2, err := tx.Query[ecpTestPost]().
 		Select("id", "title").
 		OrderBy("test_posts.id").
-		CursorPaginate(15, *page1.NextCursor, &dest)
+		CursorPaginate(15, *page1.NextCursor)
 	require.NoError(t, err)
+	require.Len(t, dest2, 1)
 	require.Len(t, page2.Items, 1)
 	assert.Equal(t, int64(16), page2.Items[0]["id"])
 	assert.Equal(t, "Title 16", page2.Items[0]["title"])
@@ -138,12 +138,12 @@ func TestEloquentCursorPaginate_CursorPaginationOnTopOfColumns(t *testing.T) {
 	require.NotNil(t, page2.PreviousCursor)
 
 	// Traverse backward to page 1 via PreviousCursor.
-	dest = nil
-	backToPage1, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).
+	backDest, backToPage1, err := tx.Query[ecpTestPost]().
 		Select("id", "title").
 		OrderBy("test_posts.id").
-		CursorPaginate(15, *page2.PreviousCursor, &dest)
+		CursorPaginate(15, *page2.PreviousCursor)
 	require.NoError(t, err)
+	require.Len(t, backDest, 15)
 	require.Len(t, backToPage1.Items, 15)
 	assert.Equal(t, "Title 1", backToPage1.Items[0]["title"])
 	assert.Equal(t, "Title 15", backToPage1.Items[14]["title"])
@@ -152,10 +152,10 @@ func TestEloquentCursorPaginate_CursorPaginationOnTopOfColumns(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithUnion(t *testing.T) {
-	query, db := newRelationQueryAndDB(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx, db := newRelationQueryAndDB(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestPost]().FillAndInsert([]map[string]any{
 		{"title": "Hello world", "user_id": 1},
 		{"title": "Goodbye world", "user_id": 2},
 		{"title": "Howdy", "user_id": 3},
@@ -213,8 +213,8 @@ func TestEloquentCursorPaginate_PaginationWithUnion(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithDistinct(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
 	var posts []map[string]any
 	for i := 1; i <= 3; i++ {
@@ -223,21 +223,20 @@ func TestEloquentCursorPaginate_PaginationWithDistinct(t *testing.T) {
 			map[string]any{"title": "Goodbye world"},
 		)
 	}
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err := tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestPost{}).Distinct()
+	base := tx.Query[ecpTestPost]().Distinct()
 
-	var all []ecpTestPost
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 6)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), count)
 
-	var dest []ecpTestPost
-	page, err := cloneRelationQuery(t, base).OrderBy("test_posts.id").CursorPaginate(15, "", &dest)
+	_, page, err := base.Clone().OrderBy("test_posts.id").CursorPaginate(15, "")
 	require.NoError(t, err)
 	assert.Len(t, page.Items, 6)
 	assert.False(t, page.HasMorePages)
@@ -246,8 +245,8 @@ func TestEloquentCursorPaginate_PaginationWithDistinct(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithWhereClause(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
 	var posts []map[string]any
 	for i := 1; i <= 3; i++ {
@@ -256,21 +255,20 @@ func TestEloquentCursorPaginate_PaginationWithWhereClause(t *testing.T) {
 			map[string]any{"title": "Goodbye world", "user_id": 2},
 		)
 	}
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err := tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestPost{}).WhereNull("user_id")
+	base := tx.Query[ecpTestPost]().WhereNull("user_id")
 
-	var all []ecpTestPost
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 3)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), count)
 
-	var dest []ecpTestPost
-	page, err := cloneRelationQuery(t, base).OrderBy("test_posts.id").CursorPaginate(15, "", &dest)
+	_, page, err := base.Clone().OrderBy("test_posts.id").CursorPaginate(15, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 3)
 	assert.Equal(t, int64(1), page.Items[0]["id"])
@@ -279,13 +277,13 @@ func TestEloquentCursorPaginate_PaginationWithWhereClause(t *testing.T) {
 	assert.False(t, page.HasMorePages)
 
 	// Multi-page traversal with perPage=2 over the filtered set (ids 1, 3 -> id 5).
-	page1, err := cloneRelationQuery(t, base).OrderBy("test_posts.id").CursorPaginate(2, "", &dest)
+	_, page1, err := base.Clone().OrderBy("test_posts.id").CursorPaginate(2, "")
 	require.NoError(t, err)
 	require.Len(t, page1.Items, 2)
 	assert.True(t, page1.HasMorePages)
 	require.NotNil(t, page1.NextCursor)
 
-	page2, err := cloneRelationQuery(t, base).OrderBy("test_posts.id").CursorPaginate(2, *page1.NextCursor, &dest)
+	_, page2, err := base.Clone().OrderBy("test_posts.id").CursorPaginate(2, *page1.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, page2.Items, 1)
 	assert.Equal(t, int64(5), page2.Items[0]["id"])
@@ -293,10 +291,10 @@ func TestEloquentCursorPaginate_PaginationWithWhereClause(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithHasClause(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{{}, {}, {}})
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{{}, {}, {}})
 	require.NoError(t, err)
 
 	var posts []map[string]any
@@ -307,21 +305,20 @@ func TestEloquentCursorPaginate_PaginationWithHasClause(t *testing.T) {
 			map[string]any{"title": "Howdy", "user_id": 3},
 		)
 	}
-	_, err = cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err = tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestUser{}).Has("Posts")
+	base := tx.Query[ecpTestUser]().Has("Posts")
 
-	var all []ecpTestUser
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
-	var dest []ecpTestUser
-	page, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(15, "", &dest)
+	_, page, err := base.Clone().OrderBy("test_users.id").CursorPaginate(15, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)
 	assert.Equal(t, int64(2), page.Items[0]["id"])
@@ -329,14 +326,14 @@ func TestEloquentCursorPaginate_PaginationWithHasClause(t *testing.T) {
 	assert.False(t, page.HasMorePages)
 
 	// Multi-page traversal with perPage=1 (user 2 -> user 3).
-	p1, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(1, "", &dest)
+	_, p1, err := base.Clone().OrderBy("test_users.id").CursorPaginate(1, "")
 	require.NoError(t, err)
 	require.Len(t, p1.Items, 1)
 	assert.Equal(t, int64(2), p1.Items[0]["id"])
 	assert.True(t, p1.HasMorePages)
 	require.NotNil(t, p1.NextCursor)
 
-	p2, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(1, *p1.NextCursor, &dest)
+	_, p2, err := base.Clone().OrderBy("test_users.id").CursorPaginate(1, *p1.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, p2.Items, 1)
 	assert.Equal(t, int64(3), p2.Items[0]["id"])
@@ -344,10 +341,10 @@ func TestEloquentCursorPaginate_PaginationWithHasClause(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithWhereHasClause(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{{}, {}, {}})
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{{}, {}, {}})
 	require.NoError(t, err)
 
 	var posts []map[string]any
@@ -358,23 +355,22 @@ func TestEloquentCursorPaginate_PaginationWithWhereHasClause(t *testing.T) {
 			map[string]any{"title": "Howdy", "user_id": 3},
 		)
 	}
-	_, err = cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err = tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	base := tx.Query[ecpTestUser]().WhereHasRel[ecpTestPost]("Posts", func(q contractsorm.Query[ecpTestPost]) contractsorm.Query[ecpTestPost] {
 		return q.Where("title", "Howdy")
 	})
 
-	var all []ecpTestUser
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 1)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
 
-	var dest []ecpTestUser
-	page, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(15, "", &dest)
+	_, page, err := base.Clone().OrderBy("test_users.id").CursorPaginate(15, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, int64(3), page.Items[0]["id"])
@@ -384,10 +380,10 @@ func TestEloquentCursorPaginate_PaginationWithWhereHasClause(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithWhereExistsClause(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{{}, {}, {}})
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{{}, {}, {}})
 	require.NoError(t, err)
 
 	var posts []map[string]any
@@ -398,27 +394,26 @@ func TestEloquentCursorPaginate_PaginationWithWhereExistsClause(t *testing.T) {
 			map[string]any{"title": "Howdy", "user_id": 3},
 		)
 	}
-	_, err = cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err = tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestUser{})
-	ob := base.(*databasegorm.OrmBuilder)
+	base := tx.Query[ecpTestUser]()
+	ob := base.Unwrap().(*databasegorm.OrmBuilder)
 	ob.GetQuery().WhereExists(func(sub *databasequery.Builder) *databasequery.Builder {
 		return sub.Select(databasequery.Raw("1")).
 			From("test_posts", "").
 			WhereColumn("test_posts.user_id", "=", "test_users.id", "and")
 	}, "and", false)
 
-	var all []ecpTestUser
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
-	var dest []ecpTestUser
-	page, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(15, "", &dest)
+	_, page, err := base.Clone().OrderBy("test_users.id").CursorPaginate(15, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)
 	assert.Equal(t, int64(2), page.Items[0]["id"])
@@ -427,10 +422,10 @@ func TestEloquentCursorPaginate_PaginationWithWhereExistsClause(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithMultipleWhereClauses(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{{}, {}, {}, {}})
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{{}, {}, {}, {}})
 	require.NoError(t, err)
 
 	var posts []map[string]any
@@ -442,50 +437,47 @@ func TestEloquentCursorPaginate_PaginationWithMultipleWhereClauses(t *testing.T)
 			map[string]any{"title": "Howdy", "user_id": 4},
 		)
 	}
-	_, err = cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err = tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestUser{})
-	ob := base.(*databasegorm.OrmBuilder)
+	base := tx.Query[ecpTestUser]()
+	ob := base.Unwrap().(*databasegorm.OrmBuilder)
 	ob.GetQuery().WhereExists(func(sub *databasequery.Builder) *databasequery.Builder {
 		return sub.Select(databasequery.Raw("1")).
 			From("test_posts", "").
 			WhereColumn("test_posts.user_id", "=", "test_users.id", "and")
 	}, "and", false)
-	base = base.WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	base = base.WhereHasRel[ecpTestPost]("Posts", func(q contractsorm.Query[ecpTestPost]) contractsorm.Query[ecpTestPost] {
 		return q.Where("title", "Howdy")
 	}).Where("id", "<", 5).OrderBy("id")
 
-	clonedQuery := cloneRelationQuery(t, base)
-	anotherQuery := cloneRelationQuery(t, base)
+	clonedQuery := base.Clone()
+	anotherQuery := base.Clone()
 
-	var all []ecpTestUser
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
-	var dest []ecpTestUser
-	fullPage, err := base.CursorPaginate(15, "", &dest)
+	_, fullPage, err := base.CursorPaginate(15, "")
 	require.NoError(t, err)
 	require.Len(t, fullPage.Items, 2)
 	assert.Equal(t, int64(3), fullPage.Items[0]["id"])
 	assert.Equal(t, int64(4), fullPage.Items[1]["id"])
 	assert.False(t, fullPage.HasMorePages)
 
-	dest = nil
-	singlePage, err := clonedQuery.CursorPaginate(1, "", &dest)
+	_, singlePage, err := clonedQuery.CursorPaginate(1, "")
 	require.NoError(t, err)
 	require.Len(t, singlePage.Items, 1)
 	assert.Equal(t, int64(3), singlePage.Items[0]["id"])
 	assert.True(t, singlePage.HasMorePages)
 	require.NotNil(t, singlePage.NextCursor)
 
-	dest = nil
 	cursorFromID3 := encodeTestCursor(t, "id", 3, true)
-	after3Page, err := anotherQuery.CursorPaginate(5, cursorFromID3, &dest)
+	_, after3Page, err := anotherQuery.CursorPaginate(5, cursorFromID3)
 	require.NoError(t, err)
 	require.Len(t, after3Page.Items, 1)
 	assert.Equal(t, int64(4), after3Page.Items[0]["id"])
@@ -495,10 +487,10 @@ func TestEloquentCursorPaginate_PaginationWithMultipleWhereClauses(t *testing.T)
 }
 
 func TestEloquentCursorPaginate_PaginationWithMultipleUnionAndMultipleWhereClauses(t *testing.T) {
-	query, db := newRelationQueryAndDB(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx, db := newRelationQueryAndDB(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestPost]().FillAndInsert([]map[string]any{
 		{"title": "Post A", "user_id": 100},
 		{"title": "Post B", "user_id": 101},
 	})
@@ -521,12 +513,13 @@ func TestEloquentCursorPaginate_PaginationWithMultipleUnionAndMultipleWhereClaus
 	require.NotNil(t, result.PreviousCursor)
 	assert.Equal(t, []string{"id"}, cursorParameterNames(t, *result.PreviousCursor))
 
-	var postB ecpTestPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ecpTestPost{}).
+	postB, err := tx.Query[ecpTestPost]().
 		Select("id", "title", "user_id").
 		Where("user_id", 101).
 		Where("id", ">", 1).
-		First(&postB))
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, postB)
 	require.NotNil(t, postB.Title)
 	assert.Equal(t, "Post B", *postB.Title, "Expect `Post B` is the result of the second query")
 
@@ -537,16 +530,16 @@ func TestEloquentCursorPaginate_PaginationWithMultipleUnionAndMultipleWhereClaus
 }
 
 func TestEloquentCursorPaginate_PaginationWithMultipleAliases(t *testing.T) {
-	query, db := newRelationQueryAndDB(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx, db := newRelationQueryAndDB(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{
 		{"name": "A (user)"},
 		{"name": "C (user)"},
 	})
 	require.NoError(t, err)
 
-	_, err = cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert([]map[string]any{
+	_, err = tx.Query[ecpTestPost]().FillAndInsert([]map[string]any{
 		{"title": "B (post)"},
 		{"title": "D (post)"},
 	})
@@ -590,34 +583,32 @@ func TestEloquentCursorPaginate_PaginationWithMultipleAliases(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithAliasedOrderBy(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{
 		{}, {}, {}, {}, {}, {},
 	})
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestUser{}).Select("id as user_id").OrderBy("user_id")
-	clonedQuery := cloneRelationQuery(t, base)
-	anotherQuery := cloneRelationQuery(t, base)
+	base := tx.Query[ecpTestUser]().Select("id as user_id").OrderBy("user_id")
+	clonedQuery := base.Clone()
+	anotherQuery := base.Clone()
 
-	var all []map[string]any
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 6)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), count)
 
-	var dest []map[string]any
-	fullPage, err := base.CursorPaginate(15, "", &dest)
+	_, fullPage, err := base.CursorPaginate(15, "")
 	require.NoError(t, err)
 	assert.Len(t, fullPage.Items, 6)
 	assert.False(t, fullPage.HasMorePages)
 
-	dest = nil
-	firstThree, err := clonedQuery.CursorPaginate(3, "", &dest)
+	_, firstThree, err := clonedQuery.CursorPaginate(3, "")
 	require.NoError(t, err)
 	require.Len(t, firstThree.Items, 3)
 	assert.Equal(t, int64(1), firstThree.Items[0]["user_id"])
@@ -626,9 +617,8 @@ func TestEloquentCursorPaginate_PaginationWithAliasedOrderBy(t *testing.T) {
 	assert.True(t, firstThree.HasMorePages)
 	require.NotNil(t, firstThree.NextCursor)
 
-	dest = nil
 	cursorFromUserID2 := encodeTestCursor(t, "user_id", 2, true)
-	after2, err := anotherQuery.CursorPaginate(10, cursorFromUserID2, &dest)
+	_, after2, err := anotherQuery.CursorPaginate(10, cursorFromUserID2)
 	require.NoError(t, err)
 	require.Len(t, after2.Items, 4)
 	assert.Equal(t, int64(3), after2.Items[0]["user_id"])
@@ -640,11 +630,10 @@ func TestEloquentCursorPaginate_PaginationWithAliasedOrderBy(t *testing.T) {
 	require.NotNil(t, after2.PreviousCursor)
 
 	// Walk back via PreviousCursor -> user_id 1, 2.
-	dest = nil
-	before3, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).
+	_, before3, err := tx.Query[ecpTestUser]().
 		Select("id as user_id").
 		OrderBy("user_id").
-		CursorPaginate(10, *after2.PreviousCursor, &dest)
+		CursorPaginate(10, *after2.PreviousCursor)
 	require.NoError(t, err)
 	require.Len(t, before3.Items, 2)
 	assert.Equal(t, int64(1), before3.Items[0]["user_id"])
@@ -652,8 +641,8 @@ func TestEloquentCursorPaginate_PaginationWithAliasedOrderBy(t *testing.T) {
 }
 
 func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelect(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
 	var posts []map[string]any
 	for i := 1; i <= 3; i++ {
@@ -662,24 +651,23 @@ func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelect(t *testin
 			map[string]any{"title": "Goodbye world"},
 		)
 	}
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err := tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestPost{}).
+	base := tx.Query[ecpTestPost]().
 		OrderBy("title").
 		Distinct("title").
 		Select("title")
 
-	var all []ecpTestPost
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
-	var dest []ecpTestPost
-	page, err := cloneRelationQuery(t, base).CursorPaginate(15, "", &dest)
+	_, page, err := base.Clone().CursorPaginate(15, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)
 	assert.Equal(t, "Goodbye world", page.Items[0]["title"])
@@ -687,14 +675,14 @@ func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelect(t *testin
 	assert.False(t, page.HasMorePages)
 
 	// Multi-page traversal with perPage=1 across distinct titles.
-	p1, err := cloneRelationQuery(t, base).CursorPaginate(1, "", &dest)
+	_, p1, err := base.Clone().CursorPaginate(1, "")
 	require.NoError(t, err)
 	require.Len(t, p1.Items, 1)
 	assert.Equal(t, "Goodbye world", p1.Items[0]["title"])
 	assert.True(t, p1.HasMorePages)
 	require.NotNil(t, p1.NextCursor)
 
-	p2, err := cloneRelationQuery(t, base).CursorPaginate(1, *p1.NextCursor, &dest)
+	_, p2, err := base.Clone().CursorPaginate(1, *p1.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, p2.Items, 1)
 	assert.Equal(t, "Hello world", p2.Items[0]["title"])
@@ -702,16 +690,16 @@ func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelect(t *testin
 }
 
 func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelectAndJoin(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{
 		{}, {}, {}, {}, {},
 	})
 	require.NoError(t, err)
 
-	var users []ecpTestUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ecpTestUser{}).OrderBy("id").Get(&users))
+	users, err := tx.Query[ecpTestUser]().OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 5)
 
 	var posts []map[string]any
@@ -724,24 +712,23 @@ func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelectAndJoin(t 
 			})
 		}
 	}
-	_, err = cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert(posts)
+	_, err = tx.Query[ecpTestPost]().FillAndInsert(posts)
 	require.NoError(t, err)
 
-	base := cloneRelationQuery(t, query).Model(&ecpTestUser{}).
+	base := tx.Query[ecpTestUser]().
 		Join("test_posts", "test_posts.user_id", "=", "test_users.id").
 		Distinct("test_users.id").
 		Select("test_users.*")
 
-	var all []ecpTestUser
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 5)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), count)
 
-	var dest []ecpTestUser
-	page, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(15, "", &dest)
+	_, page, err := base.Clone().OrderBy("test_users.id").CursorPaginate(15, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 5)
 	for i := 0; i < 5; i++ {
@@ -750,7 +737,7 @@ func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelectAndJoin(t 
 	assert.False(t, page.HasMorePages)
 
 	// Multi-page cursor traversal (2 -> 2 -> 1) over the joined distinct query.
-	p1, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(2, "", &dest)
+	_, p1, err := base.Clone().OrderBy("test_users.id").CursorPaginate(2, "")
 	require.NoError(t, err)
 	require.Len(t, p1.Items, 2)
 	assert.Equal(t, int64(1), p1.Items[0]["id"])
@@ -758,7 +745,7 @@ func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelectAndJoin(t 
 	assert.True(t, p1.HasMorePages)
 	require.NotNil(t, p1.NextCursor)
 
-	p2, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(2, *p1.NextCursor, &dest)
+	_, p2, err := base.Clone().OrderBy("test_users.id").CursorPaginate(2, *p1.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, p2.Items, 2)
 	assert.Equal(t, int64(3), p2.Items[0]["id"])
@@ -766,7 +753,7 @@ func TestEloquentCursorPaginate_PaginationWithDistinctColumnsAndSelectAndJoin(t 
 	assert.True(t, p2.HasMorePages)
 	require.NotNil(t, p2.NextCursor)
 
-	p3, err := cloneRelationQuery(t, base).OrderBy("test_users.id").CursorPaginate(2, *p2.NextCursor, &dest)
+	_, p3, err := base.Clone().OrderBy("test_users.id").CursorPaginate(2, *p2.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, p3.Items, 1)
 	assert.Equal(t, int64(5), p3.Items[0]["id"])

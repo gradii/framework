@@ -23,7 +23,7 @@ import (
 // constrainedBooks is the relation callback the oracle's with('posts', fn ($q) => $q->where(...))
 // shapes use.
 func constrainedBooks(title string) contractsorm.RelationCallback {
-	return func(q contractsorm.Query) contractsorm.Query { return q.Where("title", title) }
+	return func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("title", title) }
 }
 
 // Plain after constrained: the later plain entry replaces in place, matching array_merge's key
@@ -113,7 +113,7 @@ func TestWithMergePrecedence_ScopePlainWithReplacesOuterConstraint(t *testing.T)
 // the child's getEagerLoads(). Oracle: with('posts', cb) then a nested with('posts') loads {A,B}.
 func TestWithMergePrecedence_NestedWhereClosurePlainWithReplacesOuterConstraint(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{}).With("Books", constrainedBooks("Go")).(*OrmBuilder)
-	q = q.Where(func(nested contractsorm.Query) contractsorm.Query { return nested.With("Books") }).(*OrmBuilder)
+	q = q.Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery { return nested.With("Books") }).(*OrmBuilder)
 
 	require.Len(t, q.eagerLoad, 1)
 	assert.Nil(t, q.eagerLoad[0].Callback)

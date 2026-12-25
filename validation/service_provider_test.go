@@ -8,9 +8,9 @@ import (
 
 	"github.com/gradii/framework/contracts/binding"
 	contractsconsole "github.com/gradii/framework/contracts/console"
-	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	contractsdb "github.com/gradii/framework/contracts/database/db"
 	contractsfoundation "github.com/gradii/framework/contracts/foundation"
-	mocksorm "github.com/gradii/framework/mocks/database/orm"
+	mocksdb "github.com/gradii/framework/mocks/database/db"
 	mocksfoundation "github.com/gradii/framework/mocks/foundation"
 	"github.com/gradii/framework/validation/console"
 )
@@ -43,7 +43,7 @@ func TestServiceProvider_Boot(t *testing.T) {
 	tests := []struct {
 		name string
 	}{
-		{name: "builds the ORM and registers the commands"},
+		{name: "builds the DB and registers the commands"},
 	}
 
 	for _, tt := range tests {
@@ -54,7 +54,7 @@ func TestServiceProvider_Boot(t *testing.T) {
 			})
 
 			mockApp := mocksfoundation.NewApplication(t)
-			mockApp.EXPECT().MakeOrm().Return(mocksorm.NewOrm(t)).Once()
+			mockApp.EXPECT().MakeDB().Return(mocksdb.NewDB(t)).Once()
 			mockApp.EXPECT().LangPath().Return("lang").Once()
 			mockApp.EXPECT().Commands([]contractsconsole.Command{
 				console.NewLangPublishCommand("lang", LangFS),
@@ -67,20 +67,20 @@ func TestServiceProvider_Boot(t *testing.T) {
 	}
 }
 
-func TestMakeOrm(t *testing.T) {
-	first := mocksorm.NewOrm(t)
-	second := mocksorm.NewOrm(t)
+func TestMakeDB(t *testing.T) {
+	first := mocksdb.NewDB(t)
+	second := mocksdb.NewDB(t)
 	mockApp := mocksfoundation.NewApplication(t)
-	mockApp.EXPECT().MakeOrm().Return(first).Once()
-	mockApp.EXPECT().MakeOrm().Return(second).Once()
+	mockApp.EXPECT().MakeDB().Return(first).Once()
+	mockApp.EXPECT().MakeDB().Return(second).Once()
 
 	tests := []struct {
 		name string
 		app  contractsfoundation.Application
-		want []contractsorm.Orm
+		want []contractsdb.DB
 	}{
-		{name: "returns nil when the provider never registered", want: []contractsorm.Orm{nil, nil}},
-		{name: "resolves the new instance after the binding is dropped", app: mockApp, want: []contractsorm.Orm{first, second}},
+		{name: "returns nil when the provider never registered", want: []contractsdb.DB{nil, nil}},
+		{name: "resolves the new instance after the binding is dropped", app: mockApp, want: []contractsdb.DB{first, second}},
 	}
 
 	for _, tt := range tests {
@@ -91,7 +91,7 @@ func TestMakeOrm(t *testing.T) {
 			})
 			registeredApp = tt.app
 
-			got := []contractsorm.Orm{makeOrm(), makeOrm()}
+			got := []contractsdb.DB{makeDB(), makeDB()}
 
 			for i := range tt.want {
 				assert.True(t, tt.want[i] == got[i], "call %d returned the wrong instance", i+1)

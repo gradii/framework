@@ -66,7 +66,7 @@ func (ehoPost) Relations() map[string]contractsorm.Relation {
 // --- schema & seeding --------------------------------------------------------
 
 // ehoSetup mirrors EloquentHasOneIsTest::afterRefreshingDatabase().
-func ehoSetup(t *testing.T) contractsorm.Query {
+func ehoSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	query := newRelationQuery(t)
@@ -76,12 +76,10 @@ func ehoSetup(t *testing.T) contractsorm.Query {
 	)
 
 	post := ehoPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, query.Query[ehoPost]().Create(&post))
 
 	attachment := ehoAttachment{}
-	rel, ok := cloneRelationQuery(t, query).Related(&post, "Attachment").(contractsorm.HasOneRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.Create(&attachment))
+	require.NoError(t, query.HasOne[ehoAttachment](&post, "Attachment").Create(&attachment))
 
 	return query
 }
@@ -91,72 +89,82 @@ func ehoSetup(t *testing.T) contractsorm.Query {
 func TestEloquentHasOneIs_ChildIsNotNull(t *testing.T) {
 	query := ehoSetup(t)
 
-	var parent ehoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoPost{}).First(&parent))
+	parent, err := query.Query[ehoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	var child *ehoAttachment
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(child))
+	assert.False(t, query.HasOne[ehoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, query.HasOne[ehoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentHasOneIs_ChildIsModel(t *testing.T) {
 	query := ehoSetup(t)
 
-	var parent ehoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoPost{}).First(&parent))
-	var child ehoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoAttachment{}).First(&child))
+	parent, err := query.Query[ehoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := query.Query[ehoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.True(t, query.HasOne[ehoAttachment](parent, "Attachment").Is(child))
+	assert.False(t, query.HasOne[ehoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentHasOneIs_ChildIsNotAnotherModel(t *testing.T) {
 	query := ehoSetup(t)
 
-	var parent ehoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoPost{}).First(&parent))
+	parent, err := query.Query[ehoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	child := ehoAttachment{ID: 2}
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, query.HasOne[ehoAttachment](parent, "Attachment").Is(&child))
+	assert.True(t, query.HasOne[ehoAttachment](parent, "Attachment").IsNot(&child))
 }
 
 func TestEloquentHasOneIs_NullChildIsNotModel(t *testing.T) {
 	query := ehoSetup(t)
 
-	var parent ehoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoPost{}).First(&parent))
-	var child ehoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoAttachment{}).First(&child))
+	parent, err := query.Query[ehoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := query.Query[ehoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	child.PostID = nil
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, query.HasOne[ehoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, query.HasOne[ehoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentHasOneIs_ChildIsNotModelWithAnotherTable(t *testing.T) {
 	query := ehoSetup(t)
 
-	var parent ehoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoPost{}).First(&parent))
-	var child ehoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoAttachment{}).First(&child))
+	parent, err := query.Query[ehoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := query.Query[ehoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	child.setTable("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, query.HasOne[ehoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, query.HasOne[ehoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentHasOneIs_ChildIsNotModelWithAnotherConnection(t *testing.T) {
 	query := ehoSetup(t)
 
-	var parent ehoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoPost{}).First(&parent))
-	var child ehoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoAttachment{}).First(&child))
+	parent, err := query.Query[ehoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := query.Query[ehoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	child.setConnection("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, query.HasOne[ehoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, query.HasOne[ehoAttachment](parent, "Attachment").IsNot(child))
 }

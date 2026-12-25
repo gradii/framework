@@ -5,7 +5,7 @@ import (
 
 	"github.com/gradii/framework/contracts/binding"
 	consolecontract "github.com/gradii/framework/contracts/console"
-	"github.com/gradii/framework/contracts/database/orm"
+	"github.com/gradii/framework/contracts/database/db"
 	"github.com/gradii/framework/contracts/foundation"
 	contractstranslation "github.com/gradii/framework/contracts/translation"
 	"github.com/gradii/framework/validation/console"
@@ -17,14 +17,14 @@ var (
 	registeredApp foundation.Application
 )
 
-// makeOrm resolves the ORM facade from the application, and returns nil when the
+// makeDB resolves the DB facade from the application, and returns nil when the
 // provider never registered.
-func makeOrm() orm.Orm {
+func makeDB() db.DB {
 	if registeredApp == nil {
 		return nil
 	}
 
-	return registeredApp.MakeOrm()
+	return registeredApp.MakeDB()
 }
 
 type ServiceProvider struct {
@@ -49,8 +49,8 @@ func (r *ServiceProvider) Register(app foundation.Application) {
 }
 
 func (r *ServiceProvider) Boot(app foundation.Application) {
-	// Resolving the ORM builds it at boot, so its connection warning keeps its timing.
-	_ = app.MakeOrm()
+	// Resolving DB builds it at boot, so its connection warning keeps its timing.
+	_ = app.MakeDB()
 	langFacade = app.MakeLang
 
 	app.Commands([]consolecontract.Command{

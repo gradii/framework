@@ -171,17 +171,17 @@ func TestCreateReadsTheGeneratedKeyByItsColumnType(t *testing.T) {
 func TestCreateWithARawSelectPermitsOmit(t *testing.T) {
 	for _, operation := range []struct {
 		name string
-		run  func(contractsorm.Query, any) error
+		run  func(contractsorm.Query[dialectUser], *dialectUser) error
 	}{
-		{"Create", func(q contractsorm.Query, value any) error { return q.Create(value) }},
-		{"Save", func(q contractsorm.Query, value any) error { return q.Save(value) }},
+		{"Create", func(q contractsorm.Query[dialectUser], value *dialectUser) error { return q.Create(value) }},
+		{"Save", func(q contractsorm.Query[dialectUser], value *dialectUser) error { return q.Save(value) }},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
-			query, recorder := newRecordingDialectQuery(t, postgres.NewDialect(), postgres.Name, &dialectUser{})
+			query, recorder := newRecordingDialectQuery(t, postgres.NewDialect(), postgres.Name, nil)
 			recorder.returnRows("returning", []string{"id"}, []driver.Value{int64(1)})
 
 			value := &dialectUser{Name: "kept", Avatar: "omitted"}
-			require.NoError(t, operation.run(query.SelectRaw("count(*) as total").Omit("avatar"), value))
+			require.NoError(t, operation.run(contractsorm.NewTx(query).Query[dialectUser]().SelectRaw("count(*) as total").Omit("avatar"), value))
 			assert.Equal(t, uint(1), value.ID)
 			assert.Equal(t, `insert into "users" ("name") values ($1) returning "id"`, recorder.last(t))
 			assert.Equal(t, []string{"kept"}, recorder.lastArgs(t))

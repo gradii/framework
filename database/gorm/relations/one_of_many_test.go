@@ -35,12 +35,12 @@ func (oomUser) Relations() map[string]contractsorm.Relation {
 		"LatestLogin": contractsorm.HasOne{
 			Related:    &oomLogin{},
 			ForeignKey: "user_id",
-			OnQuery:    func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:    func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 		"Logins": contractsorm.HasOne{
 			Related:    &oomLogin{},
 			ForeignKey: "user_id",
-			OnQuery:    func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:    func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 		"ManyLogins": contractsorm.HasMany{
 			Related:    &oomLogin{},
@@ -49,12 +49,12 @@ func (oomUser) Relations() map[string]contractsorm.Relation {
 		"LatestImage": contractsorm.MorphOne{
 			Related: &oomImage{},
 			Name:    "imageable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 		"Images": contractsorm.MorphOne{
 			Related: &oomImage{},
 			Name:    "imageable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 		"ManyImages": contractsorm.MorphMany{
 			Related: &oomImage{},
@@ -63,12 +63,12 @@ func (oomUser) Relations() map[string]contractsorm.Relation {
 		"LatestThroughLogin": contractsorm.HasOneThrough{
 			Related: &oomThroughLogin{},
 			Through: &oomIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 		"Intermediates": contractsorm.HasOneThrough{
 			Related: &oomThroughLogin{},
 			Through: &oomIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 		"ManyThroughLogins": contractsorm.HasManyThrough{
 			Related: &oomThroughLogin{},

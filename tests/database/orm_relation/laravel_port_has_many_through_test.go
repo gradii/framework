@@ -18,7 +18,7 @@ import (
 // onto the framework ORM: one Go test per Laravel test method, named
 // TestHasManyThrough_<method without the test prefix>. The corpus's three tables (plus the
 // _default tables its default-relation test migrates) mirror createSchema() in sqlite DDL; rows are
-// seeded through the ORM, and relations are loaded explicitly through OrmBuilder.Load — the
+// seeded through the ORM, and relations are loaded explicitly through Load — the
 // harness's lazy-loading rule, since Go has no property-access magic.
 //
 // The corpus checks behaviour, not compiled SQL: it has no ->toSql() / ->toRawSql() pins. The
@@ -45,7 +45,7 @@ import (
 //   - ModelNotFoundException messages name the model and its ids; the Go ORM reports the fixed
 //     sentinel errors.OrmRecordNotFound ("record not found") for the single-key form, and
 //     errors.OrmModelNotFound naming the Go model and every requested id for the list form.
-//   - The six iteration ports run through Query.Related: the walk visits country 2's posts in
+//   - The six iteration ports run through HasManyThrough: the walk visits country 2's posts in
 //     key order and every page's SQL is the oracle's, pinned through the query log. The
 //     corpus's callback attribute-list assertions (array_keys(getAttributes()), including
 //     laravel_through_key) stay PHP-only: a typed Go model has no attribute bag, and the
@@ -235,10 +235,10 @@ func (hasManyThroughSoftCountry) Relations() map[string]contractsorm.Relation {
 
 // hasManyThroughSchema mirrors the corpus's createSchema() in sqlite DDL: users carries
 // softDeletes(), and every table carries timestamps() (nullable datetime columns).
-func hasManyThroughSchema(t *testing.T, query contractsorm.Query) {
+func hasManyThroughSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, email varchar not null unique, country_id integer not null, country_short varchar not null, created_at datetime null, updated_at datetime null, deleted_at datetime null)`,
 		`create table posts (id integer primary key autoincrement, user_id integer not null, title varchar not null, body text not null, email varchar not null, created_at datetime null, updated_at datetime null)`,
 		`create table countries (id integer primary key autoincrement, name varchar not null, shortname varchar not null, created_at datetime null, updated_at datetime null)`,
@@ -247,10 +247,10 @@ func hasManyThroughSchema(t *testing.T, query contractsorm.Query) {
 
 // hasManyThroughDefaultSchema mirrors migrateDefault(): the tables backing the corpus's
 // "default" hasManyThrough setup, whose foreign keys carry the class-derived names.
-func hasManyThroughDefaultSchema(t *testing.T, query contractsorm.Query) {
+func hasManyThroughDefaultSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users_default (id integer primary key autoincrement, email varchar not null unique, has_many_through_default_test_country_id integer not null, created_at datetime null, updated_at datetime null)`,
 		`create table posts_default (id integer primary key autoincrement, has_many_through_default_test_user_id integer not null, title varchar not null, body text not null, created_at datetime null, updated_at datetime null)`,
 		`create table countries_default (id integer primary key autoincrement, name varchar not null, created_at datetime null, updated_at datetime null)`,
@@ -258,47 +258,47 @@ func hasManyThroughDefaultSchema(t *testing.T, query contractsorm.Query) {
 }
 
 // hasManyThroughSeedData ports seedData(): country 1 (us) -> user 1 -> A title / Another title.
-func hasManyThroughSeedData(t *testing.T, query contractsorm.Query) {
+func hasManyThroughSeedData(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	country := hasManyThroughCountry{ID: 1, Name: "United States of America", Shortname: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 
 	user := hasManyThroughUser{ID: 1, Email: "taylorotwell@gmail.com", CountryShort: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
 
 	posts := []hasManyThroughPost{
 		{Title: "A title", Body: "A body", Email: "taylorotwell@gmail.com"},
 		{Title: "Another title", Body: "Another body", Email: "taylorotwell@gmail.com"},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").CreateMany(&posts))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").CreateMany(posts))
 }
 
 // hasManyThroughSeedDataExtended ports seedDataExtended(): country 2 (uk) with users 2-4, two
 // posts each, for the iteration ports.
-func hasManyThroughSeedDataExtended(t *testing.T, query contractsorm.Query) {
+func hasManyThroughSeedDataExtended(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	country := hasManyThroughCountry{ID: 2, Name: "United Kingdom", Shortname: "uk"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 
 	user := hasManyThroughUser{ID: 2, Email: "example1@gmail.com", CountryShort: "uk"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").CreateMany(&[]hasManyThroughPost{
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").CreateMany([]hasManyThroughPost{
 		{Title: "Example1 title1", Body: "Example1 body1", Email: "example1post1@gmail.com"},
 		{Title: "Example1 title2", Body: "Example1 body2", Email: "example1post2@gmail.com"},
 	}))
 
 	user = hasManyThroughUser{ID: 3, Email: "example2@gmail.com", CountryShort: "uk"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").CreateMany(&[]hasManyThroughPost{
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").CreateMany([]hasManyThroughPost{
 		{Title: "Example2 title1", Body: "Example2 body1", Email: "example2post1@gmail.com"},
 		{Title: "Example2 title2", Body: "Example2 body2", Email: "example2post2@gmail.com"},
 	}))
 
 	user = hasManyThroughUser{ID: 4, Email: "example3@gmail.com", CountryShort: "uk"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").CreateMany(&[]hasManyThroughPost{
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").CreateMany([]hasManyThroughPost{
 		{Title: "Example3 title1", Body: "Example3 body1", Email: "example3post1@gmail.com"},
 		{Title: "Example3 title2", Body: "Example3 body2", Email: "example3post2@gmail.com"},
 	}))
@@ -306,38 +306,38 @@ func hasManyThroughSeedDataExtended(t *testing.T, query contractsorm.Query) {
 
 // hasManyThroughSeedDefaultData ports seedDefaultData(): country 1 -> user 1 -> two posts on the
 // _default tables.
-func hasManyThroughSeedDefaultData(t *testing.T, query contractsorm.Query) {
+func hasManyThroughSeedDefaultData(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	country := hasManyThroughDefaultCountry{ID: 1, Name: "United States of America"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughDefaultCountry]().Create(&country))
 
 	user := hasManyThroughDefaultUser{ID: 1, Email: "taylorotwell@gmail.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughDefaultUser](&country, "Users").Create(&user))
 
 	posts := []hasManyThroughDefaultPost{
 		{Title: "A title", Body: "A body"},
 		{Title: "Another title", Body: "Another body"},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").CreateMany(&posts))
+	require.NoError(t, tx.HasMany[hasManyThroughDefaultPost](&user, "Posts").CreateMany(posts))
 }
 
 // hasManyThroughSeedFindFixture ports the seeding the two find tests share inline: country 1,
 // user 1, and posts with explicit ids 1 and 2.
-func hasManyThroughSeedFindFixture(t *testing.T, query contractsorm.Query) hasManyThroughCountry {
+func hasManyThroughSeedFindFixture(t *testing.T, tx *contractsorm.Tx) hasManyThroughCountry {
 	t.Helper()
 
 	country := hasManyThroughCountry{ID: 1, Name: "United States of America", Shortname: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 
 	user := hasManyThroughUser{ID: 1, Email: "taylorotwell@gmail.com", CountryShort: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
 
 	posts := []hasManyThroughPost{
 		{ID: 1, Title: "A title", Body: "A body", Email: "taylorotwell@gmail.com"},
 		{ID: 2, Title: "Another title", Body: "Another body", Email: "taylorotwell@gmail.com"},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").CreateMany(&posts))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").CreateMany(posts))
 
 	return country
 }
@@ -345,26 +345,28 @@ func hasManyThroughSeedFindFixture(t *testing.T, query contractsorm.Query) hasMa
 // --- ports of the corpus -----------------------------------------------------
 
 func TestHasManyThrough_ItLoadsAHasManyThroughRelationWithCustomKeys(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&country, "Posts"))
+	country, err := tx.Query[hasManyThroughCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Load(country, "Posts"))
 
 	require.Len(t, country.Posts, 2)
 	assert.Equal(t, "A title", country.Posts[0].Title)
 }
 
 func TestHasManyThrough_ItLoadsADefaultHasManyThroughRelation(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughDefaultSchema(t, query)
-	hasManyThroughSeedDefaultData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughDefaultSchema(t, tx)
+	hasManyThroughSeedDefaultData(t, tx)
 
-	country := hasManyThroughDefaultCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&country, "Posts"))
+	country, err := tx.Query[hasManyThroughDefaultCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
+	require.NoError(t, tx.Query[hasManyThroughDefaultCountry]().Load(country, "Posts"))
 
 	require.Len(t, country.Posts, 2)
 	assert.Equal(t, "A title", country.Posts[0].Title)
@@ -374,52 +376,57 @@ func TestHasManyThrough_ItLoadsADefaultHasManyThroughRelation(t *testing.T) {
 }
 
 func TestHasManyThrough_ItLoadsARelationWithCustomIntermediateAndLocalKey(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	country := hasManyThroughIntermediateCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&country, "Posts"))
+	country, err := tx.Query[hasManyThroughIntermediateCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
+	require.NoError(t, tx.Query[hasManyThroughIntermediateCountry]().Load(country, "Posts"))
 
 	require.Len(t, country.Posts, 2)
 	assert.Equal(t, "A title", country.Posts[0].Title)
 }
 
 func TestHasManyThrough_EagerLoadingARelationWithCustomIntermediateAndLocalKey(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	found := []hasManyThroughIntermediateCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasManyThroughIntermediateCountry{}).With("Posts").Get(&found))
+	found, err := tx.Query[hasManyThroughIntermediateCountry]().With("Posts").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 2)
 	assert.Equal(t, "A title", found[0].Posts[0].Title)
 }
 
 func TestHasManyThrough_WhereHasOnARelationWithCustomIntermediateAndLocalKey(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	countries := []hasManyThroughIntermediateCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasManyThroughIntermediateCountry{}).
-		WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "A title") }).
-		Get(&countries))
+	countries, err := tx.Query[hasManyThroughIntermediateCountry]().
+		WhereHasRel[hasManyThroughPost]("Posts", func(q contractsorm.Query[hasManyThroughPost]) contractsorm.Query[hasManyThroughPost] {
+		return q.Where("title", "A title")
+	}).
+		Get()
+	require.NoError(t, err)
 
 	assert.Len(t, countries, 1)
 }
 
 func TestHasManyThrough_WithWhereHasOnARelationWithCustomIntermediateAndLocalKey(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	countries := []hasManyThroughIntermediateCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasManyThroughIntermediateCountry{}).
-		WithWhereHas("Posts", func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "A title") }).
-		Get(&countries))
+	countries, err := tx.Query[hasManyThroughIntermediateCountry]().
+		WithWhereHasRel[hasManyThroughPost]("Posts", func(q contractsorm.Query[hasManyThroughPost]) contractsorm.Query[hasManyThroughPost] {
+		return q.Where("title", "A title")
+	}).
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, countries, 1)
 
@@ -431,12 +438,13 @@ func TestHasManyThrough_WithWhereHasOnARelationWithCustomIntermediateAndLocalKey
 }
 
 func TestHasManyThrough_FindMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	country := hasManyThroughSeedFindFixture(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	country := hasManyThroughSeedFindFixture(t, tx)
 
-	post := hasManyThroughPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").Find(&post, 1))
+	post, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, post)
 	assert.Equal(t, uint(1), post.ID)
 	assert.Equal(t, "A title", post.Title)
 
@@ -446,7 +454,7 @@ func TestHasManyThrough_FindMethod(t *testing.T) {
 	// inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = ? and
 	// "posts"."id" in (?, ?)` with bindings 1, 1, 2 — collecting every match.
 	posts := []hasManyThroughPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").Find(&posts, []any{1, 2}))
+	require.NoError(t, tx.HasManyThrough[hasManyThroughPost](&country, "Posts").Unwrap().Find(&posts, []any{1, 2}))
 	require.Len(t, posts, 2)
 	assert.Equal(t, uint(1), posts[0].ID)
 	assert.Equal(t, uint(2), posts[1].ID)
@@ -455,36 +463,35 @@ func TestHasManyThrough_FindMethod(t *testing.T) {
 
 	// find(new Collection([1, 2])) delegates the same way; a Go slice is that collection.
 	posts = nil
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").Find(&posts, []any{1, 2}))
+	require.NoError(t, tx.HasManyThrough[hasManyThroughPost](&country, "Posts").Unwrap().Find(&posts, []any{1, 2}))
 	require.Len(t, posts, 2)
 }
 
 func TestHasManyThrough_FindManyMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	country := hasManyThroughSeedFindFixture(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	country := hasManyThroughSeedFindFixture(t, tx)
 
-	posts := []hasManyThroughPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").FindMany(&posts, []any{1, 2}))
+	posts, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").FindMany([]any{1, 2})
+	require.NoError(t, err)
 	assert.Len(t, posts, 2)
 
 	// findMany(new Collection([1, 2])) is the same list in Go.
-	posts = nil
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").FindMany(&posts, []any{1, 2}))
+	posts, err = tx.HasManyThrough[hasManyThroughPost](&country, "Posts").FindMany([]any{1, 2})
+	require.NoError(t, err)
 	assert.Len(t, posts, 2)
 }
 
 func TestHasManyThrough_FirstOrFailThrowsAnException(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
 
 	country := hasManyThroughCountry{ID: 1, Name: "United States of America", Shortname: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 	user := hasManyThroughUser{ID: 1, Email: "taylorotwell@gmail.com", CountryShort: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
 
-	post := hasManyThroughPost{}
-	err := cloneRelationQuery(t, query).Related(&country, "Posts").FirstOrFail(&post)
+	_, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").FirstOrFail()
 	require.Error(t, err)
 
 	// Laravel throws ModelNotFoundException with the message "No query results for model
@@ -494,34 +501,32 @@ func TestHasManyThrough_FirstOrFailThrowsAnException(t *testing.T) {
 }
 
 func TestHasManyThrough_FindOrFailThrowsAnException(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
 
 	country := hasManyThroughCountry{ID: 1, Name: "United States of America", Shortname: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 	user := hasManyThroughUser{ID: 1, Email: "taylorotwell@gmail.com", CountryShort: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
 
-	post := hasManyThroughPost{}
-	err := cloneRelationQuery(t, query).Related(&country, "Posts").FindOrFail(&post, 1)
+	_, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").FindOrFail(1)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
 }
 
 func TestHasManyThrough_FindOrFailWithManyThrowsAnException(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
 
 	country := hasManyThroughCountry{ID: 1, Name: "United States of America", Shortname: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 	user := hasManyThroughUser{ID: 1, Email: "taylorotwell@gmail.com", CountryShort: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").Create(&hasManyThroughPost{
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").Create(&hasManyThroughPost{
 		ID: 1, Title: "A title", Body: "A body", Email: "taylorotwell@gmail.com",
 	}))
 
-	posts := []hasManyThroughPost{}
-	err := cloneRelationQuery(t, query).Related(&country, "Posts").FindOrFail(&posts, []any{1, 2})
+	_, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").FindManyOrFail([]any{1, 2})
 	require.Error(t, err)
 
 	// The read is the relation's findMany: oracle `findOrFail([1, 2])` runs `select "posts".*,
@@ -537,81 +542,82 @@ func TestHasManyThrough_FindOrFailWithManyThrowsAnException(t *testing.T) {
 }
 
 func TestHasManyThrough_FindOrFailWithManyUsingCollectionThrowsAnException(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
 
 	country := hasManyThroughCountry{ID: 1, Name: "United States of America", Shortname: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 	user := hasManyThroughUser{ID: 1, Email: "taylorotwell@gmail.com", CountryShort: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").Create(&hasManyThroughPost{
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").Create(&hasManyThroughPost{
 		ID: 1, Title: "A title", Body: "A body", Email: "taylorotwell@gmail.com",
 	}))
 
 	// findOrFail(new Collection([1, 2])) is the same Go slice call as the array form, and the
 	// oracle behaves identically: with post 1 present and 2 missing it throws "No query results for
 	// model [Illuminate\Tests\Database\HasManyThroughTestPost] 1, 2".
-	posts := []hasManyThroughPost{}
-	err := cloneRelationQuery(t, query).Related(&country, "Posts").FindOrFail(&posts, []any{1, 2})
+	_, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").FindManyOrFail([]any{1, 2})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
 	assert.EqualError(t, err, "No query results for model [orm_relation.hasManyThroughPost] 1, 2")
 }
 
 func TestHasManyThrough_FindOrMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
 
 	country := hasManyThroughCountry{ID: 1, Name: "United States of America", Shortname: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[hasManyThroughCountry]().Create(&country))
 	user := hasManyThroughUser{ID: 1, Email: "taylorotwell@gmail.com", CountryShort: "us"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&country, "Users").Create(&user))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Posts").CreateMany(&[]hasManyThroughPost{
+	require.NoError(t, tx.HasMany[hasManyThroughUser](&country, "Users").Create(&user))
+	require.NoError(t, tx.HasMany[hasManyThroughPost](&user, "Posts").CreateMany([]hasManyThroughPost{
 		{ID: 1, Title: "A title", Body: "A body", Email: "taylorotwell@gmail.com"},
 	}))
 
 	// findOr(1, fn) — the row exists.
-	post := hasManyThroughPost{}
 	called := false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").
-		FindOr(&post, 1, func() error { called = true; return nil }))
+	post, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").
+		FindOr(1, func() (*hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.False(t, called)
+	require.NotNil(t, post)
 	assert.Equal(t, uint(1), post.ID)
 	assert.Equal(t, "A title", post.Title)
 
 	// findOr(1, ['posts.id'], fn) — only the key column is selected. Go's FindOr takes no column
 	// list, so the columns are pinned on the chain first; the observable is the same, only the key
 	// is hydrated, and the read appends Laravel's laravel_through_key alias after them (oracle).
-	post = hasManyThroughPost{}
 	called = false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").Select("posts.id").
-		FindOr(&post, 1, func() error { called = true; return nil }))
+	post, err = tx.HasManyThrough[hasManyThroughPost](&country, "Posts").Select("posts.id").
+		FindOr(1, func() (*hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.False(t, called)
+	require.NotNil(t, post)
 	assert.Equal(t, uint(1), post.ID)
 	assert.Equal(t, "", post.Title)
 
-	// findOr(2, fn) — no row; Laravel returns the callback's result ('callback result'), the Go
-	// callback returns only an error, so the port observes it through the call and an empty dest.
-	post = hasManyThroughPost{}
+	// findOr(2, fn) — no row; Laravel returns the callback's result ('callback result'), and the
+	// generic Go callback returns (nil, nil), so the port observes the call and a nil post.
 	called = false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").
-		FindOr(&post, 2, func() error { called = true; return nil }))
+	post, err = tx.HasManyThrough[hasManyThroughPost](&country, "Posts").
+		FindOr(2, func() (*hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.True(t, called)
-	assert.Zero(t, post.ID)
+	assert.Nil(t, post)
 }
 
 func TestHasManyThrough_FindOrMethodWithMany(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	country := hasManyThroughSeedFindFixture(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	country := hasManyThroughSeedFindFixture(t, tx)
 
 	// findOr([1, 2], fn) — every id resolves, so Laravel returns the two-model Collection and the
 	// callback never runs. Oracle: the read is `... where "users"."country_id" = ? and "posts"."id"
 	// in (?, ?)` with bindings 1, 1, 2.
-	posts := []hasManyThroughPost{}
 	called := false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").
-		FindOr(&posts, []any{1, 2}, func() error { called = true; return nil }))
+	posts, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").
+		FindManyOr([]any{1, 2}, func() ([]hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.False(t, called)
 	require.Len(t, posts, 2)
 	// Laravel asserts $result[0]->id === 1 and $result[1]->id === 2. The read is findMany's, and
@@ -622,13 +628,13 @@ func TestHasManyThrough_FindOrMethodWithMany(t *testing.T) {
 	assert.Equal(t, "A title", posts[0].Title)
 	assert.Equal(t, "Another title", posts[1].Title)
 
-	// findOr([1, 2], ['posts.id'], fn) — only the key column is selected. Go's FindOr takes no
+	// findOr([1, 2], ['posts.id'], fn) — only the key column is selected. Go's FindManyOr takes no
 	// column list, so the columns are pinned on the chain first, as in TestHasManyThrough_FindOrMethod;
 	// the read appends Laravel's laravel_through_key alias after them.
-	posts = nil
 	called = false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").Select("posts.id").
-		FindOr(&posts, []any{1, 2}, func() error { called = true; return nil }))
+	posts, err = tx.HasManyThrough[hasManyThroughPost](&country, "Posts").Select("posts.id").
+		FindManyOr([]any{1, 2}, func() ([]hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.False(t, called)
 	require.Len(t, posts, 2)
 	assert.Equal(t, uint(1), posts[0].ID)
@@ -636,28 +642,26 @@ func TestHasManyThrough_FindOrMethodWithMany(t *testing.T) {
 	assert.Equal(t, "", posts[0].Title)
 	assert.Equal(t, "", posts[1].Title)
 
-	// findOr([1, 2, 3], fn) — id 3 is missing, so Laravel runs the callback and returns its result
-	// ('callback result'); the Go callback returns only an error, so the port observes the call and
-	// that dest was left alone.
-	posts = nil
+	// findOr([1, 2, 3], fn) — id 3 is missing, so Laravel runs the callback and returns its result.
 	called = false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").
-		FindOr(&posts, []any{1, 2, 3}, func() error { called = true; return nil }))
+	posts, err = tx.HasManyThrough[hasManyThroughPost](&country, "Posts").
+		FindManyOr([]any{1, 2, 3}, func() ([]hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.True(t, called)
 	assert.Empty(t, posts)
 }
 
 func TestHasManyThrough_FindOrMethodWithManyUsingCollection(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	country := hasManyThroughSeedFindFixture(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	country := hasManyThroughSeedFindFixture(t, tx)
 
 	// findOr(new Collection([1, 2]), fn) is the same Go slice call as the array form: the oracle
 	// returns the two-model Collection for [1, 2] and falls to the callback for [1, 2, 3].
-	posts := []hasManyThroughPost{}
 	called := false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").
-		FindOr(&posts, []any{1, 2}, func() error { called = true; return nil }))
+	posts, err := tx.HasManyThrough[hasManyThroughPost](&country, "Posts").
+		FindManyOr([]any{1, 2}, func() ([]hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.False(t, called)
 	require.Len(t, posts, 2)
 	// Laravel asserts $result[0]->id === 1 and $result[1]->id === 2. The read is findMany's, and
@@ -668,10 +672,10 @@ func TestHasManyThrough_FindOrMethodWithManyUsingCollection(t *testing.T) {
 	assert.Equal(t, "A title", posts[0].Title)
 	assert.Equal(t, "Another title", posts[1].Title)
 
-	posts = nil
 	called = false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").Select("posts.id").
-		FindOr(&posts, []any{1, 2}, func() error { called = true; return nil }))
+	posts, err = tx.HasManyThrough[hasManyThroughPost](&country, "Posts").Select("posts.id").
+		FindManyOr([]any{1, 2}, func() ([]hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.False(t, called)
 	require.Len(t, posts, 2)
 	assert.Equal(t, uint(1), posts[0].ID)
@@ -679,38 +683,42 @@ func TestHasManyThrough_FindOrMethodWithManyUsingCollection(t *testing.T) {
 	assert.Equal(t, "", posts[0].Title)
 	assert.Equal(t, "", posts[1].Title)
 
-	posts = nil
 	called = false
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").
-		FindOr(&posts, []any{1, 2, 3}, func() error { called = true; return nil }))
+	posts, err = tx.HasManyThrough[hasManyThroughPost](&country, "Posts").
+		FindManyOr([]any{1, 2, 3}, func() ([]hasManyThroughPost, error) { called = true; return nil, nil })
+	require.NoError(t, err)
 	assert.True(t, called)
 	assert.Empty(t, posts)
 }
 
 func TestHasManyThrough_FirstRetrievesFirstRecord(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
+	country, err := tx.Query[hasManyThroughCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
-	post := hasManyThroughPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").First(&post))
+	post, err := tx.HasManyThrough[hasManyThroughPost](country, "Posts").First()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 	assert.NotZero(t, post.ID)
 	assert.Equal(t, "A title", post.Title)
 }
 
 func TestHasManyThrough_AllColumnsAreRetrievedByDefault(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
+	country, err := tx.Query[hasManyThroughCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
-	post := hasManyThroughPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").First(&post))
+	post, err := tx.HasManyThrough[hasManyThroughPost](country, "Posts").First()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 
 	// Laravel compares array_keys(getAttributes()) with ['id', 'user_id', 'title', 'body',
 	// 'email', 'created_at', 'updated_at', 'laravel_through_key']. A typed Go model has no dynamic
@@ -728,19 +736,21 @@ func TestHasManyThrough_AllColumnsAreRetrievedByDefault(t *testing.T) {
 }
 
 func TestHasManyThrough_OnlyProperColumnsAreSelectedIfProvided(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
+	country, err := tx.Query[hasManyThroughCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	// Laravel: $country->posts()->first(['title', 'body']). Go's First takes no column list, so the
 	// columns are pinned on the chain before First; the observable — title and body hydrated and
 	// nothing else — is the same, and the read appends Laravel's alias after them (oracle:
 	// `"title", "body", "users"."country_id" as "laravel_through_key"`).
-	post := hasManyThroughPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&country, "Posts").Select("title", "body").First(&post))
+	post, err := tx.HasManyThrough[hasManyThroughPost](country, "Posts").Select("title", "body").First()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 	assert.Equal(t, "A title", post.Title)
 	assert.Equal(t, "A body", post.Body)
 	assert.Zero(t, post.ID)
@@ -749,10 +759,10 @@ func TestHasManyThrough_OnlyProperColumnsAreSelectedIfProvided(t *testing.T) {
 }
 
 func TestHasManyThrough_ChunkReturnsCorrectModels(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	// Laravel: $country->posts()->chunk(10, cb) over country 2 - one page holding the six posts.
 	// Oracle (illuminate/database v12.55.1, executed against sqlite with this seed): one
@@ -761,17 +771,17 @@ func TestHasManyThrough_ChunkReturnsCorrectModels(t *testing.T) {
 	// order by "posts"."id" asc limit 10 offset 0` (bindings [2]); the callback's first post
 	// id 3. The corpus's attribute-list assertion (getAttributes() including
 	// laravel_through_key) is PHP-only; the typed-model port asserts the hydrated columns.
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&country, 2))
+	country, err := tx.Query[hasManyThroughCountry]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	pages := 0
 	posts := []hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&country, "Posts").Chunk(10, &posts, func(page int) error {
+	require.NoError(t, tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").Chunk(10, func(items []hasManyThroughPost, page int) error {
 		pages++
+		posts = append(posts, items...)
 
 		return nil
 	}))
@@ -788,10 +798,10 @@ func TestHasManyThrough_ChunkReturnsCorrectModels(t *testing.T) {
 }
 
 func TestHasManyThrough_ChunkById(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	// Laravel: $country->posts()->chunkById(2, cb) - three chunks of two over the six posts,
 	// key-ordered by the related model's qualified key (HasOneOrManyThrough::chunkById's
@@ -799,19 +809,17 @@ func TestHasManyThrough_ChunkById(t *testing.T) {
 	// later page `"posts"."id" > ?` with the previous page's last id ([2,4], [2,6], [2,8]),
 	// each ordered by "posts"."id" ascending and limited to two; the fourth is the empty
 	// terminator page.
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&country, 2))
+	country, err := tx.Query[hasManyThroughCountry]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	chunks := 0
 	count := 0
-	posts := []hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&country, "Posts").ChunkById(2, &posts, func(page int) error {
+	require.NoError(t, tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").ChunkById(2, func(items []hasManyThroughPost, page int) error {
 		chunks++
-		count += len(posts)
+		count += len(items)
 
 		return nil
 	}))
@@ -828,14 +836,15 @@ func TestHasManyThrough_ChunkById(t *testing.T) {
 }
 
 func TestHasManyThrough_CursorReturnsCorrectModels(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	// Laravel: HasManyThroughTestCountry::find(2).
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&country, 2))
+	country, err := tx.Query[hasManyThroughCountry]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	// Laravel's cursor() reads `"posts".*, "users"."country_id" as "laravel_through_key"`; the
 	// oracle (illuminate/database v12.55.1, executed against sqlite) logs `select "posts".*,
@@ -843,11 +852,9 @@ func TestHasManyThrough_CursorReturnsCorrectModels(t *testing.T) {
 	// = "posts"."user_id" where "users"."country_id" = ?` for `$country->posts()->cursor()`, with
 	// the binding inlined here the way the query log renders it.
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	posts := []hasManyThroughPost{}
-	for row := range withContext.WithContext(ctx).Related(&country, "Posts").Cursor() {
+	for row := range tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").Cursor() {
 		require.NoError(t, row.Err())
 
 		post := hasManyThroughPost{}
@@ -885,25 +892,23 @@ func TestHasManyThrough_CursorReturnsCorrectModels(t *testing.T) {
 }
 
 func TestHasManyThrough_EachReturnsCorrectModels(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	// Laravel: $country->posts()->each(cb) - chunk(1000) under the hood. Oracle: one statement,
 	// `... where "users"."country_id" = ? order by "posts"."id" asc limit 1000 offset 0`
 	// (bindings [2]), the callback visiting ids 3-8 with keys 0-5.
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&country, 2))
+	country, err := tx.Query[hasManyThroughCountry]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	indexes := []int{}
 	ids := []uint{}
-	post := hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&country, "Posts").Each(&post, func(index int) error {
+	require.NoError(t, tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").Each(func(post *hasManyThroughPost, index int) error {
 		indexes = append(indexes, index)
 		ids = append(ids, post.ID)
 
@@ -919,25 +924,23 @@ func TestHasManyThrough_EachReturnsCorrectModels(t *testing.T) {
 }
 
 func TestHasManyThrough_EachByIdReturnsCorrectModels(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	// Laravel: $country->posts()->eachById(cb, 2) - key-ordered keyset pages of two. Oracle:
 	// four statements (the fourth the empty page past id 8), the callback visiting ids 3-8 with
 	// the corpus's ((page - 1) * count + key) ordinals 0-5.
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&country, 2))
+	country, err := tx.Query[hasManyThroughCountry]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	indexes := []int{}
 	ids := []uint{}
-	post := hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&country, "Posts").EachById(2, &post, func(index int) error {
+	require.NoError(t, tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").EachById(2, func(post *hasManyThroughPost, index int) error {
 		indexes = append(indexes, index)
 		ids = append(ids, post.ID)
 
@@ -954,25 +957,23 @@ func TestHasManyThrough_EachByIdReturnsCorrectModels(t *testing.T) {
 }
 
 func TestHasManyThrough_LazyReturnsCorrectModels(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	// Laravel: $country->posts()->lazy(10)->each(cb) - one 10-row page over the six posts.
 	// Oracle: one statement, `... order by "posts"."id" asc limit 10 offset 0` (bindings [2]),
 	// ids 3-8.
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&country, 2))
+	country, err := tx.Query[hasManyThroughCountry]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	indexes := []int{}
 	ids := []uint{}
-	post := hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&country, "Posts").Lazy(&post, func(index int) error {
+	require.NoError(t, tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").Lazy(func(post *hasManyThroughPost, index int) error {
 		indexes = append(indexes, index)
 		ids = append(ids, post.ID)
 
@@ -988,25 +989,23 @@ func TestHasManyThrough_LazyReturnsCorrectModels(t *testing.T) {
 }
 
 func TestHasManyThrough_LazyById(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	// Laravel: $country->posts()->lazyById(2)->each(cb) - keyset pages of two, read on demand.
 	// Oracle: four statements - page one `"posts"."id" is not null`, then `"posts"."id" > ?`
 	// with [4], [6], [8]; ids 3-8.
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&country, 2))
+	country, err := tx.Query[hasManyThroughCountry]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	indexes := []int{}
 	ids := []uint{}
-	post := hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&country, "Posts").LazyById(2, &post, func(index int) error {
+	require.NoError(t, tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").LazyById(2, func(post *hasManyThroughPost, index int) error {
 		indexes = append(indexes, index)
 		ids = append(ids, post.ID)
 
@@ -1023,39 +1022,41 @@ func TestHasManyThrough_LazyById(t *testing.T) {
 }
 
 func TestHasManyThrough_IntermediateSoftDeletesAreIgnored(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
 	// Laravel: HasManyThroughSoftDeletesTestUser::first()->delete() — a soft delete of user 1
 	// through the class that carries SoftDeletes.
-	softUser := hasManyThroughSoftUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasManyThroughSoftUser{}).First(&softUser))
-	_, err := cloneRelationQuery(t, query).Delete(&softUser)
+	softUser, err := tx.Query[hasManyThroughSoftUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, softUser)
+	_, err = tx.Query[hasManyThroughSoftUser]().Delete(softUser)
 	require.NoError(t, err)
 
 	// The country's relation goes through the plain user class, which does not carry SoftDeletes,
 	// so the soft delete is ignored and the posts still load.
-	country := hasManyThroughSoftCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasManyThroughSoftCountry{}).First(&country))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&country, "Posts"))
+	country, err := tx.Query[hasManyThroughSoftCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
+	require.NoError(t, tx.Query[hasManyThroughSoftCountry]().Load(country, "Posts"))
 
 	require.Len(t, country.Posts, 2)
 	assert.Equal(t, "A title", country.Posts[0].Title)
 }
 
 func TestHasManyThrough_EagerLoadingLoadsRelatedModelsCorrectly(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
 	// Laravel: HasManyThroughSoftDeletesTestCountry::with('posts')->first(). The port reads through
 	// Get: First(&struct) with an eager load leaves its single-row cursor open while retrieved()
 	// runs the eager query, which deadlocks on the harness's one-connection pool, while Get drains
 	// its cursor before the eager query runs. The observable is the same — the one country row,
 	// with the relation attached.
-	found := []hasManyThroughSoftCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasManyThroughSoftCountry{}).With("Posts").Get(&found))
+	found, err := tx.Query[hasManyThroughSoftCountry]().With("Posts").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	assert.Equal(t, "us", found[0].Shortname)
 

@@ -21,19 +21,19 @@ func (_m *QueryWithClone) EXPECT() *QueryWithClone_Expecter {
 }
 
 // Clone provides a mock function with no fields
-func (_m *QueryWithClone) Clone() orm.Query {
+func (_m *QueryWithClone) Clone() orm.EngineQuery {
 	ret := _m.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for Clone")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func() orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
 		r0 = rf()
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -57,12 +57,12 @@ func (_c *QueryWithClone_Clone_Call) Run(run func()) *QueryWithClone_Clone_Call 
 	return _c
 }
 
-func (_c *QueryWithClone_Clone_Call) Return(_a0 orm.Query) *QueryWithClone_Clone_Call {
+func (_c *QueryWithClone_Clone_Call) Return(_a0 orm.EngineQuery) *QueryWithClone_Clone_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithClone_Clone_Call) RunAndReturn(run func() orm.Query) *QueryWithClone_Clone_Call {
+func (_c *QueryWithClone_Clone_Call) RunAndReturn(run func() orm.EngineQuery) *QueryWithClone_Clone_Call {
 	_c.Call.Return(run)
 	return _c
 }

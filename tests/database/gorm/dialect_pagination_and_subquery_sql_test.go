@@ -479,7 +479,7 @@ func TestDialectSubquery_SelectSubWhereSubDistinctAndLocks(t *testing.T) {
 					Select("dp_authors.id").
 					SelectSub(subSelect, "approved_comments").
 					Where("score", ">=", maxViewsSub).
-					WhereIn("id", func(inSub contractsorm.Query) contractsorm.Query {
+					WhereIn("id", func(inSub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return inSub.Model(&dpComment{}).Select("author_id").Where("likes", ">=", 10)
 					})
 

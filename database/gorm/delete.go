@@ -4,9 +4,11 @@ import (
 	"reflect"
 
 	contractsdb "github.com/gradii/framework/contracts/database/db"
+	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	databaseorm "github.com/gradii/framework/database/orm"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
+	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
 )
 
@@ -90,6 +92,65 @@ func (r *OrmBuilder) hasWhereConditions(builder *querybuilder.Builder) bool {
 	return len(builder.State().Wheres) > 0 || builder.State().RawSQLSet
 }
 
+func (r *OrmBuilder) hasDeleteConstraints(builder *querybuilder.Builder) bool {
+	return r.hasWhereConditions(builder) || len(builder.State().Joins) > 0
+}
+
+// ensureDeleteWhere verifies that a delete statement is constrained by primary keys, an explicit
+// user/mounted-scope WHERE clause, or a JOIN clause before built-in SoftDeletingScope is folded in,
+// so neither Delete(&SoftUser{}) nor bare 0-arg Query[SoftUser]().Delete() can soft-delete an entire table.
+func (r *OrmBuilder) ensureDeleteWhere(origModel, dest any, hasExplicitDest bool) error {
+	if err := r.err(); err != nil {
+		return err
+	}
+	if hasExplicitDest {
+		if _, keys := r.modelKey(dest); len(keys) > 0 {
+			return nil
+		}
+		if !r.hasWhereConditions(r.query) {
+			return errors.OrmMissingWhereClause
+		}
+	} else {
+		if _, keys := r.modelKey(origModel); len(keys) > 0 {
+			return nil
+		}
+		if r.hasDeleteConstraints(r.query) {
+			return nil
+		}
+		if !r.hasActiveMountedScopes() {
+			return errors.OrmMissingWhereClause
+		}
+	}
+
+	probe := r.cloneInternal()
+	if !mountsScopeName(probe.scopes, contractsorm.SoftDeletingScope) {
+		probe.removedScopes = append(probe.removedScopes, contractsorm.SoftDeletingScope)
+	}
+	if !mountsScopeName(probe.scopes, contractsorm.SoftDeletableHasManyThrough) {
+		probe.removedScopes = append(probe.removedScopes, contractsorm.SoftDeletableHasManyThrough)
+	}
+	scoped := probe.applyScopes()
+	if err := scoped.err(); err != nil {
+		return err
+	}
+	builder := scoped.query
+	if containsDeferredWhere(builder.State().Wheres) {
+		builder = builder.Clone()
+		if err := scoped.resolveDeferredWheres(builder, scoped.deferredWhereScope()); err != nil {
+			return err
+		}
+	}
+	if hasExplicitDest {
+		if !scoped.hasWhereConditions(builder) {
+			return errors.OrmMissingWhereClause
+		}
+	} else if !scoped.hasDeleteConstraints(builder) {
+		return errors.OrmMissingWhereClause
+	}
+
+	return nil
+}
+
 // applyUpdateKeyWhere scopes an update to the row its model identifies.
 func (r *OrmBuilder) applyUpdateKeyWhere(builder *querybuilder.Builder, origModel, dest any) bool {
 	if origModel == nil || sameModel(dest, origModel) {
@@ -106,7 +167,7 @@ func (r *OrmBuilder) applyDeleteKeyWhere(builder *querybuilder.Builder, origMode
 	if dest != nil {
 		applied = r.applyKeyWhere(builder, dest)
 	}
-	if origModel != nil && !sameModel(dest, origModel) {
+	if origModel != nil && !sameModel(dest, origModel) && (!applied || !isSlice(dest)) {
 		applied = r.applyKeyWhere(builder, origModel) || applied
 	}
 
@@ -161,7 +222,7 @@ func (r *OrmBuilder) valueKey(value reflect.Value) (string, []any) {
 
 	field := schema.PrimaryFields[0]
 	if key, zero := field.ValueOf(r.ctx, value); !zero && key != nil {
-		return field.DBName, []any{key}
+		return field.DBName, []any{normalizeBinaryKeyValue(key)}
 	}
 
 	return field.DBName, nil
@@ -173,14 +234,31 @@ func (r *OrmBuilder) sliceKey(values reflect.Value) (string, []any) {
 		return "", nil
 	}
 
-	column, _ := r.valueKey(reflect.Indirect(values.Index(0)))
+	firstElem := values.Index(0)
+	if firstElem.Kind() == reflect.Interface && !firstElem.IsNil() {
+		firstElem = firstElem.Elem()
+	}
+	firstIndirect := reflect.Indirect(firstElem)
+	if !firstIndirect.IsValid() || firstIndirect.Kind() != reflect.Struct {
+		return "", nil
+	}
+
+	column, _ := r.valueKey(firstIndirect)
 	if column == "" {
 		return "", nil
 	}
 
 	keys := make([]any, 0, values.Len())
 	for index := 0; index < values.Len(); index++ {
-		_, one := r.valueKey(reflect.Indirect(values.Index(index)))
+		elem := values.Index(index)
+		if elem.Kind() == reflect.Interface && !elem.IsNil() {
+			elem = elem.Elem()
+		}
+		ind := reflect.Indirect(elem)
+		if !ind.IsValid() || ind.Kind() != reflect.Struct {
+			continue
+		}
+		_, one := r.valueKey(ind)
 		keys = append(keys, one...)
 	}
 

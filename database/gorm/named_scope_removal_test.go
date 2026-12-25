@@ -44,7 +44,9 @@ type namedScopeSoftUser struct {
 func (namedScopeSoftUser) TableName() string { return "nsu_users" }
 
 // namedScopeUserScope is the "nsu_scope" user scope the removal pins mount on the builder.
-func namedScopeUserScope(q contractsorm.Query) contractsorm.Query { return q.Where("name", "x") }
+func namedScopeUserScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return q.Where("name", "x")
+}
 
 // namedScopeQuery is compiledQuery over namedScopeSoftUser with "nsu_scope" mounted on the builder
 // — the mount the model used to declare — so every removal gate is exercised.
@@ -149,7 +151,9 @@ func (namedScopeEagerUser) TableName() string { return "nsu_users" }
 func (namedScopeEagerUser) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Posts": contractsorm.HasMany{Related: &namedScopeSoftUser{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.ApplyScope("nsu_scope", namedScopeUserScope) }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("nsu_scope", namedScopeUserScope)
+			}},
 	}
 }
 
@@ -165,7 +169,7 @@ func TestSoftDeleteNamedScope_EagerKeepsUserScopes(t *testing.T) {
 	require.NoError(t, err)
 
 	parents := []reflect.Value{reflect.ValueOf(&namedScopeEagerUser{ID: 1}).Elem()}
-	callback := func(query contractsorm.Query) contractsorm.Query {
+	callback := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.RemoveScope(contractsorm.SoftDeletingScope)
 	}
 	require.NoError(t, q.loadHasOneOrMany(parents, &namedScopeEagerUser{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))

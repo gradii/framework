@@ -13,14 +13,12 @@ import (
 	databaseorm "github.com/gradii/framework/database/orm"
 )
 
-func enableAggregateQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enableAggregateQueryLog(t *testing.T, query *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, query.WithContext(ctx)
 }
 
 type sqlAssertAggUser struct {
@@ -69,28 +67,28 @@ func TestEloquentAggregateSQL_DirectSumAvgMinMaxLoggedQueries(t *testing.T) {
 	seedUserAggregateRow(t, query, 3, "u3", intPtr(40))
 	seedUserAggregateRow(t, query, 4, "u4", nil)
 
-	sumPreview := cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("c", ">=", 2)
-	assert.Equal(t, `select sum("balance") as aggregate from "users" where "c" >= ?`, sumPreview.ToSql().Sum("balance", &userAggregateTest{}))
-	assert.Equal(t, `select sum("balance") as aggregate from "users" where "c" >= 2`, sumPreview.ToRawSql().Sum("balance", &userAggregateTest{}))
+	sumPreview := query.Query[userAggregateTest]().Where("c", ">=", 2)
+	assert.Equal(t, `select sum("balance") as aggregate from "users" where "c" >= ?`, sumPreview.ToSql().Sum("balance"))
+	assert.Equal(t, `select sum("balance") as aggregate from "users" where "c" >= 2`, sumPreview.ToRawSql().Sum("balance"))
 
 	ctx, logged := enableAggregateQueryLog(t, query)
 
 	var sum int64
-	require.NoError(t, cloneRelationQuery(t, logged).Model(&userAggregateTest{}).Where("c", ">=", 2).Sum("balance", &sum))
+	require.NoError(t, logged.Query[userAggregateTest]().Where("c", ">=", 2).Sum("balance", &sum))
 	assert.Equal(t, int64(60), sum)
 
 	var avg *float64
-	require.NoError(t, cloneRelationQuery(t, logged).Model(&userAggregateTest{}).Where("c", ">=", 2).Avg("balance", &avg))
+	require.NoError(t, logged.Query[userAggregateTest]().Where("c", ">=", 2).Avg("balance", &avg))
 	require.NotNil(t, avg)
 	assert.Equal(t, float64(30), *avg)
 
 	var min *int64
-	require.NoError(t, cloneRelationQuery(t, logged).Model(&userAggregateTest{}).Where("c", ">=", 2).Min("balance", &min))
+	require.NoError(t, logged.Query[userAggregateTest]().Where("c", ">=", 2).Min("balance", &min))
 	require.NotNil(t, min)
 	assert.Equal(t, int64(20), *min)
 
 	var max *int64
-	require.NoError(t, cloneRelationQuery(t, logged).Model(&userAggregateTest{}).Where("c", ">=", 2).Max("balance", &max))
+	require.NoError(t, logged.Query[userAggregateTest]().Where("c", ">=", 2).Max("balance", &max))
 	require.NotNil(t, max)
 	assert.Equal(t, int64(40), *max)
 
@@ -119,22 +117,22 @@ func TestEloquentAggregateSQL_WithSumWithAvgWithMinWithMaxAndRelationDirectAggre
 		{UserID: 1, Amount: 90, Status: "paid"},
 	}
 	for i := range orders {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&orders[i]))
+		require.NoError(t, query.Query[sqlAssertAggOrder]().Create(&orders[i]))
 	}
 	// Soft-delete the 90 order to verify soft-delete filtering inside WithSum/Avg/Min/Max and direct relation aggregates.
-	_, err := cloneRelationQuery(t, query).Delete(&orders[3])
+	_, err := query.Query[sqlAssertAggOrder]().Delete(&orders[3])
 	require.NoError(t, err)
 
 	// 1. WithSum, WithAvg, WithMin, WithMax, and constrained WithSum alias on a single SELECT.
-	withAggBuilder := cloneRelationQuery(t, query).Model(&sqlAssertAggUser{}).
+	withAggBuilder := query.Query[sqlAssertAggUser]().
 		Where("name", "Alice").
 		WithSum("Orders", "amount").
 		WithAvg("Orders", "amount").
 		WithMin("Orders", "amount").
 		WithMax("Orders", "amount").
-		WithSum("Orders as paid_total", "amount", func(q contractsorm.Query) contractsorm.Query {
+		WithSum("Orders as paid_total", "amount", contractsorm.Rel[sqlAssertAggOrder](func(q contractsorm.Query[sqlAssertAggOrder]) contractsorm.Query[sqlAssertAggOrder] {
 			return q.Where("status", "paid")
-		})
+		}))
 
 	expectedToSQL := `select "users".*, ` +
 		`(select sum("orders"."amount") from "orders" where "users"."id" = "orders"."user_id" and "orders"."deleted_at" is null) as "orders_sum_amount", ` +
@@ -151,22 +149,24 @@ func TestEloquentAggregateSQL_WithSumWithAvgWithMinWithMaxAndRelationDirectAggre
 		`(select sum("orders"."amount") from "orders" where "users"."id" = "orders"."user_id" and "status" = 'paid' and "orders"."deleted_at" is null) as "paid_total" ` +
 		`from "users" where "name" = 'Alice'`
 
-	assert.Equal(t, expectedToSQL, withAggBuilder.ToSql().Get(&[]sqlAssertAggUser{}))
-	assert.Equal(t, expectedRawSQL, withAggBuilder.ToRawSql().Get(&[]sqlAssertAggUser{}))
-	assert.Equal(t, []any{"paid", "Alice"}, withAggBuilder.(*databasegorm.OrmBuilder).GetQuery().GetBindings())
+	assert.Equal(t, expectedToSQL, withAggBuilder.ToSql().Get())
+	assert.Equal(t, expectedRawSQL, withAggBuilder.ToRawSql().Get())
+	unwrapped := withAggBuilder.Unwrap().(*databasegorm.OrmBuilder)
+	_ = unwrapped.ToSql().Get(&[]sqlAssertAggUser{})
+	assert.Equal(t, []any{"paid", "Alice"}, unwrapped.GetQuery().GetBindings())
 
 	ctxWith, loggedWith := enableAggregateQueryLog(t, query)
-	var users []sqlAssertAggUser
-	require.NoError(t, loggedWith.Model(&sqlAssertAggUser{}).
+	users, err := loggedWith.Query[sqlAssertAggUser]().
 		Where("name", "Alice").
 		WithSum("Orders", "amount").
 		WithAvg("Orders", "amount").
 		WithMin("Orders", "amount").
 		WithMax("Orders", "amount").
-		WithSum("Orders as paid_total", "amount", func(q contractsorm.Query) contractsorm.Query {
+		WithSum("Orders as paid_total", "amount", contractsorm.Rel[sqlAssertAggOrder](func(q contractsorm.Query[sqlAssertAggOrder]) contractsorm.Query[sqlAssertAggOrder] {
 			return q.Where("status", "paid")
-		}).
-		Get(&users))
+		})).
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 1)
 	require.NotNil(t, users[0].OrdersSumAmount)
@@ -189,21 +189,21 @@ func TestEloquentAggregateSQL_WithSumWithAvgWithMinWithMaxAndRelationDirectAggre
 	ctxRel, loggedRel := enableAggregateQueryLog(t, query)
 
 	var relSum int64
-	require.NoError(t, cloneRelationQuery(t, loggedRel).Related(&alice, "Orders").Where("status", "paid").Sum("amount", &relSum))
+	require.NoError(t, loggedRel.HasMany[sqlAssertAggOrder](&alice, "Orders").Where("status", "paid").Sum("amount", &relSum))
 	assert.Equal(t, int64(40), relSum)
 
 	var relAvg *float64
-	require.NoError(t, cloneRelationQuery(t, loggedRel).Related(&alice, "Orders").Where("status", "paid").Avg("amount", &relAvg))
+	require.NoError(t, loggedRel.HasMany[sqlAssertAggOrder](&alice, "Orders").Where("status", "paid").Avg("amount", &relAvg))
 	require.NotNil(t, relAvg)
 	assert.Equal(t, float64(20), *relAvg)
 
 	var relMin *int64
-	require.NoError(t, cloneRelationQuery(t, loggedRel).Related(&alice, "Orders").Where("status", "paid").Min("amount", &relMin))
+	require.NoError(t, loggedRel.HasMany[sqlAssertAggOrder](&alice, "Orders").Where("status", "paid").Min("amount", &relMin))
 	require.NotNil(t, relMin)
 	assert.Equal(t, int64(10), *relMin)
 
 	var relMax *int64
-	require.NoError(t, cloneRelationQuery(t, loggedRel).Related(&alice, "Orders").Where("status", "paid").Max("amount", &relMax))
+	require.NoError(t, loggedRel.HasMany[sqlAssertAggOrder](&alice, "Orders").Where("status", "paid").Max("amount", &relMax))
 	require.NotNil(t, relMax)
 	assert.Equal(t, int64(30), *relMax)
 

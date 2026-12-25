@@ -34,7 +34,7 @@ func makeCache() cache.Cache {
 
 // makeOrm resolves the ORM facade from the application, and returns nil when
 // the provider never registered.
-func makeOrm() orm.Orm {
+func makeOrm() orm.Engine {
 	if registeredApp == nil {
 		return nil
 	}

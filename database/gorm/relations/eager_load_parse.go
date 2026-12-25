@@ -41,7 +41,7 @@ type rawWithItem struct {
 //   - "Books", callback                                 (string + non-nil callback as the two args)
 //   - "Books", "Roles", "Address"                       (multiple strings)
 //   - map[string]contractsorm.RelationCallback{...}     (relation -> callback)
-//   - map[string]func(contractsorm.Query) contractsorm.Query{...}
+//   - map[string]func(contractsorm.EngineQuery) contractsorm.EngineQuery{...}
 //   - map[string][]string / map[string][]any / map[string]any  (nested `[attr => [...]]` or `[attr => cb]`)
 //   - []string{"Books", "Roles"}
 //   - []any{"Books", map[string]contractsorm.RelationCallback{"Roles": cb}}
@@ -94,7 +94,7 @@ func appendRawWithArg(out []rawWithItem, arg any) ([]rawWithItem, error) {
 			out = append(out, rawWithItem{key: k, callback: cb})
 		}
 		return out, nil
-	case map[string]func(contractsorm.Query) contractsorm.Query:
+	case map[string]func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		for k, fn := range v {
 			var cb contractsorm.RelationCallback
 			if fn != nil {
@@ -146,7 +146,7 @@ func isNestedWithValue(v any) bool {
 	switch v.(type) {
 	case []string, []any,
 		map[string]contractsorm.RelationCallback,
-		map[string]func(contractsorm.Query) contractsorm.Query,
+		map[string]func(contractsorm.EngineQuery) contractsorm.EngineQuery,
 		map[string][]string,
 		map[string][]any,
 		map[string]any:
@@ -273,7 +273,7 @@ func createSelectWithConstraint(name string) (string, contractsorm.RelationCallb
 	}
 	columns := strings.Split(parts[1], ",")
 
-	return relationName, func(query contractsorm.Query) contractsorm.Query {
+	return relationName, func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		selected := make([]string, len(columns))
 		if btm, ok := query.(belongsToManySelectQualifier); ok {
 			for i, column := range columns {
@@ -355,7 +355,7 @@ func combineConstraints(earlier, later contractsorm.RelationCallback) contractso
 		return earlier
 	}
 
-	return func(builder contractsorm.Query) contractsorm.Query {
+	return func(builder contractsorm.EngineQuery) contractsorm.EngineQuery {
 		if scoped := later(builder); scoped != nil {
 			builder = preserveRelationWrapper(builder, scoped)
 		}
@@ -383,7 +383,7 @@ func toRelationCallback(v any) (contractsorm.RelationCallback, bool) {
 		return nil, true
 	case contractsorm.RelationCallback:
 		return fn, true
-	case func(contractsorm.Query) contractsorm.Query:
+	case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		return contractsorm.RelationCallback(fn), true
 	}
 

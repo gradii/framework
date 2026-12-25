@@ -121,7 +121,7 @@ func (s *BlueprintTestSuite) TestBoolean() {
 }
 
 func (s *BlueprintTestSuite) TestBuild() {
-	mockQuery := mocksorm.NewQuery(s.T())
+	mockQuery := mocksorm.NewEngineQuery(s.T())
 	mockGrammar := mocksdriver.NewGrammar(s.T())
 
 	tests := []struct {

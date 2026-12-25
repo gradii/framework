@@ -46,11 +46,12 @@ type wfPendingPostFlag struct {
 func (wfPendingPostFlag) TableName() string { return "wf_pend_posts" }
 
 // wfStoredFlag returns the flag stored for the post titled title; nil means NULL.
-func wfStoredFlag(t *testing.T, query contractsorm.Query, title string) *bool {
+func wfStoredFlag(t *testing.T, query *contractsorm.Tx, title string) *bool {
 	t.Helper()
 
-	var row wfPendingPostFlag
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPendingPostFlag{}).Where("title", title).First(&row))
+	row, err := query.Query[wfPendingPostFlag]().Where("title", title).First()
+	require.NoError(t, err)
+	require.NotNil(t, row, "the post %q must have been written", title)
 	require.NotZero(t, row.ID, "the post %q must have been written", title)
 
 	return row.Flag
@@ -61,11 +62,8 @@ func TestWriteFamilies_CallerZeroBeatsThePendingPair(t *testing.T) {
 	wfSchema(t, query)
 	user := wfSeedPendingUser(t, query, 1)
 
-	posts := func() contractsorm.HasManyRelation {
-		relation, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-		require.True(t, ok)
-
-		return relation
+	posts := func() contractsorm.HasManyQuery[wfPendingPost] {
+		return query.HasMany[wfPendingPost](&user, "Posts")
 	}
 	isFalse := func(t *testing.T, flag *bool, msg string) {
 		t.Helper()
@@ -80,49 +78,48 @@ func TestWriteFamilies_CallerZeroBeatsThePendingPair(t *testing.T) {
 	assert.True(t, *baseline, "an unnamed zero takes the pending pair")
 
 	// R1: create with WithZero naming flag writes the caller's false.
-	created := posts()
-	created.WithZero("flag")
-	require.NoError(t, created.Create(&wfPendingPost{Title: "create"}))
+	require.NoError(t, posts().WithZero("flag").Create(&wfPendingPost{Title: "create"}))
 	isFalse(t, wfStoredFlag(t, query, "create"), "create: the WithZero-named false beats the pending true")
 
 	// R3: save of a new instance, likewise.
-	saved := posts()
-	saved.WithZero("flag")
-	require.NoError(t, saved.Save(&wfPendingPost{Title: "save"}))
+	require.NoError(t, posts().WithZero("flag").Save(&wfPendingPost{Title: "save"}))
 	isFalse(t, wfStoredFlag(t, query, "save"), "save: the WithZero-named false beats the pending true")
 
 	// R4/R5/R6: the Or* family's value map names flag, so its false is the caller's.
-	var firstOrCreate wfPendingPost
-	require.NoError(t, posts().FirstOrCreate(&firstOrCreate, map[string]any{"title": "foc"}, map[string]any{"flag": false}))
+	firstOrCreate, err := posts().FirstOrCreate(map[string]any{"title": "foc"}, map[string]any{"flag": false})
+	require.NoError(t, err)
+	require.NotNil(t, firstOrCreate)
 	assert.False(t, firstOrCreate.Flag)
 	isFalse(t, wfStoredFlag(t, query, "foc"), "firstOrCreate miss: the value-map false beats the pending true")
 
-	var createOrFirst wfPendingPost
-	require.NoError(t, posts().CreateOrFirst(&createOrFirst, map[string]any{"title": "cof"}, map[string]any{"flag": false}))
+	_, err = posts().CreateOrFirst(map[string]any{"title": "cof"}, map[string]any{"flag": false})
+	require.NoError(t, err)
 	isFalse(t, wfStoredFlag(t, query, "cof"), "createOrFirst: the value-map false beats the pending true")
 
-	var updateOrCreate wfPendingPost
-	require.NoError(t, posts().UpdateOrCreate(&updateOrCreate, map[string]any{"title": "uoc"}, map[string]any{"flag": false}))
+	_, err = posts().UpdateOrCreate(map[string]any{"title": "uoc"}, map[string]any{"flag": false})
+	require.NoError(t, err)
 	isFalse(t, wfStoredFlag(t, query, "uoc"), "updateOrCreate miss: the value-map false beats the pending true")
 
 	// R7/R8: the in-memory instances keep the caller's false.
-	var firstOrNew wfPendingPost
-	require.NoError(t, posts().FirstOrNew(&firstOrNew, map[string]any{"title": "fon"}, map[string]any{"flag": false}))
+	firstOrNew, err := posts().FirstOrNew(map[string]any{"title": "fon"}, map[string]any{"flag": false})
+	require.NoError(t, err)
+	require.NotNil(t, firstOrNew)
 	assert.False(t, firstOrNew.Flag, "firstOrNew miss: the value-map false beats the pending true")
 	assert.Equal(t, user.ID, firstOrNew.UserID)
 
-	var made wfPendingPost
-	require.NoError(t, posts().Make(&made, map[string]any{"title": "make", "flag": false}))
+	made, err := posts().Make(map[string]any{"title": "make", "flag": false})
+	require.NoError(t, err)
+	require.NotNil(t, made)
 	assert.False(t, made.Flag, "make: the given false beats the pending true")
 	assert.Equal(t, user.ID, made.UserID)
 
 	// P7/P1: the plain builder's pending pair yields the same way.
-	var plain wfPendingPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPendingPost{}).WithAttributes("flag", true, false).
-		FirstOrCreate(&plain, map[string]any{"title": "plain-foc"}, map[string]any{"flag": false}))
+	_, err = query.Query[wfPendingPost]().WithAttributes("flag", true, false).
+		FirstOrCreate(map[string]any{"title": "plain-foc"}, map[string]any{"flag": false})
+	require.NoError(t, err)
 	isFalse(t, wfStoredFlag(t, query, "plain-foc"), "builder firstOrCreate miss: the value-map false beats the pending true")
 
-	require.NoError(t, cloneRelationQuery(t, query).WithAttributes("flag", true, false).WithZero("flag").
+	require.NoError(t, query.Query[wfPendingPost]().WithAttributes("flag", true, false).WithZero("flag").
 		Create(&wfPendingPost{Title: "plain-create"}))
 	isFalse(t, wfStoredFlag(t, query, "plain-create"), "builder create: the WithZero-named false beats the pending true")
 }

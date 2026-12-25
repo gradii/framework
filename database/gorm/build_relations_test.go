@@ -75,7 +75,7 @@ func TestCompileExistenceSubquery_WithCallback(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	desc, err := relations.ResolveRelation(&relUser{}, "Books")
 	assert.NoError(t, err)
-	cb := contractsorm.RelationCallback(func(qq contractsorm.Query) contractsorm.Query {
+	cb := contractsorm.RelationCallback(func(qq contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return qq.Where("title", "x")
 	})
 	inner, _, err := q.compileExistenceSubquery(desc, cb)

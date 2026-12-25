@@ -67,98 +67,106 @@ func (emoPost) Relations() map[string]contractsorm.Relation {
 // --- schema & seeding --------------------------------------------------------
 
 // emoSetup mirrors EloquentMorphOneIsTest::afterRefreshingDatabase().
-func emoSetup(t *testing.T) contractsorm.Query {
+func emoSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
 		`create table attachments (id integer primary key autoincrement, attachable_type varchar null, attachable_id integer null)`,
 	)
 
 	post := emoPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emoPost]().Create(&post))
 
 	attachment := emoAttachment{}
-	rel, ok := cloneRelationQuery(t, query).Related(&post, "Attachment").(contractsorm.MorphOneRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.Create(&attachment))
+	require.NoError(t, tx.MorphOne[emoAttachment](&post, "Attachment").Create(&attachment))
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus -----------------------------------------------------
 
 func TestEloquentMorphOneIs_ChildIsNotNull(t *testing.T) {
-	query := emoSetup(t)
+	tx := emoSetup(t)
 
-	var parent emoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoPost{}).First(&parent))
+	parent, err := tx.Query[emoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	var child *emoAttachment
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(child))
+	assert.False(t, tx.MorphOne[emoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, tx.MorphOne[emoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentMorphOneIs_ChildIsModel(t *testing.T) {
-	query := emoSetup(t)
+	tx := emoSetup(t)
 
-	var parent emoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoPost{}).First(&parent))
-	var child emoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoAttachment{}).First(&child))
+	parent, err := tx.Query[emoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := tx.Query[emoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.True(t, tx.MorphOne[emoAttachment](parent, "Attachment").Is(child))
+	assert.False(t, tx.MorphOne[emoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentMorphOneIs_ChildIsNotAnotherModel(t *testing.T) {
-	query := emoSetup(t)
+	tx := emoSetup(t)
 
-	var parent emoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoPost{}).First(&parent))
+	parent, err := tx.Query[emoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	child := emoAttachment{ID: 2}
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, tx.MorphOne[emoAttachment](parent, "Attachment").Is(&child))
+	assert.True(t, tx.MorphOne[emoAttachment](parent, "Attachment").IsNot(&child))
 }
 
 func TestEloquentMorphOneIs_NullChildIsNotModel(t *testing.T) {
-	query := emoSetup(t)
+	tx := emoSetup(t)
 
-	var parent emoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoPost{}).First(&parent))
-	var child emoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoAttachment{}).First(&child))
+	parent, err := tx.Query[emoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := tx.Query[emoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	child.AttachableType = nil
 	child.AttachableID = nil
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, tx.MorphOne[emoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, tx.MorphOne[emoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentMorphOneIs_ChildIsNotModelWithAnotherTable(t *testing.T) {
-	query := emoSetup(t)
+	tx := emoSetup(t)
 
-	var parent emoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoPost{}).First(&parent))
-	var child emoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoAttachment{}).First(&child))
+	parent, err := tx.Query[emoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := tx.Query[emoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	child.setTable("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, tx.MorphOne[emoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, tx.MorphOne[emoAttachment](parent, "Attachment").IsNot(child))
 }
 
 func TestEloquentMorphOneIs_ChildIsNotModelWithAnotherConnection(t *testing.T) {
-	query := emoSetup(t)
+	tx := emoSetup(t)
 
-	var parent emoPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoPost{}).First(&parent))
-	var child emoAttachment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emoAttachment{}).First(&child))
+	parent, err := tx.Query[emoPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := tx.Query[emoAttachment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	child.setConnection("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").Is(&child))
-	assert.True(t, cloneRelationQuery(t, query).Related(&parent, "Attachment").IsNot(&child))
+	assert.False(t, tx.MorphOne[emoAttachment](parent, "Attachment").Is(child))
+	assert.True(t, tx.MorphOne[emoAttachment](parent, "Attachment").IsNot(child))
 }

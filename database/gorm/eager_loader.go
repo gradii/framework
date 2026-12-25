@@ -119,8 +119,11 @@ func (r *OrmBuilder) probeCallbackEagerLoads(parentModel any, entry eagerLoadEnt
 		targetModel = parentModel
 	}
 	probe := r.eagerRelatedQuery(targetModel)
-	if scoped, ok := ormBuilderOf(entry.Callback(probe.eagerCallbackTarget(probe, desc, parentModel, entry.Relation))); ok && scoped != nil {
+	ret := entry.Callback(probe.eagerCallbackTarget(probe, desc, parentModel, entry.Relation))
+	if scoped, ok := ormBuilderOf(ret); ok && scoped != nil {
 		probe = scoped
+	} else if err := builderErrOf(ret); err != nil {
+		return nil, err
 	}
 	return probe.GetEagerLoads(), nil
 }
@@ -536,8 +539,11 @@ func (r *OrmBuilder) loadMorphToWithMode(parents []reflect.Value, parentModel an
 					}
 				}
 				if constrain != nil && child.err() == nil {
-					if scoped, ok := ormBuilderOf(constrain(child)); ok {
+					ret := constrain(child)
+					if scoped, ok := ormBuilderOf(ret); ok && scoped != nil {
 						child = scoped
+					} else if err := builderErrOf(ret); err != nil {
+						child.withError(err)
 					}
 				}
 
@@ -852,8 +858,11 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 
 	var onQueryLoads []eagerLoadEntry
 	if desc.OnQuery != nil {
-		if scoped, ok := desc.OnQuery(child).(*OrmBuilder); ok {
+		ret := desc.OnQuery(child)
+		if scoped, ok := ormBuilderOf(ret); ok && scoped != nil {
 			child = scoped
+		} else if err := builderErrOf(ret); err != nil {
+			child.withError(err)
 		}
 		onQueryLoads = child.GetEagerLoads()
 		child.eagerLoad = nil
@@ -861,8 +870,11 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 
 	var callbackLoads []eagerLoadEntry
 	if entry.Callback != nil {
-		if scoped, ok := ormBuilderOf(entry.Callback(child.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
+		ret := entry.Callback(child.eagerCallbackTarget(child, desc, protoParent, entry.Relation))
+		if scoped, ok := ormBuilderOf(ret); ok && scoped != nil {
 			child = scoped
+		} else if err := builderErrOf(ret); err != nil {
+			child.withError(err)
 		}
 		callbackLoads = child.GetEagerLoads()
 		child.eagerLoad = nil
@@ -1047,7 +1059,7 @@ func (r *OrmBuilder) loadThroughWithMode(parents []reflect.Value, parentModel an
 // relation objects carry the branch are wrapped: the has-one/many and through kinds plus the
 // many-to-many kinds (their relation objects implement Limit/Take). A BelongsTo / MorphTo callback
 // observes the same query either way and keeps receiving the builder.
-func (r *OrmBuilder) eagerCallbackTarget(child *OrmBuilder, desc *relationDescriptor, protoParent any, relation string) contractsorm.Query {
+func (r *OrmBuilder) eagerCallbackTarget(child *OrmBuilder, desc *relationDescriptor, protoParent any, relation string) contractsorm.EngineQuery {
 	if protoParent == nil {
 		return child
 	}
@@ -1089,8 +1101,11 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 
 	var onQueryLoads []eagerLoadEntry
 	if desc.OnQuery != nil {
-		if scoped, ok := desc.OnQuery(child).(*OrmBuilder); ok {
+		ret := desc.OnQuery(child)
+		if scoped, ok := ormBuilderOf(ret); ok && scoped != nil {
 			child = scoped
+		} else if err := builderErrOf(ret); err != nil {
+			child.withError(err)
 		}
 		onQueryLoads = child.GetEagerLoads()
 		child.eagerLoad = nil
@@ -1126,8 +1141,11 @@ func (r *OrmBuilder) prepareRelatedQueryCompiled(child *OrmBuilder, desc *relati
 	}
 
 	if entry.Callback != nil {
-		if scoped, ok := ormBuilderOf(entry.Callback(child.eagerCallbackTarget(child, desc, protoParent, entry.Relation))); ok {
+		ret := entry.Callback(child.eagerCallbackTarget(child, desc, protoParent, entry.Relation))
+		if scoped, ok := ormBuilderOf(ret); ok && scoped != nil {
 			child = scoped
+		} else if err := builderErrOf(ret); err != nil {
+			child.withError(err)
 		}
 	}
 	if !joined {
@@ -1786,8 +1804,11 @@ func (r *OrmBuilder) oneOfManyConstraintQuery(desc *relationDescriptor, cfg *one
 		if constraint == nil {
 			continue
 		}
-		if returned, ok := constraint(constrained).(*OrmBuilder); ok {
+		ret := constraint(constrained)
+		if returned, ok := ormBuilderOf(ret); ok && returned != nil {
 			constrained = returned
+		} else if err := builderErrOf(ret); err != nil {
+			constrained.withError(err)
 		}
 	}
 

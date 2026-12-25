@@ -187,13 +187,15 @@ func (s *SchemaSuite) TestColumnExtraAttributes() {
 			carbon.SetTimezone(carbon.UTC)
 			now := carbon.Now().SubSecond()
 
-			s.NoError(testQuery.Query().Model(&ColumnExtraAttribute{}).Create(map[string]any{
+			_, err := testQuery.DB().Table(table).Insert(map[string]any{
 				"name": "hello",
-			}))
+			})
+			s.NoError(err)
 
 			interval := int64(1)
-			var columnExtraAttribute ColumnExtraAttribute
-			s.NoError(testQuery.Query().Where("name", "hello").First(&columnExtraAttribute))
+			columnExtraAttribute, err := testQuery.Query[ColumnExtraAttribute]().Where("name", "hello").First()
+			s.NoError(err)
+			s.Require().NotNil(columnExtraAttribute)
 			s.True(columnExtraAttribute.ID > 0)
 			s.Equal("hello", columnExtraAttribute.Name)
 			s.Nil(columnExtraAttribute.Nullable)
@@ -206,14 +208,15 @@ func (s *SchemaSuite) TestColumnExtraAttributes() {
 			time.Sleep(time.Duration(interval) * time.Second)
 
 			now = carbon.Now().SubSecond()
-			result, err := testQuery.Query().Model(&ColumnExtraAttribute{}).Where("id", columnExtraAttribute.ID).Update(map[string]any{
+			result, err := testQuery.Query[ColumnExtraAttribute]().Where("id", columnExtraAttribute.ID).Update(map[string]any{
 				"name": "world",
 			})
 			s.NoError(err)
 			s.Equal(int64(1), result.RowsAffected)
 
-			var anotherColumnExtraAttribute ColumnExtraAttribute
-			s.NoError(testQuery.Query().Where("id", columnExtraAttribute.ID).First(&anotherColumnExtraAttribute))
+			anotherColumnExtraAttribute, err := testQuery.Query[ColumnExtraAttribute]().Where("id", columnExtraAttribute.ID).First()
+			s.NoError(err)
+			s.Require().NotNil(anotherColumnExtraAttribute)
 			s.Equal("world", anotherColumnExtraAttribute.Name)
 			s.Equal(columnExtraAttribute.UseCurrent, anotherColumnExtraAttribute.UseCurrent)
 			if driver == mysql.Name {
@@ -1573,13 +1576,13 @@ func (s *SchemaSuite) TestEnum_Postgres() {
 		Int: "4",
 	}
 	// Enum constraints now have stable framework-owned names for safe changes.
-	s.ErrorContains(testQuery.Query().Table(table).Create(postgresEnum), `new row for relation "goravel_postgres_enum" violates check constraint "gradii_enum_`)
+	s.ErrorContains(testQuery.Query[PostgresEnum]().Table(table).Create(postgresEnum), `new row for relation "goravel_postgres_enum" violates check constraint "gradii_enum_`)
 
 	postgresEnum = &PostgresEnum{
 		Str: "a",
 		Int: "1",
 	}
-	s.NoError(testQuery.Query().Table(table).Create(postgresEnum))
+	s.NoError(testQuery.Query[PostgresEnum]().Table(table).Create(postgresEnum))
 	s.True(postgresEnum.ID > 0)
 }
 
@@ -1608,13 +1611,13 @@ func (s *SchemaSuite) TestEnum_Sqlite() {
 		Str: "a",
 		Int: "4",
 	}
-	s.ErrorContains(testQuery.Query().Table(table).Create(sqliteEnum), `constraint failed: CHECK constraint failed: int`)
+	s.ErrorContains(testQuery.Query[SqliteEnum]().Table(table).Create(sqliteEnum), `constraint failed: CHECK constraint failed: int`)
 
 	sqliteEnum = &SqliteEnum{
 		Str: "a",
 		Int: "1",
 	}
-	s.NoError(testQuery.Query().Table(table).Create(sqliteEnum))
+	s.NoError(testQuery.Query[SqliteEnum]().Table(table).Create(sqliteEnum))
 	s.True(sqliteEnum.ID > 0)
 }
 
@@ -1643,13 +1646,13 @@ func (s *SchemaSuite) TestEnum_Mysql() {
 		Str: "a",
 		Int: 4,
 	}
-	s.ErrorContains(testQuery.Query().Table(table).Create(mysqlEnum), "Data truncated for column 'int' at row 1")
+	s.ErrorContains(testQuery.Query[MysqlEnum]().Table(table).Create(mysqlEnum), "Data truncated for column 'int' at row 1")
 
 	mysqlEnum = &MysqlEnum{
 		Str: "a",
 		Int: 1,
 	}
-	s.NoError(testQuery.Query().Table(table).Create(mysqlEnum))
+	s.NoError(testQuery.Query[MysqlEnum]().Table(table).Create(mysqlEnum))
 	s.True(mysqlEnum.ID > 0)
 }
 
@@ -1678,13 +1681,13 @@ func (s *SchemaSuite) TestEnum_Sqlserver() {
 		Str: "a",
 		Int: "4",
 	}
-	s.ErrorContains(testQuery.Query().Table(table).Create(sqlserverEnum), `The INSERT statement conflicted with the CHECK constraint`)
+	s.ErrorContains(testQuery.Query[SqlserverEnum]().Table(table).Create(sqlserverEnum), `The INSERT statement conflicted with the CHECK constraint`)
 
 	sqlserverEnum = &SqlserverEnum{
 		Str: "a",
 		Int: "1",
 	}
-	s.NoError(testQuery.Query().Table(table).Create(sqlserverEnum))
+	s.NoError(testQuery.Query[SqlserverEnum]().Table(table).Create(sqlserverEnum))
 	s.True(sqlserverEnum.ID > 0)
 }
 
@@ -1862,10 +1865,11 @@ func (s *SchemaSuite) TestGeneratedAs_Postgres() {
 		BigInteger   int64
 	}
 
-	s.NoError(testQuery.Query().Table(table).Create([]map[string]any{{"name": "test_1"}, {"name": "test_2"}, {"name": "test_3"}}))
+	_, err := testQuery.DB().Table(table).Insert([]map[string]any{{"name": "test_1"}, {"name": "test_2"}, {"name": "test_3"}})
+	s.NoError(err)
 
-	var postgresGeneratedAsList []PostgresGeneratedAs
-	s.NoError(testQuery.Query().Table(table).Find(&postgresGeneratedAsList))
+	postgresGeneratedAsList, err := testQuery.Query[PostgresGeneratedAs]().Table(table).Get()
+	s.NoError(err)
 	s.Require().Len(postgresGeneratedAsList, 3)
 
 	s.Equal(PostgresGeneratedAs{1, "test_1", 1, 10, 20}, postgresGeneratedAsList[0])
@@ -2394,7 +2398,7 @@ func (s *SchemaSuite) TestSql() {
 			}))
 			s.NoError(schema.Sql("insert into goravel_sql (name) values ('goravel');"))
 
-			count, err := testQuery.Query().Table("sql").Where("name", "goravel").Count()
+			count, err := testQuery.DB().Table("sql").Where("name", "goravel").Count()
 
 			s.NoError(err)
 			s.Equal(int64(1), count)

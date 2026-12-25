@@ -82,7 +82,7 @@ type Schema interface {
 	// Migrations Get the migrations.
 	Migrations() []Migration
 	// Orm Get the orm instance.
-	Orm() orm.Orm
+	Orm() *orm.Orm
 	// Prune reclaims space or optimizes underlying storage.
 	Prune() error
 	// Register migrations.

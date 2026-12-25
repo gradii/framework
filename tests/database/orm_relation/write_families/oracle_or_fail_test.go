@@ -39,7 +39,7 @@ import (
 // The transaction pair itself is not directly observable from Go; the rollback is asserted
 // through its database effect, exactly as the oracle shows it.
 
-func wfOrFailPost(t *testing.T, query contractsorm.Query) (wfPost, []wfTag) {
+func wfOrFailPost(t *testing.T, query *contractsorm.Tx) (wfPost, []wfTag) {
 	t.Helper()
 
 	user := wfSeedUser(t, query, 1)
@@ -49,22 +49,16 @@ func wfOrFailPost(t *testing.T, query contractsorm.Query) (wfPost, []wfTag) {
 	return post, tags
 }
 
-func wfPivotRelation(t *testing.T, query contractsorm.Query, post *wfPost) contractsorm.Many2ManyRelation {
+func wfPivotRelation(t *testing.T, query *contractsorm.Tx, post *wfPost) contractsorm.BelongsToManyQuery[wfTag] {
 	t.Helper()
 
-	relationship, ok := cloneRelationQuery(t, query).Related(post, "Tags").(contractsorm.Many2ManyRelation)
-	require.True(t, ok)
-
-	return relationship
+	return query.Many2Many[wfTag](post, "Tags")
 }
 
-func wfStrictRelation(t *testing.T, query contractsorm.Query, post *wfPost) contractsorm.Many2ManyRelation {
+func wfStrictRelation(t *testing.T, query *contractsorm.Tx, post *wfPost) contractsorm.BelongsToManyQuery[wfTag] {
 	t.Helper()
 
-	relationship, ok := cloneRelationQuery(t, query).Related(post, "StrictTags").(contractsorm.Many2ManyRelation)
-	require.True(t, ok)
-
-	return relationship
+	return query.Many2Many[wfTag](post, "StrictTags")
 }
 
 func TestWriteFamiliesOrFail_AttachOrFailWritesPivot(t *testing.T) {
@@ -153,9 +147,10 @@ func TestWriteFamiliesOrFail_SyncWithPivotValuesOrFailUpdatesExisting(t *testing
 	assert.Len(t, changes.Updated, 1)
 	assert.Equal(t, []uint64{tags[1].ID}, wfAttachedTagIDs(t, query, &post, "Tags"))
 
-	row := wfPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPivotRow{}).
-		Where("post_id", post.ID).Where("tag_id", tags[1].ID).First(&row))
+	row, err := query.Query[wfPivotRow]().
+		Where("post_id", post.ID).Where("tag_id", tags[1].ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 	assert.Equal(t, "r2", row.Role)
 }
 
@@ -171,9 +166,10 @@ func TestWriteFamiliesOrFail_UpdateExistingPivotOrFailReturnsUpdatedCount(t *tes
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), updated)
 
-	row := wfPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPivotRow{}).
-		Where("post_id", post.ID).Where("tag_id", tags[0].ID).First(&row))
+	row, err := query.Query[wfPivotRow]().
+		Where("post_id", post.ID).Where("tag_id", tags[0].ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 	assert.Equal(t, "r2", row.Role)
 }
 
@@ -202,10 +198,10 @@ func TestWriteFamiliesOrFail_SyncOrFailAbortsOnFailingAttach(t *testing.T) {
 	wfSchema(t, query)
 	post, tags := wfOrFailPost(t, query)
 
-	_, err := cloneRelationQuery(t, query).Exec(fmt.Sprintf(
+	_, err := query.Exec(fmt.Sprintf(
 		`insert into wf_post_strict (post_id, tag_id, note) values (%d, %d, 'n')`, post.ID, tags[0].ID))
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(fmt.Sprintf(
+	_, err = query.Exec(fmt.Sprintf(
 		`insert into wf_post_strict (post_id, tag_id, note) values (%d, %d, 'n')`, post.ID, tags[1].ID))
 	require.NoError(t, err)
 
@@ -233,12 +229,11 @@ func TestWriteFamiliesOrFail_ToggleDetachesBeforeItAttaches(t *testing.T) {
 	wfSchema(t, query)
 	post, tags := wfOrFailPost(t, query)
 
-	_, err := cloneRelationQuery(t, query).Exec(fmt.Sprintf(
+	_, err := query.Exec(fmt.Sprintf(
 		`insert into wf_post_guard (post_id, tag_id) values (%d, %d)`, post.ID, tags[0].ID))
 	require.NoError(t, err)
 
-	guard, ok := cloneRelationQuery(t, query).Related(&post, "GuardedTags").(contractsorm.Many2ManyRelation)
-	require.True(t, ok)
+	guard := query.Many2Many[wfTag](&post, "GuardedTags")
 
 	changes, err := guard.Toggle([]any{tags[0].ID, tags[1].ID})
 	require.Error(t, err, "the guard trigger refuses the detach")
@@ -271,7 +266,7 @@ func TestWriteFamilies_SyncAttachesPerRecordBeforeAFailure(t *testing.T) {
 	wfSchema(t, query)
 	post, tags := wfOrFailPost(t, query)
 
-	_, err := cloneRelationQuery(t, query).Exec(fmt.Sprintf(
+	_, err := query.Exec(fmt.Sprintf(
 		`create trigger wf_post_tag_no_two before insert on wf_post_tag when new.tag_id = %d begin select raise(abort, 'tag 2 refused'); end`, tags[1].ID))
 	require.NoError(t, err)
 
@@ -295,10 +290,10 @@ func TestWriteFamilies_SyncWithPivotValuesInsertsBeforeAFailingUpdate(t *testing
 	wfSchema(t, query)
 	post, tags := wfOrFailPost(t, query)
 
-	_, err := cloneRelationQuery(t, query).Exec(fmt.Sprintf(
+	_, err := query.Exec(fmt.Sprintf(
 		`insert into wf_post_tag (post_id, tag_id, role) values (%d, %d, 'old')`, post.ID, tags[1].ID))
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(fmt.Sprintf(
+	_, err = query.Exec(fmt.Sprintf(
 		`create trigger wf_post_tag_no_update before update on wf_post_tag when old.tag_id = %d begin select raise(abort, 'update refused'); end`, tags[1].ID))
 	require.NoError(t, err)
 
@@ -309,9 +304,10 @@ func TestWriteFamilies_SyncWithPivotValuesInsertsBeforeAFailingUpdate(t *testing
 
 	assert.ElementsMatch(t, []uint64{tags[1].ID, tags[2].ID}, wfAttachedTagIDs(t, query, &post, "Tags"),
 		"the insert of the record ahead of the failing update is already committed")
-	row := wfPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPivotRow{}).
-		Where("post_id", post.ID).Where("tag_id", tags[1].ID).First(&row))
+	row, err := query.Query[wfPivotRow]().
+		Where("post_id", post.ID).Where("tag_id", tags[1].ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 	assert.Equal(t, "old", row.Role, "the refused update left the old role in place")
 }
 
@@ -324,7 +320,7 @@ func TestWriteFamiliesOrFail_AttachOrFailDuplicatePropagatesTheUniqueConstraint(
 	wfSchema(t, query)
 	post, tags := wfOrFailPost(t, query)
 
-	_, err := cloneRelationQuery(t, query).Exec(
+	_, err := query.Exec(
 		`create unique index wf_post_tag_unique on wf_post_tag (post_id, tag_id)`)
 	require.NoError(t, err)
 
@@ -348,19 +344,17 @@ func TestWriteFamiliesOrFail_AttachOrFailInsideTransactionUsesSavepoint(t *testi
 	wfSchema(t, query)
 	post, tags := wfOrFailPost(t, query)
 
-	_, err := cloneRelationQuery(t, query).Exec(fmt.Sprintf(
+	_, err := query.Exec(fmt.Sprintf(
 		`insert into wf_post_strict (post_id, tag_id, note) values (%d, %d, 'n')`, post.ID, tags[0].ID))
 	require.NoError(t, err)
 
-	tx, err := cloneRelationQuery(t, query).BeginTransaction()
+	tx, err := query.BeginTransaction()
 	require.NoError(t, err)
 
-	pivot, ok := tx.Related(&post, "Tags").(contractsorm.Many2ManyRelation)
-	require.True(t, ok)
+	pivot := tx.Many2Many[wfTag](&post, "Tags")
 	require.NoError(t, pivot.AttachOrFail([]any{tags[0].ID}))
 
-	strict, ok := tx.Related(&post, "StrictTags").(contractsorm.Many2ManyRelation)
-	require.True(t, ok)
+	strict := tx.Many2Many[wfTag](&post, "StrictTags")
 	require.Error(t, strict.AttachOrFail([]any{tags[1].ID}), "the note-less attach fails")
 
 	require.NoError(t, pivot.AttachOrFail([]any{tags[2].ID}))

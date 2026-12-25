@@ -20,24 +20,24 @@ import (
 
 // WhereRelation adds an existence condition with a single where on the related rows. Mirrors
 // whereRelation: the column may instead be a callback that constrains the related rows freely.
-func (r *OrmBuilder) WhereRelation(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereRelation(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.WhereHas(relation, relationWhere(column, args))
 }
 
 // OrWhereRelation is WhereRelation with an "or" conjunction. Mirrors orWhereRelation.
-func (r *OrmBuilder) OrWhereRelation(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereRelation(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.OrWhereHas(relation, relationWhere(column, args))
 }
 
 // WhereDoesntHaveRelation adds an absence condition with a single where on the related rows.
 // Mirrors whereDoesntHaveRelation.
-func (r *OrmBuilder) WhereDoesntHaveRelation(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereDoesntHaveRelation(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.WhereDoesntHave(relation, relationWhere(column, args))
 }
 
 // OrWhereDoesntHaveRelation is WhereDoesntHaveRelation with an "or" conjunction. Mirrors
 // orWhereDoesntHaveRelation.
-func (r *OrmBuilder) OrWhereDoesntHaveRelation(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereDoesntHaveRelation(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.OrWhereDoesntHave(relation, relationWhere(column, args))
 }
 
@@ -47,11 +47,11 @@ func relationWhere(column any, args []any) contractsorm.RelationCallback {
 	switch callback := column.(type) {
 	case contractsorm.RelationCallback:
 		return callback
-	case func(contractsorm.Query) contractsorm.Query:
+	case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		return contractsorm.RelationCallback(callback)
 	}
 
-	return func(query contractsorm.Query) contractsorm.Query {
+	return func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.Where(column, args...)
 	}
 }
@@ -59,7 +59,7 @@ func relationWhere(column any, args []any) contractsorm.RelationCallback {
 // WithWhereHas constrains the query by the relation and eager loads the relation under the same
 // constraint. Mirrors withWhereHas: the relation may carry a column list ("Books:id,title"), which
 // applies to the eager load alone, as Str::before($relation, ':') strips it from the whereHas.
-func (r *OrmBuilder) WithWhereHas(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithWhereHas(relation string, args ...any) contractsorm.EngineQuery {
 	name, _, _ := strings.Cut(relation, ":")
 
 	callback, _, _, err := parseRelationArgs(args)
@@ -78,16 +78,16 @@ func (r *OrmBuilder) WithWhereHas(relation string, args ...any) contractsorm.Que
 // WhereBelongsTo constrains the query to the rows that belong to the given model or models. Mirrors
 // whereBelongsTo: the parent's foreign key is matched against the related models' keys, and the
 // relation defaults to the related model's type name.
-func (r *OrmBuilder) WhereBelongsTo(related any, relation ...string) contractsorm.Query {
+func (r *OrmBuilder) WhereBelongsTo(related any, relation ...string) contractsorm.EngineQuery {
 	return r.whereBelongsTo(related, relation, false)
 }
 
 // OrWhereBelongsTo is WhereBelongsTo with an "or" conjunction. Mirrors orWhereBelongsTo.
-func (r *OrmBuilder) OrWhereBelongsTo(related any, relation ...string) contractsorm.Query {
+func (r *OrmBuilder) OrWhereBelongsTo(related any, relation ...string) contractsorm.EngineQuery {
 	return r.whereBelongsTo(related, relation, true)
 }
 
-func (r *OrmBuilder) whereBelongsTo(related any, relation []string, or bool) contractsorm.Query {
+func (r *OrmBuilder) whereBelongsTo(related any, relation []string, or bool) contractsorm.EngineQuery {
 	models := relatedModels(related)
 	if len(models) == 0 {
 		return r.withError(errors.OrmWhereBelongsToEmpty)
@@ -125,7 +125,13 @@ func (r *OrmBuilder) whereBelongsTo(related any, relation []string, or bool) con
 		keys = append(keys, key)
 	}
 
-	column := r.tableQualifier(reference.ForeignTable) + "." + reference.ForeignColumn
+	qualifier := r.tableQualifier(reference.ForeignTable)
+	if r.existenceAlias == "" {
+		if q := declaredTableQualifier(r.declaredTable()); q != "" {
+			qualifier = q
+		}
+	}
+	column := qualifier + "." + reference.ForeignColumn
 	if or {
 		return r.OrWhereIn(column, keys)
 	}
@@ -136,28 +142,28 @@ func (r *OrmBuilder) whereBelongsTo(related any, relation []string, or bool) con
 // WhereMorphedTo constrains the query to rows whose MorphTo relation points to the given model,
 // slice of models (homogeneous or heterogeneous), model reflect.Type, morph type string, or nil
 // (morph_type IS NULL). Mirrors Laravel's QueriesRelationships::whereMorphedTo.
-func (r *OrmBuilder) WhereMorphedTo(relation string, model any) contractsorm.Query {
+func (r *OrmBuilder) WhereMorphedTo(relation string, model any) contractsorm.EngineQuery {
 	return r.whereMorphedTo(relation, model, false, false)
 }
 
 // OrWhereMorphedTo is WhereMorphedTo with an "or" conjunction. Mirrors orWhereMorphedTo.
-func (r *OrmBuilder) OrWhereMorphedTo(relation string, model any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereMorphedTo(relation string, model any) contractsorm.EngineQuery {
 	return r.whereMorphedTo(relation, model, true, false)
 }
 
 // WhereNotMorphedTo constrains the query to rows whose MorphTo relation does not point to the
 // given model, slice of models, model reflect.Type, or morph type string, using null-safe equality
 // (<=> / IS on SQLite) so rows with NULL morph_type are preserved. Mirrors whereNotMorphedTo.
-func (r *OrmBuilder) WhereNotMorphedTo(relation string, model any) contractsorm.Query {
+func (r *OrmBuilder) WhereNotMorphedTo(relation string, model any) contractsorm.EngineQuery {
 	return r.whereMorphedTo(relation, model, false, true)
 }
 
 // OrWhereNotMorphedTo is WhereNotMorphedTo with an "or" conjunction. Mirrors orWhereNotMorphedTo.
-func (r *OrmBuilder) OrWhereNotMorphedTo(relation string, model any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereNotMorphedTo(relation string, model any) contractsorm.EngineQuery {
 	return r.whereMorphedTo(relation, model, true, true)
 }
 
-func (r *OrmBuilder) whereMorphedTo(relation string, model any, or bool, not bool) contractsorm.Query {
+func (r *OrmBuilder) whereMorphedTo(relation string, model any, or bool, not bool) contractsorm.EngineQuery {
 	parent := r.parentModel()
 	if parent == nil {
 		return r.withError(errors.OrmQueryInvalidModel.Args("nil"))
@@ -172,6 +178,11 @@ func (r *OrmBuilder) whereMorphedTo(relation string, model any, or bool, not boo
 	}
 
 	qualifier := r.tableQualifier(desc.ParentTable)
+	if r.existenceAlias == "" {
+		if q := declaredTableQualifier(r.declaredTable()); q != "" {
+			qualifier = q
+		}
+	}
 	typeCol := qualifier + "." + desc.MorphTypeColumn
 	idCol := qualifier + "." + desc.MorphIDColumn
 

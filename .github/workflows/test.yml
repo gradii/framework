@@ -33,7 +33,7 @@ jobs:
   ubuntu:
     strategy:
       matrix:
-        go: ["1.26", "1.27"]
+        go: ["1.27"]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -50,7 +50,7 @@ jobs:
   driver-free:
     strategy:
       matrix:
-        go: ["1.26", "1.27"]
+        go: ["1.27"]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

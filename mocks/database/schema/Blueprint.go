@@ -232,7 +232,7 @@ func (_c *Blueprint_Boolean_Call) RunAndReturn(run func(string) driver.ColumnDef
 }
 
 // Build provides a mock function with given fields: query, grammar
-func (_m *Blueprint) Build(query orm.Query, grammar driver.Grammar) error {
+func (_m *Blueprint) Build(query orm.EngineQuery, grammar driver.Grammar) error {
 	ret := _m.Called(query, grammar)
 
 	if len(ret) == 0 {
@@ -240,7 +240,7 @@ func (_m *Blueprint) Build(query orm.Query, grammar driver.Grammar) error {
 	}
 
 	var r0 error
-	if rf, ok := ret.Get(0).(func(orm.Query, driver.Grammar) error); ok {
+	if rf, ok := ret.Get(0).(func(orm.EngineQuery, driver.Grammar) error); ok {
 		r0 = rf(query, grammar)
 	} else {
 		r0 = ret.Error(0)
@@ -255,15 +255,15 @@ type Blueprint_Build_Call struct {
 }
 
 // Build is a helper method to define mock.On call
-//   - query orm.Query
+//   - query orm.EngineQuery
 //   - grammar driver.Grammar
 func (_e *Blueprint_Expecter) Build(query interface{}, grammar interface{}) *Blueprint_Build_Call {
 	return &Blueprint_Build_Call{Call: _e.mock.On("Build", query, grammar)}
 }
 
-func (_c *Blueprint_Build_Call) Run(run func(query orm.Query, grammar driver.Grammar)) *Blueprint_Build_Call {
+func (_c *Blueprint_Build_Call) Run(run func(query orm.EngineQuery, grammar driver.Grammar)) *Blueprint_Build_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(orm.Query), args[1].(driver.Grammar))
+		run(args[0].(orm.EngineQuery), args[1].(driver.Grammar))
 	})
 	return _c
 }
@@ -273,7 +273,7 @@ func (_c *Blueprint_Build_Call) Return(_a0 error) *Blueprint_Build_Call {
 	return _c
 }
 
-func (_c *Blueprint_Build_Call) RunAndReturn(run func(orm.Query, driver.Grammar) error) *Blueprint_Build_Call {
+func (_c *Blueprint_Build_Call) RunAndReturn(run func(orm.EngineQuery, driver.Grammar) error) *Blueprint_Build_Call {
 	_c.Call.Return(run)
 	return _c
 }

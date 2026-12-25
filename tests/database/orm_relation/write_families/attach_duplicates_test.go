@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	frameworkdb "github.com/gradii/framework/database/db"
 )
 
@@ -59,10 +58,8 @@ func TestWriteFamilies_AttachIsASingleInsertWithNoExistenceRead(t *testing.T) {
 	post, tags := wfOrFailPost(t, query)
 
 	ctx := frameworkdb.EnableQueryLog(context.Background())
-	wc, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	require.NoError(t, wc.WithContext(ctx).Relation(&post, "Tags").Attach([]any{tags[0].ID, tags[1].ID}))
+	require.NoError(t, query.WithContext(ctx).Many2Many[wfTag](&post, "Tags").Attach([]any{tags[0].ID, tags[1].ID}))
 
 	logs := frameworkdb.GetQueryLog(ctx)
 	require.Len(t, logs, 1, "the attach runs exactly one statement — no existence read")
@@ -78,7 +75,7 @@ func TestWriteFamilies_AttachDuplicateTripsTheUniqueConstraint(t *testing.T) {
 	wfSchema(t, query)
 	post, tags := wfOrFailPost(t, query)
 
-	_, err := cloneRelationQuery(t, query).Exec(
+	_, err := query.Exec(
 		`create unique index wf_post_tag_unique on wf_post_tag (post_id, tag_id)`)
 	require.NoError(t, err)
 

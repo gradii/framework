@@ -564,7 +564,7 @@ func normalizeLoadCountArgs(spec any) ([]any, error) {
 			out = append(out, contractsorm.RelationCount{Name: k, Callback: v[k]})
 		}
 		return out, nil
-	case map[string]func(contractsorm.Query) contractsorm.Query:
+	case map[string]func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		if len(v) == 0 {
 			return nil, nil
 		}

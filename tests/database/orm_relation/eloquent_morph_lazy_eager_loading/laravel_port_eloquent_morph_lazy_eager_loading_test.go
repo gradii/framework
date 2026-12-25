@@ -13,7 +13,7 @@ import (
 )
 
 // This file ports three upstream Laravel 12.x integration suites onto Query.LoadMorph,
-// Query.LoadMorphCount, and Query.Load against a real sqlite database:
+// Query.LoadMorphCount, and Query.LoadMany against a real sqlite database:
 //   1. tests/Integration/Database/EloquentMorphLazyEagerLoadingTest.php (1 test)
 //   2. tests/Integration/Database/EloquentMorphCountLazyEagerLoadingTest.php (1 test)
 //   3. tests/Integration/Database/EloquentMorphToLazyEagerLoadingTest.php (1 test)
@@ -69,26 +69,27 @@ func TestEloquentMorphLazyEagerLoading_LazyEagerLoading(t *testing.T) {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement)`,
 		`create table posts (post_id integer primary key autoincrement, user_id integer not null)`,
 		`create table comments (id integer primary key autoincrement, commentable_type varchar not null, commentable_id integer not null)`,
 	)
 
 	user := mlelUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[mlelUser]().Create(&user))
 
 	post := mlelPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "User").(contractsorm.BelongsToRelation).Associate(&user))
+	require.NoError(t, tx.BelongsTo[mlelUser](&post, "User").Associate(&user))
 
 	seededComment := mlelComment{CommentableType: mlelPostClass, CommentableID: post.PostID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seededComment))
+	require.NoError(t, tx.Query[mlelComment]().Create(&seededComment))
 
-	var comment mlelComment
-	require.NoError(t, cloneRelationQuery(t, query).OrderBy("id").First(&comment))
+	comment, err := tx.Query[mlelComment]().OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, comment)
 
-	require.NoError(t, cloneRelationQuery(t, query).LoadMorph(&comment, "Commentable", map[string]any{
+	require.NoError(t, tx.Query[mlelComment]().LoadMorph(comment, "Commentable", map[string]any{
 		mlelPostClass: []string{"User"},
 	}))
 
@@ -157,28 +158,29 @@ func TestEloquentMorphCountLazyEagerLoading_LazyEagerLoading(t *testing.T) {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table likes (id integer primary key autoincrement, post_id integer not null)`,
 		`create table posts (id integer primary key autoincrement)`,
 		`create table comments (id integer primary key autoincrement, commentable_type varchar not null, commentable_id integer not null)`,
 	)
 
 	post := mclelPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[mclelPost]().Create(&post))
 
 	like1 := mclelLike{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&like1, "Post").(contractsorm.BelongsToRelation).Associate(&post))
+	require.NoError(t, tx.BelongsTo[mclelPost](&like1, "Post").Associate(&post))
 	like2 := mclelLike{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&like2, "Post").(contractsorm.BelongsToRelation).Associate(&post))
+	require.NoError(t, tx.BelongsTo[mclelPost](&like2, "Post").Associate(&post))
 
 	seededComment := mclelComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&seededComment, "Commentable").(contractsorm.MorphToRelation).Associate(&post))
+	require.NoError(t, tx.MorphTo[mclelPost](&seededComment, "Commentable").Associate(&post))
 
-	var comment mclelComment
-	require.NoError(t, cloneRelationQuery(t, query).OrderBy("id").First(&comment))
+	comment, err := tx.Query[mclelComment]().OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, comment)
 
-	require.NoError(t, cloneRelationQuery(t, query).LoadMorphCount(&comment, "Commentable", map[string]any{
+	require.NoError(t, tx.Query[mclelComment]().LoadMorphCount(comment, "Commentable", map[string]any{
 		mclelPostClass: []string{"Likes"},
 	}))
 
@@ -255,8 +257,8 @@ func TestEloquentMorphToLazyEagerLoading_LazyEagerLoading(t *testing.T) {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement)`,
 		`create table posts (post_id integer primary key autoincrement, user_id integer not null)`,
 		`create table videos (video_id integer primary key autoincrement)`,
@@ -264,27 +266,27 @@ func TestEloquentMorphToLazyEagerLoading_LazyEagerLoading(t *testing.T) {
 	)
 
 	user := mtlelUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[mtlelUser]().Create(&user))
 
 	post := mtlelPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "User").(contractsorm.BelongsToRelation).Associate(&user))
+	require.NoError(t, tx.BelongsTo[mtlelUser](&post, "User").Associate(&user))
 
 	video := mtlelVideo{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&video))
+	require.NoError(t, tx.Query[mtlelVideo]().Create(&video))
 
 	comment1 := mtlelComment{CommentableType: mtlelPostClass, CommentableID: post.PostID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&comment1))
+	require.NoError(t, tx.Query[mtlelComment]().Create(&comment1))
 
 	comment2 := mtlelComment{CommentableType: mtlelVideoClass, CommentableID: video.VideoID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&comment2))
+	require.NoError(t, tx.Query[mtlelComment]().Create(&comment2))
 
-	var comments []mtlelComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&mtlelComment{}).OrderBy("id").Get(&comments))
+	comments, err := tx.Query[mtlelComment]().OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 2)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	logged := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(ctx)
-	require.NoError(t, logged.Load(&comments, "Commentable"))
+	logged := tx.WithContext(ctx)
+	require.NoError(t, logged.Query[mtlelComment]().LoadMany(&comments, "Commentable"))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 3)

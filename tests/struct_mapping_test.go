@@ -13,26 +13,27 @@ func (s *QueryTestSuite) TestStructTagMapping() {
 		s.Run(driver, func() {
 			alice := User{Name: "Alice"}
 			bob := User{Name: "Bob"}
-			s.Require().NoError(query.Query().Create(&alice))
-			s.Require().NoError(query.Query().Create(&bob))
+			s.Require().NoError(query.Query[User]().Create(&alice))
+			s.Require().NoError(query.Query[User]().Create(&bob))
 			expectedORM := []ORMProjection{{ID: alice.ID, DisplayName: "Alice"}, {ID: bob.ID, DisplayName: "Bob"}}
 			expectedDB := []DBProjection{{ID: alice.ID, DisplayName: "Alice"}, {ID: bob.ID, DisplayName: "Bob"}}
 
-			var models []ORMProjection
-			s.Require().NoError(query.Query().Table("users").OrderBy("id").Find(&models))
+			models, err := query.Query[ORMProjection]().Table("users").OrderBy("id").Get()
+			s.Require().NoError(err)
 			s.Equal(expectedORM, models)
-			var model ORMProjection
-			s.Require().NoError(query.Query().Table("users").Where("id", alice.ID).First(&model))
-			s.Equal(expectedORM[0], model)
+			model, err := query.Query[ORMProjection]().Table("users").Where("id", alice.ID).First()
+			s.Require().NoError(err)
+			s.Require().NotNil(model)
+			s.Equal(expectedORM[0], *model)
 
 			models = nil
-			for row := range query.Query().Table("users").OrderBy("id").Cursor() {
+			for row := range query.Query[ORMProjection]().Table("users").OrderBy("id").Cursor() {
 				var model ORMProjection
 				s.Require().NoError(row.Scan(&model))
 				models = append(models, model)
 			}
 			s.Equal(expectedORM, models)
-			_, err := query.Query().Table("users").OrderBy("id").CursorPaginate(2, "", &models)
+			models, _, err = query.Query[ORMProjection]().Table("users").OrderBy("id").CursorPaginate(2, "")
 			s.Require().NoError(err)
 			s.Equal(expectedORM, models)
 

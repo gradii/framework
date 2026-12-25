@@ -11,7 +11,7 @@ import (
 	"github.com/gradii/framework/errors"
 )
 
-func compileSugar(t *testing.T, query contractsorm.Query) (string, []any) {
+func compileSugar(t *testing.T, query contractsorm.EngineQuery) (string, []any) {
 	t.Helper()
 
 	statement, bindings, err := query.(*OrmBuilder).compileSelect()
@@ -40,7 +40,7 @@ func TestWhereRelationIsWhereHasWithOneWhere(t *testing.T) {
 
 // A callback in place of the column constrains the related rows freely, as the Closure branch does.
 func TestWhereRelationAcceptsACallback(t *testing.T) {
-	query := compiledQuery(t, &relUser{}).WhereRelation("Books", func(q contractsorm.Query) contractsorm.Query {
+	query := compiledQuery(t, &relUser{}).WhereRelation("Books", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Where("title", "Go").Where("user_id", 1)
 	})
 
@@ -72,7 +72,7 @@ func TestWhereRelationVariants(t *testing.T) {
 // withWhereHas constrains by the relation and eager loads it under the same callback. Mirrors
 // QueriesRelationships::withWhereHas.
 func TestWithWhereHasConstrainsAndEagerLoads(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "Go") }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("title", "Go") }
 	query := compiledQuery(t, &relUser{}).WithWhereHas("Books", callback).(*OrmBuilder)
 
 	statement, bindings, err := query.compileSelect()

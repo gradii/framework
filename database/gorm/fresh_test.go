@@ -28,7 +28,7 @@ func (prScopedUser) TableName() string { return "pr_users" }
 
 // prHideTaylor is the "hide_taylor" scope the test mounts on the builder, the shape the model used
 // to declare.
-func prHideTaylor(query contractsorm.Query) contractsorm.Query {
+func prHideTaylor(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return query.Where("email", "!=", "taylorotwell@gmail.com")
 }
 

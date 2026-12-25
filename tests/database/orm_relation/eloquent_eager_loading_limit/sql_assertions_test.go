@@ -12,14 +12,12 @@ import (
 	"github.com/gradii/framework/database/orm/morphmap"
 )
 
-func enableEagerLimitQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enableEagerLimitQueryLog(t *testing.T, query *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, query.WithContext(ctx)
 }
 
 type sqlAssertMorphItem struct {
@@ -42,9 +40,9 @@ func (sqlAssertMorphItem) Relations() map[string]contractsorm.Relation {
 		"ConstrainedItemable": contractsorm.MorphTo{
 			Name: "itemable",
 			Constrain: map[string]contractsorm.RelationCallback{
-				"eager_limit_post": func(q contractsorm.Query) contractsorm.Query {
+				"eager_limit_post": contractsorm.Rel[sqlAssertMorphPost](func(q contractsorm.Query[sqlAssertMorphPost]) contractsorm.Query[sqlAssertMorphPost] {
 					return q.OrderByDesc("id").Limit(1)
-				},
+				}),
 			},
 		},
 	}
@@ -71,13 +69,13 @@ func TestEloquentEagerLoadingLimitSQL_HasManyWindowedQueryAndCount(t *testing.T)
 	eloquentEagerLoadingLimitSetup(t, query)
 
 	ctx, logged := enableEagerLimitQueryLog(t, query)
-	var users []eagerLimitUser
-	require.NoError(t, logged.Model(&eagerLimitUser{}).
-		With("Posts", func(q contractsorm.Query) contractsorm.Query {
+	users, err := logged.Query[eagerLimitUser]().
+		WithRel[eagerLimitPost]("Posts", func(q contractsorm.Query[eagerLimitPost]) contractsorm.Query[eagerLimitPost] {
 			return q.Limit(2).Latest()
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{3, 2}, pluckPostIDs(users[0].Posts))
@@ -93,13 +91,13 @@ func TestEloquentEagerLoadingLimitSQL_HasManyWindowedQueryAndCount(t *testing.T)
 
 	// Verify Limit + Offset window bounds in logged SQL.
 	ctxOffset, loggedOffset := enableEagerLimitQueryLog(t, query)
-	var usersOffset []eagerLimitUser
-	require.NoError(t, loggedOffset.Model(&eagerLimitUser{}).
-		With("Posts", func(q contractsorm.Query) contractsorm.Query {
+	_, err = loggedOffset.Query[eagerLimitUser]().
+		WithRel[eagerLimitPost]("Posts", func(q contractsorm.Query[eagerLimitPost]) contractsorm.Query[eagerLimitPost] {
 			return q.Limit(2).Offset(1).Latest()
 		}).
 		OrderBy("id").
-		Get(&usersOffset))
+		Get()
+	require.NoError(t, err)
 
 	logsOffset := databasedb.GetQueryLog(ctxOffset)
 	require.Len(t, logsOffset, 2)
@@ -114,13 +112,13 @@ func TestEloquentEagerLoadingLimitSQL_BelongsToManyPivotPartitionWindowedQuery(t
 	eloquentEagerLoadingLimitSetup(t, query)
 
 	ctx, logged := enableEagerLimitQueryLog(t, query)
-	var users []eagerLimitUser
-	require.NoError(t, logged.Model(&eagerLimitUser{}).
-		With("Roles", func(q contractsorm.Query) contractsorm.Query {
+	users, err := logged.Query[eagerLimitUser]().
+		WithRel[eagerLimitRole]("Roles", func(q contractsorm.Query[eagerLimitRole]) contractsorm.Query[eagerLimitRole] {
 			return q.Limit(2).Latest()
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{3, 2}, pluckRoleIDs(users[0].Roles))
@@ -136,13 +134,13 @@ func TestEloquentEagerLoadingLimitSQL_BelongsToManyPivotPartitionWindowedQuery(t
 
 	// Verify Offset(1) with BelongsToMany window bounds.
 	ctxOffset, loggedOffset := enableEagerLimitQueryLog(t, query)
-	var usersOffset []eagerLimitUser
-	require.NoError(t, loggedOffset.Model(&eagerLimitUser{}).
-		With("Roles", func(q contractsorm.Query) contractsorm.Query {
+	_, err = loggedOffset.Query[eagerLimitUser]().
+		WithRel[eagerLimitRole]("Roles", func(q contractsorm.Query[eagerLimitRole]) contractsorm.Query[eagerLimitRole] {
 			return q.Limit(2).Offset(1).Latest()
 		}).
 		OrderBy("id").
-		Get(&usersOffset))
+		Get()
+	require.NoError(t, err)
 
 	logsOffset := databasedb.GetQueryLog(ctxOffset)
 	require.Len(t, logsOffset, 2)
@@ -157,13 +155,13 @@ func TestEloquentEagerLoadingLimitSQL_HasManyThroughPartitionWindowedQuery(t *te
 	eloquentEagerLoadingLimitSetup(t, query)
 
 	ctx, logged := enableEagerLimitQueryLog(t, query)
-	var users []eagerLimitUser
-	require.NoError(t, logged.Model(&eagerLimitUser{}).
-		With("Comments", func(q contractsorm.Query) contractsorm.Query {
+	users, err := logged.Query[eagerLimitUser]().
+		WithRel[eagerLimitComment]("Comments", func(q contractsorm.Query[eagerLimitComment]) contractsorm.Query[eagerLimitComment] {
 			return q.Limit(2).Latest("comments.created_at")
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{3, 2}, pluckCommentIDs(users[0].Comments))
@@ -179,13 +177,13 @@ func TestEloquentEagerLoadingLimitSQL_HasManyThroughPartitionWindowedQuery(t *te
 
 	// Verify Offset(1) with HasManyThrough window bounds.
 	ctxOffset, loggedOffset := enableEagerLimitQueryLog(t, query)
-	var usersOffset []eagerLimitUser
-	require.NoError(t, loggedOffset.Model(&eagerLimitUser{}).
-		With("Comments", func(q contractsorm.Query) contractsorm.Query {
+	_, err = loggedOffset.Query[eagerLimitUser]().
+		WithRel[eagerLimitComment]("Comments", func(q contractsorm.Query[eagerLimitComment]) contractsorm.Query[eagerLimitComment] {
 			return q.Limit(2).Offset(1).Latest("comments.created_at")
 		}).
 		OrderBy("id").
-		Get(&usersOffset))
+		Get()
+	require.NoError(t, err)
 
 	logsOffset := databasedb.GetQueryLog(ctxOffset)
 	require.Len(t, logsOffset, 2)
@@ -221,19 +219,19 @@ func TestEloquentEagerLoadingLimitSQL_MorphToPerTypeLimitAndMorphManyWindow(t *t
 		{Title: "r2", ItemableType: "eager_limit_role", ItemableID: 2},
 	}
 	for i := range itemsSeed {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&itemsSeed[i]))
+		require.NoError(t, query.Query[sqlAssertMorphItem]().Create(&itemsSeed[i]))
 	}
 
 	// 1. MorphTo callback Limit(1): 1 parent query + 1 per morph type bucket (2 buckets = 3 queries total),
 	// each carrying its own per-type `limit 1`.
 	ctxMorphTo, loggedMorphTo := enableEagerLimitQueryLog(t, query)
-	var loadedItems []sqlAssertMorphItem
-	require.NoError(t, loggedMorphTo.Model(&sqlAssertMorphItem{}).
-		With("Itemable", func(q contractsorm.Query) contractsorm.Query {
+	loadedItems, err := loggedMorphTo.Query[sqlAssertMorphItem]().
+		With("Itemable", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.OrderByDesc("id").Limit(1)
 		}).
 		OrderBy("id").
-		Get(&loadedItems))
+		Get()
+	require.NoError(t, err)
 
 	logsMorphTo := databasedb.GetQueryLog(ctxMorphTo)
 	require.Len(t, logsMorphTo, 3, "MorphTo eager load across 2 morph types must issue 1 parent + 2 per-type queries")
@@ -248,11 +246,11 @@ func TestEloquentEagerLoadingLimitSQL_MorphToPerTypeLimitAndMorphManyWindow(t *t
 
 	// 2. MorphTo per-type Constrain Limit(1): limits only eager_limit_post while leaving eager_limit_role unlimited.
 	ctxConstrain, loggedConstrain := enableEagerLimitQueryLog(t, query)
-	var constrainedItems []sqlAssertMorphItem
-	require.NoError(t, loggedConstrain.Model(&sqlAssertMorphItem{}).
+	constrainedItems, err := loggedConstrain.Query[sqlAssertMorphItem]().
 		With("ConstrainedItemable").
 		OrderBy("id").
-		Get(&constrainedItems))
+		Get()
+	require.NoError(t, err)
 
 	logsConstrain := databasedb.GetQueryLog(ctxConstrain)
 	require.Len(t, logsConstrain, 3)
@@ -264,14 +262,14 @@ func TestEloquentEagerLoadingLimitSQL_MorphToPerTypeLimitAndMorphManyWindow(t *t
 
 	// 3. MorphMany eager Limit(2): 2 queries total (1 parent + 1 windowed child query with row_number() over partition).
 	ctxMorphMany, loggedMorphMany := enableEagerLimitQueryLog(t, query)
-	var posts []sqlAssertMorphPost
-	require.NoError(t, loggedMorphMany.Model(&sqlAssertMorphPost{}).
+	posts, err := loggedMorphMany.Query[sqlAssertMorphPost]().
 		WhereIn("id", []any{1, 2}).
-		With("Items", func(q contractsorm.Query) contractsorm.Query {
+		WithRel[sqlAssertMorphItem]("Items", func(q contractsorm.Query[sqlAssertMorphItem]) contractsorm.Query[sqlAssertMorphItem] {
 			return q.Limit(2).OrderByDesc("id")
 		}).
 		OrderBy("id").
-		Get(&posts))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, posts, 2)
 	require.Len(t, posts[0].Items, 2)

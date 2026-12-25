@@ -77,7 +77,7 @@ type Blueprint interface {
 	// Boolean Create a new boolean column on the table.
 	Boolean(column string) driver.ColumnDefinition
 	// Build Execute the blueprint to build / modify the table.
-	Build(query orm.Query, grammar driver.Grammar) error
+	Build(query orm.EngineQuery, grammar driver.Grammar) error
 	// Char Create a new char column on the table.
 	Char(column string, length ...int) driver.ColumnDefinition
 	// Column Create a new custom type column on the table.

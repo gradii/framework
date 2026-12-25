@@ -18,14 +18,14 @@ import (
 func TestApplication_Docker(t *testing.T) {
 	tests := []struct {
 		name           string
-		resolveOrm     func(t *testing.T) contractsorm.Orm
+		resolveOrm     func(t *testing.T) contractsorm.Engine
 		config         func(t *testing.T) *mocksconfig.Config
 		expectDatabase bool
 		expectError    error
 	}{
 		{
 			name:       "resolver supplies the Orm",
-			resolveOrm: func(t *testing.T) contractsorm.Orm { return mocksorm.NewOrm(t) },
+			resolveOrm: func(t *testing.T) contractsorm.Engine { return mocksorm.NewEngine(t) },
 			config: func(t *testing.T) *mocksconfig.Config {
 				driver := mocksdriver.NewDriver(t)
 				driver.EXPECT().Docker().Return(mocksdocker.NewDatabaseDriver(t), nil).Once()
@@ -42,7 +42,7 @@ func TestApplication_Docker(t *testing.T) {
 		},
 		{
 			name:        "resolver returns nil",
-			resolveOrm:  func(*testing.T) contractsorm.Orm { return nil },
+			resolveOrm:  func(*testing.T) contractsorm.Engine { return nil },
 			config:      func(t *testing.T) *mocksconfig.Config { return mocksconfig.NewConfig(t) },
 			expectError: errors.OrmFacadeNotSet.SetModule(errors.ModuleTesting),
 		},
@@ -50,7 +50,7 @@ func TestApplication_Docker(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			application := NewApplication(mocksconsole.NewArtisan(t), nil, tt.config(t), nil, nil, WithOrmResolver(func() contractsorm.Orm { return tt.resolveOrm(t) }))
+			application := NewApplication(mocksconsole.NewArtisan(t), nil, tt.config(t), nil, nil, WithOrmResolver(func() contractsorm.Engine { return tt.resolveOrm(t) }))
 
 			database, err := application.Docker().Database()
 

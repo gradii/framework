@@ -1,22 +1,5 @@
-// Package orm_relation ports the relation corpora of Laravel's Eloquent test suite (the tests/Database
-// directory of laravel/framework) onto the framework's ORM, running each ported test against a real
-// sqlite database.
-//
-// # Porting rule: relations are loaded explicitly
-//
-// Laravel lazy-loads a relation through property access: reading $user->posts runs the relation query
-// and caches the result on the model. Go has no property-access magic, so a ported test must call the
-// load function explicitly before asserting a relation's contents:
-//
-//   - query.Load(&user, "posts")        loads the relation even when it is already loaded
-//   - query.LoadMissing(&user, "posts") loads it only when it is not already loaded
-//   - query.Relation(&user, "posts")    the Relation(model, name) writer, for relation writes
-//   - query.With("posts").Find(&users)  eager loading, Laravel's with('posts')
-//
-// # Harness
-//
-// Every call to newRelationQuery opens a fresh sqlite database and returns an ORM query bound to it,
-// so tests never share rows or schema. runRelationSchema creates the corpus's tables with plain DDL.
+// Package model ports Laravel's DatabaseEloquentModelTest.php corpus and model/WithZero/connection
+// integration tests onto the framework's Go 1.27 generic ORM, running against real sqlite databases.
 package model
 
 import (
@@ -36,13 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newRelationQuery opens a fresh sqlite database for one test and returns an ORM query bound to it.
-//
-// The database is a file under t.TempDir() — removed with the test — addressed by the driver's
-// "file:" DSN form: unlike ":memory:", every pooled connection then sees the same database. The DSN
-// pragma turns on foreign key enforcement for every connection, as Laravel's sqlite connection does
-// by default, and database.pool is capped at one connection to keep a test's statements sequential.
-func newRelationQuery(t *testing.T) contractsorm.Query {
+// newRelationQuery opens a fresh sqlite database for one test and returns a Go 1.27 generic *Tx
+// session handle bound to it.
+func newRelationQuery(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	connection := "orm_relation_" + str.Random(6)
@@ -71,7 +50,7 @@ func newRelationQuery(t *testing.T) contractsorm.Query {
 	query, _, err := databasegorm.BuildQuery(ctx, config, connection, log, nil, nil)
 	require.NoError(t, err)
 
-	return query
+	return contractsorm.NewTx(query)
 }
 
 // newVariedConnectionQueries opens three isolated file-backed sqlite databases under one config —
@@ -79,7 +58,7 @@ func newRelationQuery(t *testing.T) contractsorm.Query {
 // queries started from "non_default" can prove both connection inheritance (when a related model
 // declares no Connection()) and explicit connection switching (when a related model implements
 // ModelWithConnection returning "different_connection") without leaking onto database.default.
-func newVariedConnectionQueries(t *testing.T) (defaultQuery, nonDefaultQuery, differentQuery contractsorm.Query) {
+func newVariedConnectionQueries(t *testing.T) (defaultQuery, nonDefaultQuery, differentQuery *contractsorm.Tx) {
 	t.Helper()
 
 	tempDir := t.TempDir()
@@ -107,7 +86,7 @@ func newVariedConnectionQueries(t *testing.T) (defaultQuery, nonDefaultQuery, di
 	ctx := context.Background()
 	log := utils.NewTestLog()
 
-	open := func(name string) contractsorm.Query {
+	open := func(name string) *contractsorm.Tx {
 		db, err := frameworkdb.BuildDB(ctx, config, log, name, nil)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, db.Purge()) })
@@ -115,31 +94,19 @@ func newVariedConnectionQueries(t *testing.T) (defaultQuery, nonDefaultQuery, di
 		query, _, err := databasegorm.BuildQuery(ctx, config, name, log, nil, nil)
 		require.NoError(t, err)
 
-		return query
+		return contractsorm.NewTx(query)
 	}
 
 	return open(defaultConn), open("non_default"), open("different_connection")
 }
 
-// cloneRelationQuery returns an independent copy of the test's query handle. Every seeding or
-// assertion chain starts with one, the way the Orm facade's Query() hands out a fresh builder per
-// call: without it, a Where one chain wrote would stay on the handle and narrow the next query.
-func cloneRelationQuery(t *testing.T, query contractsorm.Query) contractsorm.Query {
-	t.Helper()
-
-	cloner, ok := query.(contractsorm.QueryWithClone)
-	require.True(t, ok, "the ORM query must support Clone so one chain cannot leak into the next")
-
-	return cloner.Clone()
-}
-
 // runRelationSchema executes DDL statements, one statement per string — sqlite executes a single
 // statement per Exec — against the test's database.
-func runRelationSchema(t *testing.T, query contractsorm.Query, statements ...string) {
+func runRelationSchema(t *testing.T, tx *contractsorm.Tx, statements ...string) {
 	t.Helper()
 
 	for _, statement := range statements {
-		_, err := query.Exec(statement)
+		_, err := tx.Exec(statement)
 		require.NoError(t, err, statement)
 	}
 }
@@ -153,17 +120,18 @@ type relationSmokeUser struct {
 func (relationSmokeUser) TableName() string { return "users" }
 
 // TestRelationHarnessSmoke proves the harness end to end: a fresh database, a schema through
-// runRelationSchema, an insert through the ORM, and a read-back on a cloned handle.
+// runRelationSchema, an insert through the ORM, and a read-back on an isolated typed query.
 func TestRelationHarnessSmoke(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table users (id integer primary key autoincrement, name text)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table users (id integer primary key autoincrement, name text)`)
 
 	user := relationSmokeUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[relationSmokeUser]().Create(&user))
 	require.NotZero(t, user.ID, "Create must read the generated key back")
 
-	var reloaded relationSmokeUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := tx.Query[relationSmokeUser]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, user.ID, reloaded.ID)
 	require.Equal(t, "Taylor", reloaded.Name)
 }

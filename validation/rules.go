@@ -24,6 +24,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cast"
+
+	contractsdb "github.com/gradii/framework/contracts/database/db"
 )
 
 // RuleContext provides context for rule evaluation.
@@ -1842,13 +1844,45 @@ func databaseRuleValues(value any) ([]any, bool) {
 	return values, true
 }
 
+type dbConnectionChecker interface {
+	HasConnection() bool
+}
+
+func hasActiveDBConnection(d contractsdb.DB) bool {
+	if d == nil {
+		return false
+	}
+	if checker, ok := d.(dbConnectionChecker); ok {
+		return checker.HasConnection()
+	}
+	return true
+}
+
+func resolveDatabaseRuleConnection(dbFacade contractsdb.DB, ctx context.Context, connection string) contractsdb.DB {
+	d := dbFacade
+	if d == nil {
+		return nil
+	}
+	if connection != "" {
+		d = d.Connection(connection)
+	}
+	if !hasActiveDBConnection(d) {
+		return nil
+	}
+	d = d.WithContext(ctx)
+	if !hasActiveDBConnection(d) {
+		return nil
+	}
+	return d
+}
+
 // ruleExists validates that the given value exists in the specified database table.
 // Syntax: exists:table,column1,column2,...
 //   - table: required, supports "connection.table" format
 //   - columns: optional, defaults to the current field name. Multiple columns are joined with OR.
 func ruleExists(ctx *RuleContext) bool {
-	ormFacade := makeOrm()
-	if ormFacade == nil || len(ctx.Parameters) == 0 {
+	dbFacade := makeDB()
+	if dbFacade == nil || len(ctx.Parameters) == 0 {
 		return false
 	}
 
@@ -1877,13 +1911,16 @@ func ruleExists(ctx *RuleContext) bool {
 		return false
 	}
 
-	o := ormFacade.WithContext(ctx.Ctx)
-	if connection != "" {
-		o = o.Connection(connection)
+	d := resolveDatabaseRuleConnection(dbFacade, ctx.Ctx, connection)
+	if d == nil {
+		return false
 	}
 
 	check := func(value any) bool {
-		query := o.Query().Table(table)
+		query := d.Table(table)
+		if query == nil {
+			return false
+		}
 
 		if len(columns) == 1 {
 			query = query.Where(columns[0], value)
@@ -1917,8 +1954,8 @@ func ruleExists(ctx *RuleContext) bool {
 //   - idColumn: optional, defaults to "id", the column to use for the except clause
 //   - except values: optional, values to exclude from the unique check (for update scenarios)
 func ruleUnique(ctx *RuleContext) bool {
-	ormFacade := makeOrm()
-	if ormFacade == nil || len(ctx.Parameters) == 0 {
+	dbFacade := makeDB()
+	if dbFacade == nil || len(ctx.Parameters) == 0 {
 		return false
 	}
 
@@ -1958,13 +1995,17 @@ func ruleUnique(ctx *RuleContext) bool {
 		}
 	}
 
-	o := ormFacade.WithContext(ctx.Ctx)
-	if connection != "" {
-		o = o.Connection(connection)
+	d := resolveDatabaseRuleConnection(dbFacade, ctx.Ctx, connection)
+	if d == nil {
+		return false
 	}
 
 	check := func(value any) bool {
-		query := o.Query().Table(table).Where(column, value)
+		query := d.Table(table)
+		if query == nil {
+			return false
+		}
+		query = query.Where(column, value)
 		if len(exceptValues) > 0 {
 			query = query.WhereNotIn(idColumn, exceptValues)
 		}

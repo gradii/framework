@@ -77,47 +77,57 @@ func (hasOneThroughOfManyUser) Relations() map[string]contractsorm.Relation {
 		// latest_login(): hasOneThrough(...)->ofMany(), the aggregate defaulting to id MAX.
 		"LatestLogin": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyLogin{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.OfMany("", "")
+			}),
 		},
 		// latest_login_with_soft_deletes(): the same shape over a soft-deleting model.
 		"LatestLoginWithSoftDeletes": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManySoftLogin{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManySoftLogin](func(q contractsorm.Query[hasOneThroughOfManySoftLogin]) contractsorm.Query[hasOneThroughOfManySoftLogin] {
+				return q.OfMany("", "")
+			}),
 		},
 		// latest_login_with_shortcut(): logins()->one()->latestOfMany().
 		"LatestLoginWithShortcut": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyLogin{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 		// latest_login_with_invalid_aggregate(): ofMany('id', 'count') — Laravel rejects 'count'.
 		"LatestLoginWithInvalidAggregate": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyLogin{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "count") },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.OfMany("id", "count")
+			}),
 		},
 		// latest_login_without_global_scope(): RemoveScope() before LatestOfMany() drops both
 		// mounted scopes and built-in SoftDeletingScope from the outer query and the inner
 		// aggregate subquery.
 		"LatestLoginWithoutGlobalScope": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManySoftLogin{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("test", func(sq contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneThroughOfManySoftLogin](func(q contractsorm.Query[hasOneThroughOfManySoftLogin]) contractsorm.Query[hasOneThroughOfManySoftLogin] {
+				return q.ApplyScope("test", func(sq contractsorm.Query[hasOneThroughOfManySoftLogin]) contractsorm.Query[hasOneThroughOfManySoftLogin] {
 					return sq.Where("logins.id", 0).OrderBy("logins.id")
 				}).RemoveScope("test").RemoveScope(contractsorm.SoftDeletingScope).LatestOfMany()
-			},
+			}),
 		},
 		// first_login(): ofMany('id', 'min').
 		"FirstLogin": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyLogin{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "MIN") },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.OfMany("id", "MIN")
+			}),
 		},
 		// latest_login_with_foo_state(): ofMany(['id' => 'max'], join states, where states.type=foo).
 		"LatestLoginWithFooState": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyLogin{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
 					return sub.Join("states", "states.intermediate_id", "=", "logins.intermediate_id").Where("states.type", "foo")
 				})
-			},
+			}),
 		},
 		// states(): through($this->intermediates())->has(fn ($i) => $i->states()) — the nested through
 		// chain reduces to the same two-key shape a plain HasManyThrough declares.
@@ -125,56 +135,66 @@ func (hasOneThroughOfManyUser) Relations() map[string]contractsorm.Relation {
 		// foo_state(): ofMany(['id' => 'max'], where type=foo).
 		"FooState": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyState{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("type", "foo") })
-			},
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyState](func(q contractsorm.Query[hasOneThroughOfManyState]) contractsorm.Query[hasOneThroughOfManyState] {
+				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneThroughOfManyState]) contractsorm.Query[hasOneThroughOfManyState] {
+					return sub.Where("type", "foo")
+				})
+			}),
 		},
 		// last_updated_foo_state(): ofMany(['updated_at' => 'max', 'id' => 'max'], where type=foo).
 		"LastUpdatedFooState": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyState{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "updated_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("type", "foo") })
-			},
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyState](func(q contractsorm.Query[hasOneThroughOfManyState]) contractsorm.Query[hasOneThroughOfManyState] {
+				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "updated_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneThroughOfManyState]) contractsorm.Query[hasOneThroughOfManyState] {
+					return sub.Where("type", "foo")
+				})
+			}),
 		},
 		// prices(): throughIntermediates()->hasPrices().
 		"Prices": contractsorm.HasManyThrough{Related: &hasOneThroughOfManyPrice{}, Through: &hasOneThroughOfManyIntermediate{}},
 		// price(): ofMany(['published_at' => 'max', 'id' => 'max'], where published_at < now()).
 		"Price": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyPrice{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("published_at", "<", time.Now()) })
-			},
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyPrice](func(q contractsorm.Query[hasOneThroughOfManyPrice]) contractsorm.Query[hasOneThroughOfManyPrice] {
+				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneThroughOfManyPrice]) contractsorm.Query[hasOneThroughOfManyPrice] {
+					return sub.Where("published_at", "<", time.Now())
+				})
+			}),
 		},
 		// price_without_key_in_aggregates(): ofMany(['published_at' => 'MAX']) — Laravel adds the
 		// key (id MAX) when the aggregate set omits it.
 		"PriceWithoutKeyInAggregates": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyPrice{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyPrice](func(q contractsorm.Query[hasOneThroughOfManyPrice]) contractsorm.Query[hasOneThroughOfManyPrice] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "MAX"}})
-			},
+			}),
 		},
 		// price_with_shortcut(): latestOfMany(['published_at', 'id']).
 		"PriceWithShortcut": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyPrice{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany("published_at", "id") },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyPrice](func(q contractsorm.Query[hasOneThroughOfManyPrice]) contractsorm.Query[hasOneThroughOfManyPrice] {
+				return q.LatestOfMany("published_at", "id")
+			}),
 		},
 		// price_without_global_scope(): the multi-aggregate price() with RemoveScope before OfMany.
 		"PriceWithoutGlobalScope": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyPrice{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.RemoveScope(contractsorm.SoftDeletingScope).OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("published_at", "<", time.Now()) })
-			},
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyPrice](func(q contractsorm.Query[hasOneThroughOfManyPrice]) contractsorm.Query[hasOneThroughOfManyPrice] {
+				return q.RemoveScope(contractsorm.SoftDeletingScope).OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneThroughOfManyPrice]) contractsorm.Query[hasOneThroughOfManyPrice] {
+					return sub.Where("published_at", "<", time.Now())
+				})
+			}),
 		},
 		// latest_updated_latest_created_state(): ofMany(['updated_at' => 'max', 'created_at' => 'max']) —
 		// two columns distinct from the key, so the key is appended as MAX after them.
 		"LatestUpdatedLatestCreatedState": contractsorm.HasOneThrough{
 			Related: &hasOneThroughOfManyState{}, Through: &hasOneThroughOfManyIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyState](func(q contractsorm.Query[hasOneThroughOfManyState]) contractsorm.Query[hasOneThroughOfManyState] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "updated_at", Aggregate: "max"},
 					{Column: "created_at", Aggregate: "max"},
 				})
-			},
+			}),
 		},
 	}
 }
@@ -259,10 +279,10 @@ type hasOneThroughOfManyAggregateDest struct {
 // --- schema and seeding ------------------------------------------------------
 
 // hasOneThroughOfManySchema mirrors the corpus's createSchema() in sqlite DDL.
-func hasOneThroughOfManySchema(t *testing.T, query contractsorm.Query) {
+func hasOneThroughOfManySchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement)`,
 		`create table intermediates (id integer primary key autoincrement, user_id integer not null)`,
 		`create table logins (id integer primary key autoincrement, intermediate_id integer not null, deleted_at datetime null)`,
@@ -272,7 +292,7 @@ func hasOneThroughOfManySchema(t *testing.T, query contractsorm.Query) {
 }
 
 // hasOneThroughOfManySeedUser creates a users row, like HasOneThroughOfManyTestUser::create().
-func hasOneThroughOfManySeedUser(t *testing.T, query contractsorm.Query, id uint) hasOneThroughOfManyUser {
+func hasOneThroughOfManySeedUser(t *testing.T, tx *contractsorm.Tx, id uint) hasOneThroughOfManyUser {
 	t.Helper()
 
 	// The corpus's users table carries only the auto-increment id, and the ORM compiles an
@@ -280,7 +300,7 @@ func hasOneThroughOfManySeedUser(t *testing.T, query contractsorm.Query, id uint
 	// (Laravel compiles `default values`). The helper therefore writes the explicit id the
 	// auto increment would assign; every assertion observes the same rows.
 	user := hasOneThroughOfManyUser{ID: id}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&user).Create(map[string]any{"id": id}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&user).Create(map[string]any{"id": id}))
 
 	return user
 }
@@ -289,45 +309,45 @@ func hasOneThroughOfManySeedUser(t *testing.T, query contractsorm.Query, id uint
 // rows, each pointing at the user, created in order. The user's Intermediates slice is loaded after
 // the creates, so intermediates[0] is the corpus's `intermediates->first()` and the last element is
 // `intermediates->last()`.
-func hasOneThroughOfManySeedIntermediates(t *testing.T, query contractsorm.Query, user *hasOneThroughOfManyUser, count int) []*hasOneThroughOfManyIntermediate {
+func hasOneThroughOfManySeedIntermediates(t *testing.T, tx *contractsorm.Tx, user *hasOneThroughOfManyUser, count int) []*hasOneThroughOfManyIntermediate {
 	t.Helper()
 
 	for i := 0; i < count; i++ {
 		intermediate := hasOneThroughOfManyIntermediate{}
-		require.NoError(t, cloneRelationQuery(t, query).Relation(user, "Intermediates").Create(&intermediate))
+		require.NoError(t, tx.HasMany[hasOneThroughOfManyIntermediate](user, "Intermediates").Create(&intermediate))
 	}
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(user, "Intermediates"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(user, "Intermediates"))
 	require.Len(t, user.Intermediates, count)
 
 	return user.Intermediates
 }
 
 // hasOneThroughOfManyCreateLogin ports $intermediate->logins()->create().
-func hasOneThroughOfManyCreateLogin(t *testing.T, query contractsorm.Query, intermediate *hasOneThroughOfManyIntermediate) hasOneThroughOfManyLogin {
+func hasOneThroughOfManyCreateLogin(t *testing.T, tx *contractsorm.Tx, intermediate *hasOneThroughOfManyIntermediate) hasOneThroughOfManyLogin {
 	t.Helper()
 
 	login := hasOneThroughOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(intermediate, "Logins").Create(&login))
+	require.NoError(t, tx.HasMany[hasOneThroughOfManyLogin](intermediate, "Logins").Create(&login))
 
 	return login
 }
 
 // hasOneThroughOfManyCreateState ports $intermediate->states()->create([...]).
-func hasOneThroughOfManyCreateState(t *testing.T, query contractsorm.Query, intermediate *hasOneThroughOfManyIntermediate, state hasOneThroughOfManyState) hasOneThroughOfManyState {
+func hasOneThroughOfManyCreateState(t *testing.T, tx *contractsorm.Tx, intermediate *hasOneThroughOfManyIntermediate, state hasOneThroughOfManyState) hasOneThroughOfManyState {
 	t.Helper()
 
-	require.NoError(t, cloneRelationQuery(t, query).Relation(intermediate, "States").Create(&state))
+	require.NoError(t, tx.HasMany[hasOneThroughOfManyState](intermediate, "States").Create(&state))
 
 	return state
 }
 
 // hasOneThroughOfManyCreatePrice ports $intermediate->prices()->create(['published_at' => ...]).
-func hasOneThroughOfManyCreatePrice(t *testing.T, query contractsorm.Query, intermediate *hasOneThroughOfManyIntermediate, publishedAt time.Time) hasOneThroughOfManyPrice {
+func hasOneThroughOfManyCreatePrice(t *testing.T, tx *contractsorm.Tx, intermediate *hasOneThroughOfManyIntermediate, publishedAt time.Time) hasOneThroughOfManyPrice {
 	t.Helper()
 
 	price := hasOneThroughOfManyPrice{PublishedAt: publishedAt}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(intermediate, "Prices").Create(&price))
+	require.NoError(t, tx.HasMany[hasOneThroughOfManyPrice](intermediate, "Prices").Create(&price))
 
 	return price
 }
@@ -335,10 +355,10 @@ func hasOneThroughOfManyCreatePrice(t *testing.T, query contractsorm.Query, inte
 // --- ports of the corpus -----------------------------------------------------
 
 func TestHasOneThroughOfMany_CorrectLatestOfManyQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
 
 	// Laravel's HasOneOrManyThrough::prepareQueryBuilder appends `"intermediates"."user_id" as
 	// "laravel_through_key"` onto `"logins".*` for every model-row read (get, first, find, eager
@@ -350,19 +370,19 @@ func TestHasOneThroughOfMany_CorrectLatestOfManyQuery(t *testing.T) {
 	//   "intermediates"."user_id" = ? group by "intermediates"."user_id") as "latest_login" on
 	//   "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" =
 	//   "intermediates"."user_id" where "intermediates"."user_id" = ?
-	// The Go form of $user->latest_login()->get() is Query.Related; ToSql().Get renders that
+	// The Go form of $user->latest_login()->get() is tx.HasOneThrough; ToSql().Get renders that
 	// statement without executing it.
-	statement := cloneRelationQuery(t, query).Related(&user, "LatestLogin").ToSql().Get(&hasOneThroughOfManyLogin{})
+	statement := tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").ToSql().Get()
 	assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = ? group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, statement)
 }
 
 func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 1)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
 	// Laravel pins $relation->getOneOfManySubQuery()->toSql() after addEagerConstraints([$user]);
 	// the oracle prints
@@ -378,11 +398,9 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t
 	// the aggregate subquery, the outer query carries no constraint, and the select list includes
 	// laravel_through_key.
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	found := []hasOneThroughOfManyUser{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneThroughOfManyUser{}).With("LatestLogin").Get(&found))
+	found, err := tx.WithContext(ctx).Query[hasOneThroughOfManyUser]().With("LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLogin)
 
@@ -392,12 +410,12 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t
 }
 
 func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 1)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
 	// Laravel pins the relation query’s SQL after addEagerConstraints([$user]); the oracle prints the
 	// testCorrectLatestOfManyQuery SQL with the subquery additionally constrained by
@@ -408,11 +426,9 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T)
 	// oracle for the same read (keys [1]), with the in-list inside the aggregate subquery, no
 	// constraint on the outer query, and laravel_through_key in the select list.
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	found := []hasOneThroughOfManyUser{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneThroughOfManyUser{}).With("LatestLogin").Get(&found))
+	found, err := tx.WithContext(ctx).Query[hasOneThroughOfManyUser]().With("LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLogin)
 
@@ -422,24 +438,22 @@ func TestHasOneThroughOfMany_EagerLoadingAppliesConstraintsToQuery(t *testing.T)
 }
 
 func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScope(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 1)
 	live := hasOneThroughOfManySoftLogin{IntermediateID: intermediates[0].ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&live))
+	require.NoError(t, tx.Query[hasOneThroughOfManySoftLogin]().Create(&live))
 	deletedLatest := hasOneThroughOfManySoftLogin{IntermediateID: intermediates[0].ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedLatest))
-	_, err := cloneRelationQuery(t, query).Delete(&deletedLatest)
+	require.NoError(t, tx.Query[hasOneThroughOfManySoftLogin]().Create(&deletedLatest))
+	_, err := tx.Query[hasOneThroughOfManySoftLogin]().Delete(&deletedLatest)
 	require.NoError(t, err)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	var found []hasOneThroughOfManyUser
-	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneThroughOfManyUser{}).With("LatestLoginWithoutGlobalScope").Get(&found))
+	found, err := tx.WithContext(ctx).Query[hasOneThroughOfManyUser]().With("LatestLoginWithoutGlobalScope").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLoginWithoutGlobalScope)
 	assert.Equal(t, deletedLatest.ID, found[0].LatestLoginWithoutGlobalScope.ID,
@@ -451,26 +465,26 @@ func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithout
 }
 
 func TestHasOneThroughOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScopeWithComplexQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
 
 	// Laravel pins price_without_global_scope() over the nested aggregate joins with no surviving
 	// orderBy and the closure's own where inside every level; ToSql().Get renders the model-row
 	// read select list with laravel_through_key appended.
-	statement := cloneRelationQuery(t, query).Related(&user, "PriceWithoutGlobalScope").ToSql().Get(&hasOneThroughOfManyPrice{})
+	statement := tx.HasOneThrough[hasOneThroughOfManyPrice](&user, "PriceWithoutGlobalScope").ToSql().Get()
 	assert.Equal(t, `select "prices".*, "intermediates"."user_id" as "laravel_through_key" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" inner join (select max("prices"."published_at") as "published_at_aggregate", "intermediates"."user_id" from "prices" inner join "intermediates" on "intermediates"."id" = "prices"."intermediate_id" where "published_at" < ? and "intermediates"."user_id" = ? group by "intermediates"."user_id") as "price_without_global_scope" on "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "intermediates"."user_id" where "published_at" < ? group by "intermediates"."user_id") as "price_without_global_scope" on "price_without_global_scope"."id_aggregate" = "prices"."id" and "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = ?`, statement)
 }
 
 func TestHasOneThroughOfMany_QualifyingSubSelectColumn(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
 	// Laravel: $user = HasOneThroughOfManyTestUser::make(); (unsaved parent instance).
 	user := hasOneThroughOfManyUser{}
 
-	relation, ok := cloneRelationQuery(t, query).Related(&user, "LatestLogin").(interface {
+	relation, ok := tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").Unwrap().(interface {
 		QualifySubSelectColumn(column string) string
 	})
 	require.True(t, ok, "LatestLogin relation must expose QualifySubSelectColumn")
@@ -479,114 +493,114 @@ func TestHasOneThroughOfMany_QualifyingSubSelectColumn(t *testing.T) {
 }
 
 func TestHasOneThroughOfMany_ItFailsWhenUsingInvalidAggregate(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	hasOneThroughOfManySeedIntermediates(t, tx, &user, 1)
 
 	// Oracle: constructing the relation throws InvalidArgumentException with the message below
 	// (ofMany('id', 'count') — 'count' is not MIN/MAX). The Go ORM rejects the same aggregate: the
 	// deferred error surfaces when the relation query is compiled, and Load is this harness's form
 	// of the $user->latest_login_with_invalid_aggregate() accessor call.
-	err := cloneRelationQuery(t, query).Load(&user, "LatestLoginWithInvalidAggregate")
+	err := tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLoginWithInvalidAggregate")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRelationInvalidOfManyAggregate)
 	assert.ErrorContains(t, err, "Invalid aggregate [count] used within ofMany relation. Available aggregates: MIN, MAX")
 }
 
 func TestHasOneThroughOfMany_ItGetsCorrectResults(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[1]) // the previous login: the relation must skip it
-	latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[1]) // the previous login: the relation must skip it
+	latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, latestLogin.ID, user.LatestLogin.ID)
 }
 
 func TestHasOneThroughOfMany_ItGetsCorrectResultsUsingShortcutMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithShortcut"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLoginWithShortcut"))
 	require.NotNil(t, user.LatestLoginWithShortcut)
 	assert.Equal(t, latestLogin.ID, user.LatestLoginWithShortcut.ID)
 }
 
 func TestHasOneThroughOfMany_ItGetsCorrectResultsUsingShortcutReceivingMultipleColumnsMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreatePrice(t, query, intermediates[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	price := hasOneThroughOfManyCreatePrice(t, query, intermediates[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreatePrice(t, tx, intermediates[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	price := hasOneThroughOfManyCreatePrice(t, tx, intermediates[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
 
 	// Laravel resolves the tied published_at values through latestOfMany(['published_at', 'id']):
 	// max(published_at), then the id tie-break => the price on the first intermediate, the one
 	// created last.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "PriceWithShortcut"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "PriceWithShortcut"))
 	require.NotNil(t, user.PriceWithShortcut)
 	assert.Equal(t, price.ID, user.PriceWithShortcut.ID)
 }
 
 func TestHasOneThroughOfMany_KeyIsAddedToAggregatesWhenMissing(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreatePrice(t, query, intermediates[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	price := hasOneThroughOfManyCreatePrice(t, query, intermediates[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreatePrice(t, tx, intermediates[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	price := hasOneThroughOfManyCreatePrice(t, tx, intermediates[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
 
 	// Laravel adds the key (id MAX) to the aggregate set when the declared aggregates omit it, so
 	// the tied published_at values resolve to the highest id on the first intermediate — the price
 	// created last.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "PriceWithoutKeyInAggregates"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "PriceWithoutKeyInAggregates"))
 	require.NotNil(t, user.PriceWithoutKeyInAggregates)
 	assert.Equal(t, price.ID, user.PriceWithoutKeyInAggregates.ID)
 }
 
 func TestHasOneThroughOfMany_ItGetsWithConstraintsCorrectResults(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	previousLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	previousLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
 	// Laravel: $user->latest_login()->whereKey($previousLogin)->getResults() is null — the
 	// one-of-many join leaves only the latest login for the constraint to match.
-	found := hasOneThroughOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(previousLogin.ID).First(&found))
-	assert.Zero(t, found.ID)
+	found, err := tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").WhereKey(previousLogin.ID).First()
+	require.NoError(t, err)
+	assert.Nil(t, found)
 }
 
 func TestHasOneThroughOfMany_ItEagerLoadsCorrectModels(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
 	// Laravel: with('latest_login')->first(). The port reads through Get: First(&struct) with an
 	// eager load leaves its single-row cursor open while retrieved() runs the eager query, which
 	// deadlocks on the harness's one-connection pool, while Get drains its cursor before the eager
 	// query runs. The observable is the same — the one user row, with the relation attached.
-	found := []hasOneThroughOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).With("LatestLogin").Get(&found))
+	found, err := tx.Query[hasOneThroughOfManyUser]().With("LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 
 	// Laravel asserts relationLoaded('latest_login'); in Go the eager load shows as the field
@@ -596,255 +610,266 @@ func TestHasOneThroughOfMany_ItEagerLoadsCorrectModels(t *testing.T) {
 }
 
 func TestHasOneThroughOfMany_ItJoinsOtherTableInSubQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithFooState"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLoginWithFooState"))
 	assert.Nil(t, user.LatestLoginWithFooState)
 
 	// Laravel unsets the relation and reads the property again; every Load re-reads, so the second
 	// Load is the re-read.
-	_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
+	_ = hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithFooState"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLoginWithFooState"))
 	assert.NotNil(t, user.LatestLoginWithFooState)
 }
 
 func TestHasOneThroughOfMany_HasNested(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	previousLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
-	latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	previousLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
+	latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
 
-	found, err := cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	found, err := tx.Query[hasOneThroughOfManyUser]().
+		WhereHasRel[hasOneThroughOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
 		return q.Where("logins.id", latestLogin.ID)
-	}).Exists()
+	}).
+		Exists()
 	require.NoError(t, err)
 	assert.True(t, found)
 
-	found, err = cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	found, err = tx.Query[hasOneThroughOfManyUser]().
+		WhereHasRel[hasOneThroughOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
 		return q.Where("logins.id", previousLogin.ID)
-	}).Exists()
+	}).
+		Exists()
 	require.NoError(t, err)
 	assert.False(t, found)
 }
 
 func TestHasOneThroughOfMany_WithHasNested(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	previousLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
-	latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	previousLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
+	latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
 
 	// Laravel: withWhereHas('latest_login', id = latest)->first() matches and loads the relation.
-	found := []hasOneThroughOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WithWhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	found, err := tx.Query[hasOneThroughOfManyUser]().
+		WithWhereHasRel[hasOneThroughOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
 		return q.Where("logins.id", latestLogin.ID)
-	}).Get(&found))
+	}).
+		Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLogin)
 	assert.Equal(t, latestLogin.ID, found[0].LatestLogin.ID)
 
 	// Laravel: withWhereHas('latest_login', id = previous)->exists() is false.
-	exists, err := cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WithWhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	exists, err := tx.Query[hasOneThroughOfManyUser]().
+		WithWhereHasRel[hasOneThroughOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
 		return q.Where("logins.id", previousLogin.ID)
-	}).Exists()
+	}).
+		Exists()
 	require.NoError(t, err)
 	assert.False(t, exists)
 }
 
 func TestHasOneThroughOfMany_HasCount(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
 	// Laravel: withCount('latest_login')->first()->latest_login_count is 1 — the count subquery
 	// counts the one-of-many rows.
 	found := hasOneThroughOfManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WithCount("LatestLogin").First(&found))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().WithCount("LatestLogin").Limit(1).Scan(&found))
 	assert.Equal(t, 1, found.LatestLoginCount)
 }
 
 func TestHasOneThroughOfMany_Exists(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	previousLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	previousLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	exists, err := cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(previousLogin.ID).Exists()
+	exists, err := tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").WhereKey(previousLogin.ID).Exists()
 	require.NoError(t, err)
 	assert.False(t, exists)
 
-	exists, err = cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(latestLogin.ID).Exists()
+	exists, err = tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").WhereKey(latestLogin.ID).Exists()
 	require.NoError(t, err)
 	assert.True(t, exists)
 }
 
 func TestHasOneThroughOfMany_IsMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	login := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	second := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	login := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	second := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
 	// Laravel: $relation->is($model) compares the relation result's key with the model's key; the
 	// port loads the relation (a fresh read per call) and compares the loaded model's key.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.NotEqual(t, login.ID, user.LatestLogin.ID)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, second.ID, user.LatestLogin.ID)
 }
 
 func TestHasOneThroughOfMany_IsNotMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	login := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	second := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	login := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	second := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
 	// Laravel: isNot($model) is the negation of is($model), so the same two key comparisons.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.NotEqual(t, login.ID, user.LatestLogin.ID)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, second.ID, user.LatestLogin.ID)
 }
 
 func TestHasOneThroughOfMany_Get(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	previousLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	previousLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	logins := []hasOneThroughOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "LatestLogin").Get(&logins))
+	logins, err := tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, logins, 1)
 	assert.Equal(t, latestLogin.ID, logins[0].ID)
 
-	logins = []hasOneThroughOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(previousLogin.ID).Get(&logins))
+	logins, err = tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").WhereKey(previousLogin.ID).Get()
+	require.NoError(t, err)
 	assert.Empty(t, logins)
 }
 
 func TestHasOneThroughOfMany_Count(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	count, err := cloneRelationQuery(t, query).Related(&user, "LatestLogin").Count()
+	count, err := tx.HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
 }
 
 func TestHasOneThroughOfMany_Aggregate(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	firstLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	firstLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
 
 	// Laravel re-reads the user (first()) and lazy-loads first_login.
-	found := hasOneThroughOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).First(&found))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&found, "FirstLogin"))
+	found, err := tx.Query[hasOneThroughOfManyUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(found, "FirstLogin"))
 
 	require.NotNil(t, found.FirstLogin)
 	assert.Equal(t, firstLogin.ID, found.FirstLogin.ID)
 }
 
 func TestHasOneThroughOfMany_JoinConstraints(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "draft"})
-	currentForState := hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "active"})
-	_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "bar", State: "baz"})
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreateState(t, tx, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "draft"})
+	currentForState := hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "active"})
+	_ = hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{Type: "bar", State: "baz"})
 
-	found := hasOneThroughOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).First(&found))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&found, "FooState"))
+	found, err := tx.Query[hasOneThroughOfManyUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(found, "FooState"))
 
 	require.NotNil(t, found.FooState)
 	assert.Equal(t, currentForState.ID, found.FooState.ID)
 }
 
 func TestHasOneThroughOfMany_MultipleAggregates(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-	_ = hasOneThroughOfManyCreatePrice(t, query, intermediates[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	price := hasOneThroughOfManyCreatePrice(t, query, intermediates[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+	_ = hasOneThroughOfManyCreatePrice(t, tx, intermediates[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	price := hasOneThroughOfManyCreatePrice(t, tx, intermediates[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
 
 	// Laravel's price() aggregates max(published_at) then max(id) over the user's prices with
 	// published_at < now(); the tied published_at values resolve to the highest id — the price
 	// created last, on the first intermediate.
-	found := hasOneThroughOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).First(&found))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&found, "Price"))
+	found, err := tx.Query[hasOneThroughOfManyUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(found, "Price"))
 
 	require.NotNil(t, found.Price)
 	assert.Equal(t, price.ID, found.Price.ID)
 }
 
 func TestHasOneThroughOfMany_EagerLoadingWithMultipleAggregates(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user1 := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates1 := hasOneThroughOfManySeedIntermediates(t, query, &user1, 2)
-	user2 := hasOneThroughOfManySeedUser(t, query, 2)
-	intermediates2 := hasOneThroughOfManySeedIntermediates(t, query, &user2, 2)
+	user1 := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates1 := hasOneThroughOfManySeedIntermediates(t, tx, &user1, 2)
+	user2 := hasOneThroughOfManySeedUser(t, tx, 2)
+	intermediates2 := hasOneThroughOfManySeedIntermediates(t, tx, &user2, 2)
 
-	_ = hasOneThroughOfManyCreatePrice(t, query, intermediates1[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	user1Price := hasOneThroughOfManyCreatePrice(t, query, intermediates1[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	_ = hasOneThroughOfManyCreatePrice(t, query, intermediates1[0], time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
+	_ = hasOneThroughOfManyCreatePrice(t, tx, intermediates1[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user1Price := hasOneThroughOfManyCreatePrice(t, tx, intermediates1[0], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	_ = hasOneThroughOfManyCreatePrice(t, tx, intermediates1[0], time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
 
-	user2Price := hasOneThroughOfManyCreatePrice(t, query, intermediates2[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	_ = hasOneThroughOfManyCreatePrice(t, query, intermediates2[0], time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
+	user2Price := hasOneThroughOfManyCreatePrice(t, tx, intermediates2[1], time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	_ = hasOneThroughOfManyCreatePrice(t, tx, intermediates2[0], time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
 
 	// Laravel: with('price')->get(); each user's two-aggregate join resolves to max(published_at)
 	// with the id tie-break, so user2 gets the 2021-05-01 price on its last intermediate (id 4)
 	// rather than the first price in through-row order (id 5).
-	users := []hasOneThroughOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).With("Price").Get(&users))
+	users, err := tx.Query[hasOneThroughOfManyUser]().With("Price").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 
 	require.NotNil(t, users[0].Price)
@@ -854,88 +879,88 @@ func TestHasOneThroughOfMany_EagerLoadingWithMultipleAggregates(t *testing.T) {
 }
 
 func TestHasOneThroughOfMany_WithExists(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 1)
 
 	found := hasOneThroughOfManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WithExists("LatestLogin").First(&found))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().WithExists("LatestLogin").Limit(1).Scan(&found))
 	assert.False(t, found.LatestLoginExists)
 
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WithExists("LatestLogin").First(&found))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().WithExists("LatestLogin").Limit(1).Scan(&found))
 	assert.True(t, found.LatestLoginExists)
 }
 
 func TestHasOneThroughOfMany_WithExistsWithConstraintsInJoinSubSelect(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 1)
 
 	found := hasOneThroughOfManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WithExists("FooState").First(&found))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().WithExists("FooState").Limit(1).Scan(&found))
 	assert.False(t, found.FooStateExists)
 
-	_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "bar"})
+	_ = hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "bar"})
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyUser{}).WithExists("FooState").First(&found))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().WithExists("FooState").Limit(1).Scan(&found))
 	assert.True(t, found.FooStateExists)
 }
 
 func TestHasOneThroughOfMany_WithSoftDeletes(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 1)
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 1)
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithSoftDeletes"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestLoginWithSoftDeletes"))
 	assert.NotNil(t, user.LatestLoginWithSoftDeletes)
 }
 
 func TestHasOneThroughOfMany_WithConstraintNotInAggregate(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
 
-	_ = hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{
+	_ = hasOneThroughOfManyCreateState(t, tx, intermediates[1], hasOneThroughOfManyState{
 		Type: "foo", State: "bar", UpdatedAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
 	})
-	newFoo := hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{
+	newFoo := hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{
 		Type: "foo", State: "active", UpdatedAt: time.Date(2021, 1, 1, 12, 0, 0, 0, time.UTC),
 	})
-	_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{
+	_ = hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{
 		Type: "bar", State: "active", UpdatedAt: time.Date(2021, 1, 1, 12, 0, 0, 0, time.UTC),
 	})
 
 	// Laravel aggregates max(updated_at) then max(id) over the type=foo states: the latest
 	// updated_at picks newFoo, and the id tie-break cannot change that.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LastUpdatedFooState"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LastUpdatedFooState"))
 	require.NotNil(t, user.LastUpdatedFooState)
 	assert.Equal(t, newFoo.ID, user.LastUpdatedFooState.ID)
 }
 
 func TestHasOneThroughOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistinctFromId(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
+	user := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
 
-	expectedState := hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{
+	expectedState := hasOneThroughOfManyCreateState(t, tx, intermediates[1], hasOneThroughOfManyState{
 		State: "state", Type: "type",
 		CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
 		UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
 	})
-	_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{
+	_ = hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{
 		State: "state", Type: "type",
 		CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
 		UpdatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
@@ -944,7 +969,7 @@ func TestHasOneThroughOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistinc
 	// ofMany(['updated_at' => 'max', 'created_at' => 'max']) needs the nested two-aggregate join
 	// the oracle compiles (with the key appended as MAX); max(updated_at) picks the state on the
 	// last intermediate.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestUpdatedLatestCreatedState"))
+	require.NoError(t, tx.Query[hasOneThroughOfManyUser]().Load(&user, "LatestUpdatedLatestCreatedState"))
 	require.NotNil(t, user.LatestUpdatedLatestCreatedState)
 	assert.Equal(t, expectedState.ID, user.LatestUpdatedLatestCreatedState.ID)
 }
@@ -967,7 +992,9 @@ func (hasOneThroughOfManySoftUser) Relations() map[string]contractsorm.Relation 
 			SecondKey:      "intermediate_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManySoftLoginRow](func(q contractsorm.Query[hasOneThroughOfManySoftLoginRow]) contractsorm.Query[hasOneThroughOfManySoftLoginRow] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
@@ -1010,32 +1037,31 @@ func (hasOneThroughOfManyCollisionUser) Relations() map[string]contractsorm.Rela
 			SecondKey:      "intermediate_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
 
 func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 	t.Run("direct Related Get, First, and explicit Select+Get emit laravel_through_key and hydrate", func(t *testing.T) {
-		query := newRelationQuery(t)
-		hasOneThroughOfManySchema(t, query)
+		tx := newRelationQuery(t)
+		hasOneThroughOfManySchema(t, tx)
 
-		user := hasOneThroughOfManySeedUser(t, query, 1)
-		intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-		_ = hasOneThroughOfManyCreateLogin(t, query, intermediates[0])
-		latestLogin := hasOneThroughOfManyCreateLogin(t, query, intermediates[1])
+		user := hasOneThroughOfManySeedUser(t, tx, 1)
+		intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+		_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates[0])
+		latestLogin := hasOneThroughOfManyCreateLogin(t, tx, intermediates[1])
 
-		_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
-		latestFooState := hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "active"})
-		_ = hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{Type: "bar", State: "ignored"})
+		_ = hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
+		latestFooState := hasOneThroughOfManyCreateState(t, tx, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "active"})
+		_ = hasOneThroughOfManyCreateState(t, tx, intermediates[1], hasOneThroughOfManyState{Type: "bar", State: "ignored"})
 
-		// Direct Related().Get
+		// Direct HasOneThrough().Get
 		ctxGet := databasedb.EnableQueryLog(context.Background())
-		qGet, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var logins []hasOneThroughOfManyLogin
-		require.NoError(t, qGet.WithContext(ctxGet).Related(&user, "LatestLogin").Get(&logins))
+		logins, err := tx.WithContext(ctxGet).HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").Get()
+		require.NoError(t, err)
 		require.Len(t, logins, 1)
 		assert.Equal(t, latestLogin.ID, logins[0].ID)
 		assert.Equal(t, intermediates[1].ID, logins[0].IntermediateID)
@@ -1044,13 +1070,11 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 		require.Len(t, getLogs, 1)
 		assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1`, getLogs[0].Query)
 
-		// Direct Related().First
+		// Direct HasOneThrough().First
 		ctxFirst := databasedb.EnableQueryLog(context.Background())
-		qFirst, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var firstLogin hasOneThroughOfManyLogin
-		require.NoError(t, qFirst.WithContext(ctxFirst).Related(&user, "LatestLogin").First(&firstLogin))
+		firstLogin, err := tx.WithContext(ctxFirst).HasOneThrough[hasOneThroughOfManyLogin](&user, "LatestLogin").First()
+		require.NoError(t, err)
+		require.NotNil(t, firstLogin)
 		assert.Equal(t, latestLogin.ID, firstLogin.ID)
 		assert.Equal(t, intermediates[1].ID, firstLogin.IntermediateID)
 
@@ -1058,13 +1082,10 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 		require.Len(t, firstLogs, 1)
 		assert.Equal(t, `select "logins".*, "intermediates"."user_id" as "laravel_through_key" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" inner join (select MAX("logins"."id") as "id_aggregate", "intermediates"."user_id" from "logins" inner join "intermediates" on "intermediates"."id" = "logins"."intermediate_id" where "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1 limit 1`, firstLogs[0].Query)
 
-		// Direct Related().Select(...).Get
+		// Direct HasOneThrough().Select(...).Get
 		ctxSelect := databasedb.EnableQueryLog(context.Background())
-		qSelect, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var states []hasOneThroughOfManyState
-		require.NoError(t, qSelect.WithContext(ctxSelect).Related(&user, "FooState").Select("states.id", "states.state").Get(&states))
+		states, err := tx.WithContext(ctxSelect).HasOneThrough[hasOneThroughOfManyState](&user, "FooState").Select("states.id", "states.state").Get()
+		require.NoError(t, err)
 		require.Len(t, states, 1)
 		assert.Equal(t, latestFooState.ID, states[0].ID)
 		assert.Equal(t, "active", states[0].State)
@@ -1076,35 +1097,35 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 	})
 
 	t.Run("eager With LatestLogin and multi-column OfManyColumns emit laravel_through_key and hydrate", func(t *testing.T) {
-		query := newRelationQuery(t)
-		hasOneThroughOfManySchema(t, query)
+		tx := newRelationQuery(t)
+		hasOneThroughOfManySchema(t, tx)
 
-		user1 := hasOneThroughOfManySeedUser(t, query, 1)
-		intermediates1 := hasOneThroughOfManySeedIntermediates(t, query, &user1, 2)
-		user2 := hasOneThroughOfManySeedUser(t, query, 2)
-		intermediates2 := hasOneThroughOfManySeedIntermediates(t, query, &user2, 2)
+		user1 := hasOneThroughOfManySeedUser(t, tx, 1)
+		intermediates1 := hasOneThroughOfManySeedIntermediates(t, tx, &user1, 2)
+		user2 := hasOneThroughOfManySeedUser(t, tx, 2)
+		intermediates2 := hasOneThroughOfManySeedIntermediates(t, tx, &user2, 2)
 
-		_ = hasOneThroughOfManyCreateLogin(t, query, intermediates1[0])
-		u1Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates1[1])
-		_ = hasOneThroughOfManyCreateLogin(t, query, intermediates2[1])
-		u2Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates2[0])
+		_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates1[0])
+		u1Latest := hasOneThroughOfManyCreateLogin(t, tx, intermediates1[1])
+		_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates2[1])
+		u2Latest := hasOneThroughOfManyCreateLogin(t, tx, intermediates2[0])
 
-		_ = hasOneThroughOfManyCreateState(t, query, intermediates1[0], hasOneThroughOfManyState{
+		_ = hasOneThroughOfManyCreateState(t, tx, intermediates1[0], hasOneThroughOfManyState{
 			Type: "t", State: "older",
 			CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
 			UpdatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
 		})
-		u1State := hasOneThroughOfManyCreateState(t, query, intermediates1[1], hasOneThroughOfManyState{
+		u1State := hasOneThroughOfManyCreateState(t, tx, intermediates1[1], hasOneThroughOfManyState{
 			Type: "t", State: "winner-u1",
 			CreatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
 			UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
 		})
-		u2State := hasOneThroughOfManyCreateState(t, query, intermediates2[1], hasOneThroughOfManyState{
+		u2State := hasOneThroughOfManyCreateState(t, tx, intermediates2[1], hasOneThroughOfManyState{
 			Type: "t", State: "winner-u2",
 			CreatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
 			UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
 		})
-		_ = hasOneThroughOfManyCreateState(t, query, intermediates2[0], hasOneThroughOfManyState{
+		_ = hasOneThroughOfManyCreateState(t, tx, intermediates2[0], hasOneThroughOfManyState{
 			Type: "t", State: "older-created",
 			CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
 			UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
@@ -1112,11 +1133,8 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 
 		// Eager With("LatestLogin")
 		ctxLogin := databasedb.EnableQueryLog(context.Background())
-		qLogin, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var users []hasOneThroughOfManyUser
-		require.NoError(t, qLogin.WithContext(ctxLogin).Model(&hasOneThroughOfManyUser{}).With("LatestLogin").Get(&users))
+		users, err := tx.WithContext(ctxLogin).Query[hasOneThroughOfManyUser]().With("LatestLogin").Get()
+		require.NoError(t, err)
 		require.Len(t, users, 2)
 		require.NotNil(t, users[0].LatestLogin)
 		assert.Equal(t, u1Latest.ID, users[0].LatestLogin.ID)
@@ -1129,11 +1147,8 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 
 		// Eager With("LatestUpdatedLatestCreatedState") — multi-column OfManyColumns
 		ctxState := databasedb.EnableQueryLog(context.Background())
-		qState, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var usersWithState []hasOneThroughOfManyUser
-		require.NoError(t, qState.WithContext(ctxState).Model(&hasOneThroughOfManyUser{}).With("LatestUpdatedLatestCreatedState").Get(&usersWithState))
+		usersWithState, err := tx.WithContext(ctxState).Query[hasOneThroughOfManyUser]().With("LatestUpdatedLatestCreatedState").Get()
+		require.NoError(t, err)
 		require.Len(t, usersWithState, 2)
 		require.NotNil(t, usersWithState[0].LatestUpdatedLatestCreatedState)
 		assert.Equal(t, u1State.ID, usersWithState[0].LatestUpdatedLatestCreatedState.ID)
@@ -1148,28 +1163,25 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 	})
 
 	t.Run("soft-deletable through and related models filter deleted rows and emit laravel_through_key", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table hot_sd_users (id integer primary key autoincrement)`,
 			`create table hot_sd_intermediates (id integer primary key autoincrement, user_id integer not null, deleted_at datetime null)`,
 			`create table hot_sd_logins (id integer primary key autoincrement, intermediate_id integer not null, label varchar not null, deleted_at datetime null)`,
 		)
 
-		_, err := cloneRelationQuery(t, query).Exec(`insert into hot_sd_users (id) values (1)`)
+		_, err := tx.Exec(`insert into hot_sd_users (id) values (1)`)
 		require.NoError(t, err)
-		_, err = cloneRelationQuery(t, query).Exec(`insert into hot_sd_intermediates (id, user_id, deleted_at) values (1, 1, null), (2, 1, '2026-01-01 00:00:00')`)
+		_, err = tx.Exec(`insert into hot_sd_intermediates (id, user_id, deleted_at) values (1, 1, null), (2, 1, '2026-01-01 00:00:00')`)
 		require.NoError(t, err)
-		_, err = cloneRelationQuery(t, query).Exec(`insert into hot_sd_logins (id, intermediate_id, label, deleted_at) values (1, 1, 'active-keep', null), (2, 1, 'deleted-login', '2026-01-01 00:00:00'), (3, 2, 'deleted-through', null)`)
+		_, err = tx.Exec(`insert into hot_sd_logins (id, intermediate_id, label, deleted_at) values (1, 1, 'active-keep', null), (2, 1, 'deleted-login', '2026-01-01 00:00:00'), (3, 2, 'deleted-through', null)`)
 		require.NoError(t, err)
 
-		// Direct Related().Get
+		// Direct HasOneThrough().Get
 		ctxDirect := databasedb.EnableQueryLog(context.Background())
-		qDirect, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
 		user := hasOneThroughOfManySoftUser{ID: 1}
-		var logins []hasOneThroughOfManySoftLoginRow
-		require.NoError(t, qDirect.WithContext(ctxDirect).Related(&user, "LatestLogin").Get(&logins))
+		logins, err := tx.WithContext(ctxDirect).HasOneThrough[hasOneThroughOfManySoftLoginRow](&user, "LatestLogin").Get()
+		require.NoError(t, err)
 		require.Len(t, logins, 1)
 		assert.Equal(t, uint(1), logins[0].ID)
 		assert.Equal(t, "active-keep", logins[0].Label)
@@ -1180,11 +1192,8 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 
 		// Eager With("LatestLogin")
 		ctxEager := databasedb.EnableQueryLog(context.Background())
-		qEager, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var users []hasOneThroughOfManySoftUser
-		require.NoError(t, qEager.WithContext(ctxEager).Model(&hasOneThroughOfManySoftUser{}).With("LatestLogin").Get(&users))
+		users, err := tx.WithContext(ctxEager).Query[hasOneThroughOfManySoftUser]().With("LatestLogin").Get()
+		require.NoError(t, err)
 		require.Len(t, users, 1)
 		require.NotNil(t, users[0].LatestLogin)
 		assert.Equal(t, uint(1), users[0].LatestLogin.ID)
@@ -1196,23 +1205,20 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 	})
 
 	t.Run("scalar Pluck, Value, ValueOrFail, and Exists omit laravel_through_key", func(t *testing.T) {
-		query := newRelationQuery(t)
-		hasOneThroughOfManySchema(t, query)
+		tx := newRelationQuery(t)
+		hasOneThroughOfManySchema(t, tx)
 
-		user := hasOneThroughOfManySeedUser(t, query, 1)
-		intermediates := hasOneThroughOfManySeedIntermediates(t, query, &user, 2)
-		_ = hasOneThroughOfManyCreateState(t, query, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
-		_ = hasOneThroughOfManyCreateState(t, query, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "active"})
+		user := hasOneThroughOfManySeedUser(t, tx, 1)
+		intermediates := hasOneThroughOfManySeedIntermediates(t, tx, &user, 2)
+		_ = hasOneThroughOfManyCreateState(t, tx, intermediates[0], hasOneThroughOfManyState{Type: "foo", State: "draft"})
+		_ = hasOneThroughOfManyCreateState(t, tx, intermediates[1], hasOneThroughOfManyState{Type: "foo", State: "active"})
 
 		const fooStateBase = `select "states".* from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" inner join (select max("states"."id") as "id_aggregate", "intermediates"."user_id" from "states" inner join "intermediates" on "intermediates"."id" = "states"."intermediate_id" where "type" = 'foo' and "intermediates"."user_id" = 1 group by "intermediates"."user_id") as "foo_state" on "foo_state"."id_aggregate" = "states"."id" and "foo_state"."user_id" = "intermediates"."user_id" where "intermediates"."user_id" = 1`
 
 		// Pluck
 		ctxPluck := databasedb.EnableQueryLog(context.Background())
-		qPluck, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var plucked []string
-		require.NoError(t, qPluck.WithContext(ctxPluck).Related(&user, "FooState").Pluck("state", &plucked))
+		plucked, err := tx.WithContext(ctxPluck).HasOneThrough[hasOneThroughOfManyState](&user, "FooState").PluckValues[string]("state")
+		require.NoError(t, err)
 		assert.Equal(t, []string{"active"}, plucked)
 		pluckLogs := databasedb.GetQueryLog(ctxPluck)
 		require.Len(t, pluckLogs, 1)
@@ -1221,11 +1227,9 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 
 		// Value
 		ctxValue := databasedb.EnableQueryLog(context.Background())
-		qValue, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var val string
-		require.NoError(t, qValue.WithContext(ctxValue).Related(&user, "FooState").Value("state", &val))
+		val, found, err := tx.WithContext(ctxValue).HasOneThrough[hasOneThroughOfManyState](&user, "FooState").ValueOf[string]("state")
+		require.NoError(t, err)
+		require.True(t, found)
 		assert.Equal(t, "active", val)
 		valueLogs := databasedb.GetQueryLog(ctxValue)
 		require.Len(t, valueLogs, 1)
@@ -1234,11 +1238,8 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 
 		// ValueOrFail
 		ctxValueOrFail := databasedb.EnableQueryLog(context.Background())
-		qValueOrFail, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		var valOrFail string
-		require.NoError(t, qValueOrFail.WithContext(ctxValueOrFail).Related(&user, "FooState").ValueOrFail("state", &valOrFail))
+		valOrFail, err := tx.WithContext(ctxValueOrFail).HasOneThrough[hasOneThroughOfManyState](&user, "FooState").ValueOrFailOf[string]("state")
+		require.NoError(t, err)
 		assert.Equal(t, "active", valOrFail)
 		valueOrFailLogs := databasedb.GetQueryLog(ctxValueOrFail)
 		require.Len(t, valueOrFailLogs, 1)
@@ -1247,10 +1248,7 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 
 		// Exists
 		ctxExists := databasedb.EnableQueryLog(context.Background())
-		qExists, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok)
-
-		exists, err := qExists.WithContext(ctxExists).Related(&user, "FooState").Exists()
+		exists, err := tx.WithContext(ctxExists).HasOneThrough[hasOneThroughOfManyState](&user, "FooState").Exists()
 		require.NoError(t, err)
 		assert.True(t, exists)
 		existsLogs := databasedb.GetQueryLog(ctxExists)
@@ -1261,27 +1259,25 @@ func TestHasOneThroughOfMany_ThroughReadSelectSQLAndHydration(t *testing.T) {
 }
 
 func TestHasOneThroughOfMany_ThroughTableCollisionExecutesAndHydrates(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneThroughOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneThroughOfManySchema(t, tx)
 
-	user1 := hasOneThroughOfManySeedUser(t, query, 1)
-	intermediates1 := hasOneThroughOfManySeedIntermediates(t, query, &user1, 2)
-	user2 := hasOneThroughOfManySeedUser(t, query, 2)
-	intermediates2 := hasOneThroughOfManySeedIntermediates(t, query, &user2, 2)
+	user1 := hasOneThroughOfManySeedUser(t, tx, 1)
+	intermediates1 := hasOneThroughOfManySeedIntermediates(t, tx, &user1, 2)
+	user2 := hasOneThroughOfManySeedUser(t, tx, 2)
+	intermediates2 := hasOneThroughOfManySeedIntermediates(t, tx, &user2, 2)
 
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates1[0])
-	u1Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates1[1])
-	_ = hasOneThroughOfManyCreateLogin(t, query, intermediates2[0])
-	u2Latest := hasOneThroughOfManyCreateLogin(t, query, intermediates2[1])
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates1[0])
+	u1Latest := hasOneThroughOfManyCreateLogin(t, tx, intermediates1[1])
+	_ = hasOneThroughOfManyCreateLogin(t, tx, intermediates2[0])
+	u2Latest := hasOneThroughOfManyCreateLogin(t, tx, intermediates2[1])
 
-	// Direct Related() read on a relation named "Intermediates" (colliding with the through table)
+	// Direct HasOneThrough() read on a relation named "Intermediates" (colliding with the through table)
 	ctxDirect := databasedb.EnableQueryLog(context.Background())
-	qDirect, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
-
 	collisionUser1 := hasOneThroughOfManyCollisionUser{ID: user1.ID}
-	var directLogin hasOneThroughOfManyLogin
-	require.NoError(t, qDirect.WithContext(ctxDirect).Related(&collisionUser1, "Intermediates").First(&directLogin))
+	directLogin, err := tx.WithContext(ctxDirect).HasOneThrough[hasOneThroughOfManyLogin](&collisionUser1, "Intermediates").First()
+	require.NoError(t, err)
+	require.NotNil(t, directLogin)
 	assert.Equal(t, u1Latest.ID, directLogin.ID)
 	assert.Equal(t, intermediates1[1].ID, directLogin.IntermediateID)
 
@@ -1291,11 +1287,8 @@ func TestHasOneThroughOfMany_ThroughTableCollisionExecutesAndHydrates(t *testing
 
 	// Eager With("Intermediates") across both users
 	ctxEager := databasedb.EnableQueryLog(context.Background())
-	qEager, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
-
-	var users []hasOneThroughOfManyCollisionUser
-	require.NoError(t, qEager.WithContext(ctxEager).Model(&hasOneThroughOfManyCollisionUser{}).With("Intermediates").Get(&users))
+	users, err := tx.WithContext(ctxEager).Query[hasOneThroughOfManyCollisionUser]().With("Intermediates").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	require.NotNil(t, users[0].Intermediates)
 	assert.Equal(t, u1Latest.ID, users[0].Intermediates.ID)
@@ -1334,7 +1327,9 @@ func (hasOneThroughOfManyMixedCaseUser) Relations() map[string]contractsorm.Rela
 			SecondKey:      "intermediate_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
@@ -1369,7 +1364,9 @@ func (hasOneThroughOfManyChainedUser) Relations() map[string]contractsorm.Relati
 			SecondKey:      "mid_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyChainedItem](func(q contractsorm.Query[hasOneThroughOfManyChainedItem]) contractsorm.Query[hasOneThroughOfManyChainedItem] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
@@ -1396,7 +1393,9 @@ func (hasOneThroughOfManyEmptyNameUser) Relations() map[string]contractsorm.Rela
 			SecondKey:      "intermediate_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyLogin](func(q contractsorm.Query[hasOneThroughOfManyLogin]) contractsorm.Query[hasOneThroughOfManyLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
@@ -1432,7 +1431,9 @@ func (hasOneThroughOfManyParentShadowUser) Relations() map[string]contractsorm.R
 			SecondKey:      "mid_id",
 			LocalKey:       "user_id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyParentShadowLogin](func(q contractsorm.Query[hasOneThroughOfManyParentShadowLogin]) contractsorm.Query[hasOneThroughOfManyParentShadowLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
@@ -1459,7 +1460,9 @@ func (hasOneThroughOfManyParentShadowIDUser) Relations() map[string]contractsorm
 			SecondKey:      "mid_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyParentShadowLogin](func(q contractsorm.Query[hasOneThroughOfManyParentShadowLogin]) contractsorm.Query[hasOneThroughOfManyParentShadowLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
@@ -1477,115 +1480,120 @@ func (hasOneOfManyParentShadowUser) Relations() map[string]contractsorm.Relation
 			Related:    &hasOneThroughOfManyParentShadowLogin{},
 			ForeignKey: "user_id",
 			LocalKey:   "user_id",
-			OnQuery:    func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneThroughOfManyParentShadowLogin](func(q contractsorm.Query[hasOneThroughOfManyParentShadowLogin]) contractsorm.Query[hasOneThroughOfManyParentShadowLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 	}
 }
 
 func TestHasOneThroughOfMany_MixedCaseThroughTableCollisionExecutes(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement)`,
 		`create table "Intermediates" (id integer primary key autoincrement, user_id integer not null)`,
 		`create table logins (id integer primary key autoincrement, intermediate_id integer not null)`,
 	)
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseUser{}).Create(map[string]any{"id": 1}))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseIntermediate{}).Create(map[string]any{"id": 10, "user_id": 1}))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseIntermediate{}).Create(map[string]any{"id": 11, "user_id": 1}))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 100, "intermediate_id": 10}))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 101, "intermediate_id": 11}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyMixedCaseUser{}).Create(map[string]any{"id": 1}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyMixedCaseIntermediate{}).Create(map[string]any{"id": 10, "user_id": 1}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyMixedCaseIntermediate{}).Create(map[string]any{"id": 11, "user_id": 1}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 100, "intermediate_id": 10}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 101, "intermediate_id": 11}))
 
 	u := hasOneThroughOfManyMixedCaseUser{ID: 1}
-	var direct hasOneThroughOfManyLogin
-	require.NoError(t, cloneRelationQuery(t, query).Related(&u, "Intermediates").First(&direct))
+	direct, err := tx.HasOneThrough[hasOneThroughOfManyLogin](&u, "Intermediates").First()
+	require.NoError(t, err)
+	require.NotNil(t, direct)
 	assert.Equal(t, uint(101), direct.ID)
 	assert.Equal(t, uint(11), direct.IntermediateID)
 
-	var eager []hasOneThroughOfManyMixedCaseUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseUser{}).With("Intermediates").Get(&eager))
+	eager, err := tx.Query[hasOneThroughOfManyMixedCaseUser]().With("Intermediates").Get()
+	require.NoError(t, err)
 	require.Len(t, eager, 1)
 	require.NotNil(t, eager[0].Intermediates)
 	assert.Equal(t, uint(101), eager[0].Intermediates.ID)
 
-	var filtered []hasOneThroughOfManyMixedCaseUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyMixedCaseUser{}).WhereHas("Intermediates").Get(&filtered))
+	filtered, err := tx.Query[hasOneThroughOfManyMixedCaseUser]().WhereHas("Intermediates").Get()
+	require.NoError(t, err)
 	require.Len(t, filtered, 1)
 	assert.Equal(t, uint(1), filtered[0].ID)
 }
 
 func TestHasOneThroughOfMany_ChainedAndEmptyAliasCollisionsExecute(t *testing.T) {
 	t.Run("chained related and through collision disambiguates twice", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table users (id integer primary key autoincrement)`,
 			`create table items_of_many (id integer primary key autoincrement, user_id integer not null)`,
 			`create table items (id integer primary key autoincrement, mid_id integer not null)`,
 		)
 
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedUser{}).Create(map[string]any{"id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedItem{}).Create(map[string]any{"id": 200, "mid_id": 10}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedItem{}).Create(map[string]any{"id": 201, "mid_id": 10}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyChainedUser{}).Create(map[string]any{"id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyChainedMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyChainedItem{}).Create(map[string]any{"id": 200, "mid_id": 10}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyChainedItem{}).Create(map[string]any{"id": 201, "mid_id": 10}))
 
 		u := hasOneThroughOfManyChainedUser{ID: 1}
-		var direct hasOneThroughOfManyChainedItem
-		require.NoError(t, cloneRelationQuery(t, query).Related(&u, "Items").First(&direct))
+		direct, err := tx.HasOneThrough[hasOneThroughOfManyChainedItem](&u, "Items").First()
+		require.NoError(t, err)
+		require.NotNil(t, direct)
 		assert.Equal(t, uint(201), direct.ID)
 
-		var eager []hasOneThroughOfManyChainedUser
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyChainedUser{}).With("Items").Get(&eager))
+		eager, err := tx.Query[hasOneThroughOfManyChainedUser]().With("Items").Get()
+		require.NoError(t, err)
 		require.Len(t, eager, 1)
 		require.NotNil(t, eager[0].Items)
 		assert.Equal(t, uint(201), eager[0].Items.ID)
 	})
 
 	t.Run("delimiter-only relation name falling back to of_many disambiguates against through table of_many", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table users (id integer primary key autoincrement)`,
 			`create table of_many (id integer primary key autoincrement, user_id integer not null)`,
 			`create table logins (id integer primary key autoincrement, intermediate_id integer not null)`,
 		)
 
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyEmptyNameUser{}).Create(map[string]any{"id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyEmptyNameMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 300, "intermediate_id": 10}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 301, "intermediate_id": 10}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyEmptyNameUser{}).Create(map[string]any{"id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyEmptyNameMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 300, "intermediate_id": 10}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyLogin{}).Create(map[string]any{"id": 301, "intermediate_id": 10}))
 
 		u := hasOneThroughOfManyEmptyNameUser{ID: 1}
-		var direct hasOneThroughOfManyLogin
-		require.NoError(t, cloneRelationQuery(t, query).Related(&u, "_").First(&direct))
+		direct, err := tx.HasOneThrough[hasOneThroughOfManyLogin](&u, "_").First()
+		require.NoError(t, err)
+		require.NotNil(t, direct)
 		assert.Equal(t, uint(301), direct.ID)
 	})
 }
 
 func TestHasOneThroughOfMany_ParentTableCollisionInExistenceAndAggregates(t *testing.T) {
 	t.Run("HasOneThrough WhereHas WithCount WithExists with same-named local key do not shadow outer parent", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table users (user_id integer primary key)`,
 			`create table mids (id integer primary key autoincrement, user_id integer not null)`,
 			`create table lgs (id integer primary key autoincrement, mid_id integer not null, user_id integer not null default 0)`,
 		)
 
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).Create(map[string]any{"user_id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).Create(map[string]any{"user_id": 2}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 10, "user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowUser{}).Create(map[string]any{"user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowUser{}).Create(map[string]any{"user_id": 2}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 10, "user_id": 1}))
 
-		var hasUsers []hasOneThroughOfManyParentShadowUser
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).WhereHas("Users").OrderBy("user_id").Get(&hasUsers))
+		hasUsers, err := tx.Query[hasOneThroughOfManyParentShadowUser]().WhereHas("Users").OrderBy("user_id").Get()
+		require.NoError(t, err)
 		require.Len(t, hasUsers, 1)
 		assert.Equal(t, uint(1), hasUsers[0].UserID)
 
-		var doesntHaveUsers []hasOneThroughOfManyParentShadowUser
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).WhereDoesntHave("Users").OrderBy("user_id").Get(&doesntHaveUsers))
+		doesntHaveUsers, err := tx.Query[hasOneThroughOfManyParentShadowUser]().WhereDoesntHave("Users").OrderBy("user_id").Get()
+		require.NoError(t, err)
 		require.Len(t, doesntHaveUsers, 1)
 		assert.Equal(t, uint(2), doesntHaveUsers[0].UserID)
 
 		var agg []hasOneThroughOfManyParentShadowAggDest
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowUser{}).WithCount("Users").WithExists("Users").OrderBy("user_id").Get(&agg))
+		require.NoError(t, tx.Query[hasOneThroughOfManyParentShadowUser]().WithCount("Users").WithExists("Users").OrderBy("user_id").Scan(&agg))
 		require.Len(t, agg, 2)
 		assert.Equal(t, uint(1), agg[0].UserID)
 		assert.Equal(t, 1, agg[0].UsersCount)
@@ -1596,37 +1604,37 @@ func TestHasOneThroughOfMany_ParentTableCollisionInExistenceAndAggregates(t *tes
 	})
 
 	t.Run("HasOneThrough WhereHas with standard id local key executes without column shadowing error", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table users (id integer primary key)`,
 			`create table mids (id integer primary key autoincrement, user_id integer not null)`,
 			`create table lgs (id integer primary key autoincrement, mid_id integer not null, user_id integer not null default 0)`,
 		)
 
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowIDUser{}).Create(map[string]any{"id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowIDUser{}).Create(map[string]any{"id": 2}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 10, "user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowIDUser{}).Create(map[string]any{"id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowIDUser{}).Create(map[string]any{"id": 2}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowMid{}).Create(map[string]any{"id": 10, "user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 10, "user_id": 1}))
 
-		var hasUsers []hasOneThroughOfManyParentShadowIDUser
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowIDUser{}).WhereHas("Users").OrderBy("id").Get(&hasUsers))
+		hasUsers, err := tx.Query[hasOneThroughOfManyParentShadowIDUser]().WhereHas("Users").OrderBy("id").Get()
+		require.NoError(t, err)
 		require.Len(t, hasUsers, 1)
 		assert.Equal(t, uint(1), hasUsers[0].ID)
 	})
 
 	t.Run("HasOne WhereHas with relation name matching parent table does not shadow outer parent", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table users (user_id integer primary key)`,
 			`create table lgs (id integer primary key autoincrement, mid_id integer not null default 0, user_id integer not null)`,
 		)
 
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyParentShadowUser{}).Create(map[string]any{"user_id": 1}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyParentShadowUser{}).Create(map[string]any{"user_id": 2}))
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 0, "user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneOfManyParentShadowUser{}).Create(map[string]any{"user_id": 1}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneOfManyParentShadowUser{}).Create(map[string]any{"user_id": 2}))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&hasOneThroughOfManyParentShadowLogin{}).Create(map[string]any{"id": 100, "mid_id": 0, "user_id": 1}))
 
-		var hasUsers []hasOneOfManyParentShadowUser
-		require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyParentShadowUser{}).WhereHas("Users").OrderBy("user_id").Get(&hasUsers))
+		hasUsers, err := tx.Query[hasOneOfManyParentShadowUser]().WhereHas("Users").OrderBy("user_id").Get()
+		require.NoError(t, err)
 		require.Len(t, hasUsers, 1)
 		assert.Equal(t, uint(1), hasUsers[0].UserID)
 	})

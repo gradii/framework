@@ -21,7 +21,7 @@ func (_m *QueryWithRelations) EXPECT() *QueryWithRelations_Expecter {
 }
 
 // DoesntHave provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) DoesntHave(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) DoesntHave(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -31,12 +31,12 @@ func (_m *QueryWithRelations) DoesntHave(relation string, args ...interface{}) o
 		panic("no return value specified for DoesntHave")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -69,18 +69,18 @@ func (_c *QueryWithRelations_DoesntHave_Call) Run(run func(relation string, args
 	return _c
 }
 
-func (_c *QueryWithRelations_DoesntHave_Call) Return(_a0 orm.Query) *QueryWithRelations_DoesntHave_Call {
+func (_c *QueryWithRelations_DoesntHave_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_DoesntHave_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_DoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_DoesntHave_Call {
+func (_c *QueryWithRelations_DoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_DoesntHave_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // DoesntHaveMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) DoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) DoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -90,12 +90,12 @@ func (_m *QueryWithRelations) DoesntHaveMorph(relation string, types []interface
 		panic("no return value specified for DoesntHaveMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -129,18 +129,18 @@ func (_c *QueryWithRelations_DoesntHaveMorph_Call) Run(run func(relation string,
 	return _c
 }
 
-func (_c *QueryWithRelations_DoesntHaveMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_DoesntHaveMorph_Call {
+func (_c *QueryWithRelations_DoesntHaveMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_DoesntHaveMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_DoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_DoesntHaveMorph_Call {
+func (_c *QueryWithRelations_DoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_DoesntHaveMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Has provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) Has(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) Has(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -150,12 +150,12 @@ func (_m *QueryWithRelations) Has(relation string, args ...interface{}) orm.Quer
 		panic("no return value specified for Has")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -188,18 +188,18 @@ func (_c *QueryWithRelations_Has_Call) Run(run func(relation string, args ...int
 	return _c
 }
 
-func (_c *QueryWithRelations_Has_Call) Return(_a0 orm.Query) *QueryWithRelations_Has_Call {
+func (_c *QueryWithRelations_Has_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_Has_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_Has_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_Has_Call {
+func (_c *QueryWithRelations_Has_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_Has_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // HasMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) HasMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) HasMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -209,12 +209,12 @@ func (_m *QueryWithRelations) HasMorph(relation string, types []interface{}, arg
 		panic("no return value specified for HasMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -248,18 +248,18 @@ func (_c *QueryWithRelations_HasMorph_Call) Run(run func(relation string, types 
 	return _c
 }
 
-func (_c *QueryWithRelations_HasMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_HasMorph_Call {
+func (_c *QueryWithRelations_HasMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_HasMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_HasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_HasMorph_Call {
+func (_c *QueryWithRelations_HasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_HasMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrDoesntHave provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) OrDoesntHave(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrDoesntHave(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -269,12 +269,12 @@ func (_m *QueryWithRelations) OrDoesntHave(relation string, args ...interface{})
 		panic("no return value specified for OrDoesntHave")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -307,18 +307,18 @@ func (_c *QueryWithRelations_OrDoesntHave_Call) Run(run func(relation string, ar
 	return _c
 }
 
-func (_c *QueryWithRelations_OrDoesntHave_Call) Return(_a0 orm.Query) *QueryWithRelations_OrDoesntHave_Call {
+func (_c *QueryWithRelations_OrDoesntHave_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrDoesntHave_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrDoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_OrDoesntHave_Call {
+func (_c *QueryWithRelations_OrDoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrDoesntHave_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrDoesntHaveMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) OrDoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrDoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -328,12 +328,12 @@ func (_m *QueryWithRelations) OrDoesntHaveMorph(relation string, types []interfa
 		panic("no return value specified for OrDoesntHaveMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -367,18 +367,18 @@ func (_c *QueryWithRelations_OrDoesntHaveMorph_Call) Run(run func(relation strin
 	return _c
 }
 
-func (_c *QueryWithRelations_OrDoesntHaveMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_OrDoesntHaveMorph_Call {
+func (_c *QueryWithRelations_OrDoesntHaveMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrDoesntHaveMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrDoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_OrDoesntHaveMorph_Call {
+func (_c *QueryWithRelations_OrDoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrDoesntHaveMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrHas provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) OrHas(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrHas(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -388,12 +388,12 @@ func (_m *QueryWithRelations) OrHas(relation string, args ...interface{}) orm.Qu
 		panic("no return value specified for OrHas")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -426,18 +426,18 @@ func (_c *QueryWithRelations_OrHas_Call) Run(run func(relation string, args ...i
 	return _c
 }
 
-func (_c *QueryWithRelations_OrHas_Call) Return(_a0 orm.Query) *QueryWithRelations_OrHas_Call {
+func (_c *QueryWithRelations_OrHas_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrHas_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrHas_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_OrHas_Call {
+func (_c *QueryWithRelations_OrHas_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrHas_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrHasMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) OrHasMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrHasMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -447,12 +447,12 @@ func (_m *QueryWithRelations) OrHasMorph(relation string, types []interface{}, a
 		panic("no return value specified for OrHasMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -486,18 +486,18 @@ func (_c *QueryWithRelations_OrHasMorph_Call) Run(run func(relation string, type
 	return _c
 }
 
-func (_c *QueryWithRelations_OrHasMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_OrHasMorph_Call {
+func (_c *QueryWithRelations_OrHasMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrHasMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrHasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_OrHasMorph_Call {
+func (_c *QueryWithRelations_OrHasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrHasMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereAttachedTo provides a mock function with given fields: related, relation
-func (_m *QueryWithRelations) OrWhereAttachedTo(related interface{}, relation ...string) orm.Query {
+func (_m *QueryWithRelations) OrWhereAttachedTo(related interface{}, relation ...string) orm.EngineQuery {
 	_va := make([]interface{}, len(relation))
 	for _i := range relation {
 		_va[_i] = relation[_i]
@@ -511,12 +511,12 @@ func (_m *QueryWithRelations) OrWhereAttachedTo(related interface{}, relation ..
 		panic("no return value specified for OrWhereAttachedTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.EngineQuery); ok {
 		r0 = rf(related, relation...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -549,18 +549,18 @@ func (_c *QueryWithRelations_OrWhereAttachedTo_Call) Run(run func(related interf
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereAttachedTo_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereAttachedTo_Call {
+func (_c *QueryWithRelations_OrWhereAttachedTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereAttachedTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereAttachedTo_Call) RunAndReturn(run func(interface{}, ...string) orm.Query) *QueryWithRelations_OrWhereAttachedTo_Call {
+func (_c *QueryWithRelations_OrWhereAttachedTo_Call) RunAndReturn(run func(interface{}, ...string) orm.EngineQuery) *QueryWithRelations_OrWhereAttachedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereBelongsTo provides a mock function with given fields: related, relation
-func (_m *QueryWithRelations) OrWhereBelongsTo(related interface{}, relation ...string) orm.Query {
+func (_m *QueryWithRelations) OrWhereBelongsTo(related interface{}, relation ...string) orm.EngineQuery {
 	_va := make([]interface{}, len(relation))
 	for _i := range relation {
 		_va[_i] = relation[_i]
@@ -574,12 +574,12 @@ func (_m *QueryWithRelations) OrWhereBelongsTo(related interface{}, relation ...
 		panic("no return value specified for OrWhereBelongsTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.EngineQuery); ok {
 		r0 = rf(related, relation...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -612,18 +612,18 @@ func (_c *QueryWithRelations_OrWhereBelongsTo_Call) Run(run func(related interfa
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereBelongsTo_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereBelongsTo_Call {
+func (_c *QueryWithRelations_OrWhereBelongsTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereBelongsTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereBelongsTo_Call) RunAndReturn(run func(interface{}, ...string) orm.Query) *QueryWithRelations_OrWhereBelongsTo_Call {
+func (_c *QueryWithRelations_OrWhereBelongsTo_Call) RunAndReturn(run func(interface{}, ...string) orm.EngineQuery) *QueryWithRelations_OrWhereBelongsTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereDoesntHave provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) OrWhereDoesntHave(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereDoesntHave(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -633,12 +633,12 @@ func (_m *QueryWithRelations) OrWhereDoesntHave(relation string, args ...interfa
 		panic("no return value specified for OrWhereDoesntHave")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -671,18 +671,18 @@ func (_c *QueryWithRelations_OrWhereDoesntHave_Call) Run(run func(relation strin
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereDoesntHave_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereDoesntHave_Call {
+func (_c *QueryWithRelations_OrWhereDoesntHave_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereDoesntHave_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereDoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_OrWhereDoesntHave_Call {
+func (_c *QueryWithRelations_OrWhereDoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereDoesntHave_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereDoesntHaveMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) OrWhereDoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereDoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -692,12 +692,12 @@ func (_m *QueryWithRelations) OrWhereDoesntHaveMorph(relation string, types []in
 		panic("no return value specified for OrWhereDoesntHaveMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -731,18 +731,18 @@ func (_c *QueryWithRelations_OrWhereDoesntHaveMorph_Call) Run(run func(relation 
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereDoesntHaveMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereDoesntHaveMorph_Call {
+func (_c *QueryWithRelations_OrWhereDoesntHaveMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereDoesntHaveMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereDoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_OrWhereDoesntHaveMorph_Call {
+func (_c *QueryWithRelations_OrWhereDoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereDoesntHaveMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereDoesntHaveRelation provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) OrWhereDoesntHaveRelation(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereDoesntHaveRelation(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -752,12 +752,12 @@ func (_m *QueryWithRelations) OrWhereDoesntHaveRelation(relation string, column 
 		panic("no return value specified for OrWhereDoesntHaveRelation")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -791,18 +791,18 @@ func (_c *QueryWithRelations_OrWhereDoesntHaveRelation_Call) Run(run func(relati
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereDoesntHaveRelation_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereDoesntHaveRelation_Call {
+func (_c *QueryWithRelations_OrWhereDoesntHaveRelation_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereDoesntHaveRelation_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereDoesntHaveRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_OrWhereDoesntHaveRelation_Call {
+func (_c *QueryWithRelations_OrWhereDoesntHaveRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereDoesntHaveRelation_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereHas provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) OrWhereHas(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereHas(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -812,12 +812,12 @@ func (_m *QueryWithRelations) OrWhereHas(relation string, args ...interface{}) o
 		panic("no return value specified for OrWhereHas")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -850,18 +850,18 @@ func (_c *QueryWithRelations_OrWhereHas_Call) Run(run func(relation string, args
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereHas_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereHas_Call {
+func (_c *QueryWithRelations_OrWhereHas_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereHas_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereHas_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_OrWhereHas_Call {
+func (_c *QueryWithRelations_OrWhereHas_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereHas_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereHasMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) OrWhereHasMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereHasMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -871,12 +871,12 @@ func (_m *QueryWithRelations) OrWhereHasMorph(relation string, types []interface
 		panic("no return value specified for OrWhereHasMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -910,30 +910,30 @@ func (_c *QueryWithRelations_OrWhereHasMorph_Call) Run(run func(relation string,
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereHasMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereHasMorph_Call {
+func (_c *QueryWithRelations_OrWhereHasMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereHasMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereHasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_OrWhereHasMorph_Call {
+func (_c *QueryWithRelations_OrWhereHasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereHasMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereMorphedTo provides a mock function with given fields: relation, model
-func (_m *QueryWithRelations) OrWhereMorphedTo(relation string, model interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereMorphedTo(relation string, model interface{}) orm.EngineQuery {
 	ret := _m.Called(relation, model)
 
 	if len(ret) == 0 {
 		panic("no return value specified for OrWhereMorphedTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, model)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -959,30 +959,30 @@ func (_c *QueryWithRelations_OrWhereMorphedTo_Call) Run(run func(relation string
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereMorphedTo_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereMorphedTo_Call {
+func (_c *QueryWithRelations_OrWhereMorphedTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereMorphedTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *QueryWithRelations_OrWhereMorphedTo_Call {
+func (_c *QueryWithRelations_OrWhereMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereMorphedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereNotMorphedTo provides a mock function with given fields: relation, model
-func (_m *QueryWithRelations) OrWhereNotMorphedTo(relation string, model interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereNotMorphedTo(relation string, model interface{}) orm.EngineQuery {
 	ret := _m.Called(relation, model)
 
 	if len(ret) == 0 {
 		panic("no return value specified for OrWhereNotMorphedTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, model)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1008,18 +1008,18 @@ func (_c *QueryWithRelations_OrWhereNotMorphedTo_Call) Run(run func(relation str
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereNotMorphedTo_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereNotMorphedTo_Call {
+func (_c *QueryWithRelations_OrWhereNotMorphedTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereNotMorphedTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereNotMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *QueryWithRelations_OrWhereNotMorphedTo_Call {
+func (_c *QueryWithRelations_OrWhereNotMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereNotMorphedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // OrWhereRelation provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) OrWhereRelation(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) OrWhereRelation(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -1029,12 +1029,12 @@ func (_m *QueryWithRelations) OrWhereRelation(relation string, column interface{
 		panic("no return value specified for OrWhereRelation")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1068,18 +1068,18 @@ func (_c *QueryWithRelations_OrWhereRelation_Call) Run(run func(relation string,
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereRelation_Call) Return(_a0 orm.Query) *QueryWithRelations_OrWhereRelation_Call {
+func (_c *QueryWithRelations_OrWhereRelation_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_OrWhereRelation_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_OrWhereRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_OrWhereRelation_Call {
+func (_c *QueryWithRelations_OrWhereRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_OrWhereRelation_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereAttachedTo provides a mock function with given fields: related, relation
-func (_m *QueryWithRelations) WhereAttachedTo(related interface{}, relation ...string) orm.Query {
+func (_m *QueryWithRelations) WhereAttachedTo(related interface{}, relation ...string) orm.EngineQuery {
 	_va := make([]interface{}, len(relation))
 	for _i := range relation {
 		_va[_i] = relation[_i]
@@ -1093,12 +1093,12 @@ func (_m *QueryWithRelations) WhereAttachedTo(related interface{}, relation ...s
 		panic("no return value specified for WhereAttachedTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.EngineQuery); ok {
 		r0 = rf(related, relation...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1131,18 +1131,18 @@ func (_c *QueryWithRelations_WhereAttachedTo_Call) Run(run func(related interfac
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereAttachedTo_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereAttachedTo_Call {
+func (_c *QueryWithRelations_WhereAttachedTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereAttachedTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereAttachedTo_Call) RunAndReturn(run func(interface{}, ...string) orm.Query) *QueryWithRelations_WhereAttachedTo_Call {
+func (_c *QueryWithRelations_WhereAttachedTo_Call) RunAndReturn(run func(interface{}, ...string) orm.EngineQuery) *QueryWithRelations_WhereAttachedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereAttachedToCollection provides a mock function with given fields: related, relation
-func (_m *QueryWithRelations) WhereAttachedToCollection(related interface{}, relation ...string) orm.Query {
+func (_m *QueryWithRelations) WhereAttachedToCollection(related interface{}, relation ...string) orm.EngineQuery {
 	_va := make([]interface{}, len(relation))
 	for _i := range relation {
 		_va[_i] = relation[_i]
@@ -1156,12 +1156,12 @@ func (_m *QueryWithRelations) WhereAttachedToCollection(related interface{}, rel
 		panic("no return value specified for WhereAttachedToCollection")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.EngineQuery); ok {
 		r0 = rf(related, relation...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1194,18 +1194,18 @@ func (_c *QueryWithRelations_WhereAttachedToCollection_Call) Run(run func(relate
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereAttachedToCollection_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereAttachedToCollection_Call {
+func (_c *QueryWithRelations_WhereAttachedToCollection_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereAttachedToCollection_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereAttachedToCollection_Call) RunAndReturn(run func(interface{}, ...string) orm.Query) *QueryWithRelations_WhereAttachedToCollection_Call {
+func (_c *QueryWithRelations_WhereAttachedToCollection_Call) RunAndReturn(run func(interface{}, ...string) orm.EngineQuery) *QueryWithRelations_WhereAttachedToCollection_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereBelongsTo provides a mock function with given fields: related, relation
-func (_m *QueryWithRelations) WhereBelongsTo(related interface{}, relation ...string) orm.Query {
+func (_m *QueryWithRelations) WhereBelongsTo(related interface{}, relation ...string) orm.EngineQuery {
 	_va := make([]interface{}, len(relation))
 	for _i := range relation {
 		_va[_i] = relation[_i]
@@ -1219,12 +1219,12 @@ func (_m *QueryWithRelations) WhereBelongsTo(related interface{}, relation ...st
 		panic("no return value specified for WhereBelongsTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(interface{}, ...string) orm.EngineQuery); ok {
 		r0 = rf(related, relation...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1257,18 +1257,18 @@ func (_c *QueryWithRelations_WhereBelongsTo_Call) Run(run func(related interface
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereBelongsTo_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereBelongsTo_Call {
+func (_c *QueryWithRelations_WhereBelongsTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereBelongsTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereBelongsTo_Call) RunAndReturn(run func(interface{}, ...string) orm.Query) *QueryWithRelations_WhereBelongsTo_Call {
+func (_c *QueryWithRelations_WhereBelongsTo_Call) RunAndReturn(run func(interface{}, ...string) orm.EngineQuery) *QueryWithRelations_WhereBelongsTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereDoesntHave provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) WhereDoesntHave(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereDoesntHave(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -1278,12 +1278,12 @@ func (_m *QueryWithRelations) WhereDoesntHave(relation string, args ...interface
 		panic("no return value specified for WhereDoesntHave")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1316,18 +1316,18 @@ func (_c *QueryWithRelations_WhereDoesntHave_Call) Run(run func(relation string,
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereDoesntHave_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereDoesntHave_Call {
+func (_c *QueryWithRelations_WhereDoesntHave_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereDoesntHave_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereDoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_WhereDoesntHave_Call {
+func (_c *QueryWithRelations_WhereDoesntHave_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_WhereDoesntHave_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereDoesntHaveMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) WhereDoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereDoesntHaveMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -1337,12 +1337,12 @@ func (_m *QueryWithRelations) WhereDoesntHaveMorph(relation string, types []inte
 		panic("no return value specified for WhereDoesntHaveMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1376,18 +1376,18 @@ func (_c *QueryWithRelations_WhereDoesntHaveMorph_Call) Run(run func(relation st
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereDoesntHaveMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereDoesntHaveMorph_Call {
+func (_c *QueryWithRelations_WhereDoesntHaveMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereDoesntHaveMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereDoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_WhereDoesntHaveMorph_Call {
+func (_c *QueryWithRelations_WhereDoesntHaveMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WhereDoesntHaveMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereDoesntHaveRelation provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) WhereDoesntHaveRelation(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereDoesntHaveRelation(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -1397,12 +1397,12 @@ func (_m *QueryWithRelations) WhereDoesntHaveRelation(relation string, column in
 		panic("no return value specified for WhereDoesntHaveRelation")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1436,18 +1436,18 @@ func (_c *QueryWithRelations_WhereDoesntHaveRelation_Call) Run(run func(relation
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereDoesntHaveRelation_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereDoesntHaveRelation_Call {
+func (_c *QueryWithRelations_WhereDoesntHaveRelation_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereDoesntHaveRelation_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereDoesntHaveRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_WhereDoesntHaveRelation_Call {
+func (_c *QueryWithRelations_WhereDoesntHaveRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WhereDoesntHaveRelation_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereHas provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) WhereHas(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereHas(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -1457,12 +1457,12 @@ func (_m *QueryWithRelations) WhereHas(relation string, args ...interface{}) orm
 		panic("no return value specified for WhereHas")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1495,18 +1495,18 @@ func (_c *QueryWithRelations_WhereHas_Call) Run(run func(relation string, args .
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereHas_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereHas_Call {
+func (_c *QueryWithRelations_WhereHas_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereHas_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereHas_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_WhereHas_Call {
+func (_c *QueryWithRelations_WhereHas_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_WhereHas_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereHasMorph provides a mock function with given fields: relation, types, args
-func (_m *QueryWithRelations) WhereHasMorph(relation string, types []interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereHasMorph(relation string, types []interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, types)
 	_ca = append(_ca, args...)
@@ -1516,12 +1516,12 @@ func (_m *QueryWithRelations) WhereHasMorph(relation string, types []interface{}
 		panic("no return value specified for WhereHasMorph")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, []interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, types, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1555,30 +1555,30 @@ func (_c *QueryWithRelations_WhereHasMorph_Call) Run(run func(relation string, t
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereHasMorph_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereHasMorph_Call {
+func (_c *QueryWithRelations_WhereHasMorph_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereHasMorph_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereHasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.Query) *QueryWithRelations_WhereHasMorph_Call {
+func (_c *QueryWithRelations_WhereHasMorph_Call) RunAndReturn(run func(string, []interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WhereHasMorph_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereMorphedTo provides a mock function with given fields: relation, model
-func (_m *QueryWithRelations) WhereMorphedTo(relation string, model interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereMorphedTo(relation string, model interface{}) orm.EngineQuery {
 	ret := _m.Called(relation, model)
 
 	if len(ret) == 0 {
 		panic("no return value specified for WhereMorphedTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, model)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1604,30 +1604,30 @@ func (_c *QueryWithRelations_WhereMorphedTo_Call) Run(run func(relation string, 
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereMorphedTo_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereMorphedTo_Call {
+func (_c *QueryWithRelations_WhereMorphedTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereMorphedTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *QueryWithRelations_WhereMorphedTo_Call {
+func (_c *QueryWithRelations_WhereMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.EngineQuery) *QueryWithRelations_WhereMorphedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereNotMorphedTo provides a mock function with given fields: relation, model
-func (_m *QueryWithRelations) WhereNotMorphedTo(relation string, model interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereNotMorphedTo(relation string, model interface{}) orm.EngineQuery {
 	ret := _m.Called(relation, model)
 
 	if len(ret) == 0 {
 		panic("no return value specified for WhereNotMorphedTo")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, model)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1653,18 +1653,18 @@ func (_c *QueryWithRelations_WhereNotMorphedTo_Call) Run(run func(relation strin
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereNotMorphedTo_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereNotMorphedTo_Call {
+func (_c *QueryWithRelations_WhereNotMorphedTo_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereNotMorphedTo_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereNotMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.Query) *QueryWithRelations_WhereNotMorphedTo_Call {
+func (_c *QueryWithRelations_WhereNotMorphedTo_Call) RunAndReturn(run func(string, interface{}) orm.EngineQuery) *QueryWithRelations_WhereNotMorphedTo_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WhereRelation provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) WhereRelation(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WhereRelation(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -1674,12 +1674,12 @@ func (_m *QueryWithRelations) WhereRelation(relation string, column interface{},
 		panic("no return value specified for WhereRelation")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1713,18 +1713,18 @@ func (_c *QueryWithRelations_WhereRelation_Call) Run(run func(relation string, c
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereRelation_Call) Return(_a0 orm.Query) *QueryWithRelations_WhereRelation_Call {
+func (_c *QueryWithRelations_WhereRelation_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WhereRelation_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WhereRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_WhereRelation_Call {
+func (_c *QueryWithRelations_WhereRelation_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WhereRelation_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithAggregate provides a mock function with given fields: relation, column, fn, args
-func (_m *QueryWithRelations) WithAggregate(relation string, column interface{}, fn string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WithAggregate(relation string, column interface{}, fn string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column, fn)
 	_ca = append(_ca, args...)
@@ -1734,12 +1734,12 @@ func (_m *QueryWithRelations) WithAggregate(relation string, column interface{},
 		panic("no return value specified for WithAggregate")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, fn, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1774,18 +1774,18 @@ func (_c *QueryWithRelations_WithAggregate_Call) Run(run func(relation string, c
 	return _c
 }
 
-func (_c *QueryWithRelations_WithAggregate_Call) Return(_a0 orm.Query) *QueryWithRelations_WithAggregate_Call {
+func (_c *QueryWithRelations_WithAggregate_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithAggregate_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithAggregate_Call) RunAndReturn(run func(string, interface{}, string, ...interface{}) orm.Query) *QueryWithRelations_WithAggregate_Call {
+func (_c *QueryWithRelations_WithAggregate_Call) RunAndReturn(run func(string, interface{}, string, ...interface{}) orm.EngineQuery) *QueryWithRelations_WithAggregate_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithAvg provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) WithAvg(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WithAvg(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -1795,12 +1795,12 @@ func (_m *QueryWithRelations) WithAvg(relation string, column interface{}, args 
 		panic("no return value specified for WithAvg")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1834,18 +1834,18 @@ func (_c *QueryWithRelations_WithAvg_Call) Run(run func(relation string, column 
 	return _c
 }
 
-func (_c *QueryWithRelations_WithAvg_Call) Return(_a0 orm.Query) *QueryWithRelations_WithAvg_Call {
+func (_c *QueryWithRelations_WithAvg_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithAvg_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithAvg_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_WithAvg_Call {
+func (_c *QueryWithRelations_WithAvg_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WithAvg_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithCount provides a mock function with given fields: relations
-func (_m *QueryWithRelations) WithCount(relations ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WithCount(relations ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relations...)
 	ret := _m.Called(_ca...)
@@ -1854,12 +1854,12 @@ func (_m *QueryWithRelations) WithCount(relations ...interface{}) orm.Query {
 		panic("no return value specified for WithCount")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relations...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1891,18 +1891,18 @@ func (_c *QueryWithRelations_WithCount_Call) Run(run func(relations ...interface
 	return _c
 }
 
-func (_c *QueryWithRelations_WithCount_Call) Return(_a0 orm.Query) *QueryWithRelations_WithCount_Call {
+func (_c *QueryWithRelations_WithCount_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithCount_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithCount_Call) RunAndReturn(run func(...interface{}) orm.Query) *QueryWithRelations_WithCount_Call {
+func (_c *QueryWithRelations_WithCount_Call) RunAndReturn(run func(...interface{}) orm.EngineQuery) *QueryWithRelations_WithCount_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithExists provides a mock function with given fields: relations
-func (_m *QueryWithRelations) WithExists(relations ...string) orm.Query {
+func (_m *QueryWithRelations) WithExists(relations ...string) orm.EngineQuery {
 	_va := make([]interface{}, len(relations))
 	for _i := range relations {
 		_va[_i] = relations[_i]
@@ -1915,12 +1915,12 @@ func (_m *QueryWithRelations) WithExists(relations ...string) orm.Query {
 		panic("no return value specified for WithExists")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(...string) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...string) orm.EngineQuery); ok {
 		r0 = rf(relations...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -1952,18 +1952,18 @@ func (_c *QueryWithRelations_WithExists_Call) Run(run func(relations ...string))
 	return _c
 }
 
-func (_c *QueryWithRelations_WithExists_Call) Return(_a0 orm.Query) *QueryWithRelations_WithExists_Call {
+func (_c *QueryWithRelations_WithExists_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithExists_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithExists_Call) RunAndReturn(run func(...string) orm.Query) *QueryWithRelations_WithExists_Call {
+func (_c *QueryWithRelations_WithExists_Call) RunAndReturn(run func(...string) orm.EngineQuery) *QueryWithRelations_WithExists_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithMax provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) WithMax(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WithMax(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -1973,12 +1973,12 @@ func (_m *QueryWithRelations) WithMax(relation string, column interface{}, args 
 		panic("no return value specified for WithMax")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -2012,18 +2012,18 @@ func (_c *QueryWithRelations_WithMax_Call) Run(run func(relation string, column 
 	return _c
 }
 
-func (_c *QueryWithRelations_WithMax_Call) Return(_a0 orm.Query) *QueryWithRelations_WithMax_Call {
+func (_c *QueryWithRelations_WithMax_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithMax_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithMax_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_WithMax_Call {
+func (_c *QueryWithRelations_WithMax_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WithMax_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithMin provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) WithMin(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WithMin(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -2033,12 +2033,12 @@ func (_m *QueryWithRelations) WithMin(relation string, column interface{}, args 
 		panic("no return value specified for WithMin")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -2072,18 +2072,18 @@ func (_c *QueryWithRelations_WithMin_Call) Run(run func(relation string, column 
 	return _c
 }
 
-func (_c *QueryWithRelations_WithMin_Call) Return(_a0 orm.Query) *QueryWithRelations_WithMin_Call {
+func (_c *QueryWithRelations_WithMin_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithMin_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithMin_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_WithMin_Call {
+func (_c *QueryWithRelations_WithMin_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WithMin_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithSum provides a mock function with given fields: relation, column, args
-func (_m *QueryWithRelations) WithSum(relation string, column interface{}, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WithSum(relation string, column interface{}, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation, column)
 	_ca = append(_ca, args...)
@@ -2093,12 +2093,12 @@ func (_m *QueryWithRelations) WithSum(relation string, column interface{}, args 
 		panic("no return value specified for WithSum")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, interface{}, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, column, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -2132,18 +2132,18 @@ func (_c *QueryWithRelations_WithSum_Call) Run(run func(relation string, column 
 	return _c
 }
 
-func (_c *QueryWithRelations_WithSum_Call) Return(_a0 orm.Query) *QueryWithRelations_WithSum_Call {
+func (_c *QueryWithRelations_WithSum_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithSum_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithSum_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.Query) *QueryWithRelations_WithSum_Call {
+func (_c *QueryWithRelations_WithSum_Call) RunAndReturn(run func(string, interface{}, ...interface{}) orm.EngineQuery) *QueryWithRelations_WithSum_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WithWhereHas provides a mock function with given fields: relation, args
-func (_m *QueryWithRelations) WithWhereHas(relation string, args ...interface{}) orm.Query {
+func (_m *QueryWithRelations) WithWhereHas(relation string, args ...interface{}) orm.EngineQuery {
 	var _ca []interface{}
 	_ca = append(_ca, relation)
 	_ca = append(_ca, args...)
@@ -2153,12 +2153,12 @@ func (_m *QueryWithRelations) WithWhereHas(relation string, args ...interface{})
 		panic("no return value specified for WithWhereHas")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(string, ...interface{}) orm.EngineQuery); ok {
 		r0 = rf(relation, args...)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -2191,12 +2191,12 @@ func (_c *QueryWithRelations_WithWhereHas_Call) Run(run func(relation string, ar
 	return _c
 }
 
-func (_c *QueryWithRelations_WithWhereHas_Call) Return(_a0 orm.Query) *QueryWithRelations_WithWhereHas_Call {
+func (_c *QueryWithRelations_WithWhereHas_Call) Return(_a0 orm.EngineQuery) *QueryWithRelations_WithWhereHas_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithRelations_WithWhereHas_Call) RunAndReturn(run func(string, ...interface{}) orm.Query) *QueryWithRelations_WithWhereHas_Call {
+func (_c *QueryWithRelations_WithWhereHas_Call) RunAndReturn(run func(string, ...interface{}) orm.EngineQuery) *QueryWithRelations_WithWhereHas_Call {
 	_c.Call.Return(run)
 	return _c
 }

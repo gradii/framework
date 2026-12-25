@@ -2086,19 +2086,19 @@ func (_c *Application_MakeNotification_Call) RunAndReturn(run func() notificatio
 }
 
 // MakeOrm provides a mock function with no fields
-func (_m *Application) MakeOrm() orm.Orm {
+func (_m *Application) MakeOrm() orm.Engine {
 	ret := _m.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for MakeOrm")
 	}
 
-	var r0 orm.Orm
-	if rf, ok := ret.Get(0).(func() orm.Orm); ok {
+	var r0 orm.Engine
+	if rf, ok := ret.Get(0).(func() orm.Engine); ok {
 		r0 = rf()
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Orm)
+			r0 = ret.Get(0).(orm.Engine)
 		}
 	}
 
@@ -2122,12 +2122,12 @@ func (_c *Application_MakeOrm_Call) Run(run func()) *Application_MakeOrm_Call {
 	return _c
 }
 
-func (_c *Application_MakeOrm_Call) Return(_a0 orm.Orm) *Application_MakeOrm_Call {
+func (_c *Application_MakeOrm_Call) Return(_a0 orm.Engine) *Application_MakeOrm_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *Application_MakeOrm_Call) RunAndReturn(run func() orm.Orm) *Application_MakeOrm_Call {
+func (_c *Application_MakeOrm_Call) RunAndReturn(run func() orm.Engine) *Application_MakeOrm_Call {
 	_c.Call.Return(run)
 	return _c
 }

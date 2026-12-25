@@ -20,13 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newRelationQuery opens a fresh sqlite database for one test and returns an ORM query bound to it.
-//
-// The database is a file under t.TempDir() — removed with the test — addressed by the driver's
-// "file:" DSN form: unlike ":memory:", every pooled connection then sees the same database. The DSN
-// pragma turns on foreign key enforcement for every connection, as Laravel's sqlite connection does
-// by default, and database.pool is capped at one connection to keep a test's statements sequential.
-func newRelationQuery(t *testing.T) contractsorm.Query {
+func newRelationQuery(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	connection := "orm_relation_" + str.Random(6)
@@ -46,8 +40,6 @@ func newRelationQuery(t *testing.T) contractsorm.Query {
 	ctx := context.Background()
 	log := utils.NewTestLog()
 
-	// The DB handle owns the connection: BuildQuery below shares the same pool, so the purge at
-	// cleanup closes both.
 	db, err := frameworkdb.BuildDB(ctx, config, log, connection, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Purge()) })
@@ -55,33 +47,18 @@ func newRelationQuery(t *testing.T) contractsorm.Query {
 	query, _, err := databasegorm.BuildQuery(ctx, config, connection, log, nil, nil)
 	require.NoError(t, err)
 
-	return query
+	return contractsorm.NewTx(query)
 }
 
-// cloneRelationQuery returns an independent copy of the test's query handle. Every seeding or
-// assertion chain starts with one, the way the Orm facade's Query() hands out a fresh builder per
-// call: without it, a Where one chain wrote would stay on the handle and narrow the next query.
-func cloneRelationQuery(t *testing.T, query contractsorm.Query) contractsorm.Query {
-	t.Helper()
-
-	cloner, ok := query.(contractsorm.QueryWithClone)
-	require.True(t, ok, "the ORM query must support Clone so one chain cannot leak into the next")
-
-	return cloner.Clone()
-}
-
-// runRelationSchema executes DDL statements, one statement per string — sqlite executes a single
-// statement per Exec — against the test's database.
-func runRelationSchema(t *testing.T, query contractsorm.Query, statements ...string) {
+func runRelationSchema(t *testing.T, tx *contractsorm.Tx, statements ...string) {
 	t.Helper()
 
 	for _, statement := range statements {
-		_, err := query.Exec(statement)
+		_, err := tx.Exec(statement)
 		require.NoError(t, err, statement)
 	}
 }
 
-// relationSmokeUser is the corpus's plain users row: an auto-incrementing integer key and a name.
 type relationSmokeUser struct {
 	ID   uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
 	Name string `gorm:"column:name" db:"name"`
@@ -89,18 +66,17 @@ type relationSmokeUser struct {
 
 func (relationSmokeUser) TableName() string { return "users" }
 
-// TestRelationHarnessSmoke proves the harness end to end: a fresh database, a schema through
-// runRelationSchema, an insert through the ORM, and a read-back on a cloned handle.
 func TestRelationHarnessSmoke(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table users (id integer primary key autoincrement, name text)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table users (id integer primary key autoincrement, name text)`)
 
 	user := relationSmokeUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[relationSmokeUser]().Create(&user))
 	require.NotZero(t, user.ID, "Create must read the generated key back")
 
-	var reloaded relationSmokeUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := tx.Query[relationSmokeUser]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, user.ID, reloaded.ID)
 	require.Equal(t, "Taylor", reloaded.Name)
 }

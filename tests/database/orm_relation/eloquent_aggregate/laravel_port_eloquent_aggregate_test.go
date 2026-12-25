@@ -33,7 +33,7 @@ func intPtr(v int) *int { return &v }
 
 // --- schema and seeding ------------------------------------------------------
 
-func eloquentAggregateSchema(t *testing.T, query contractsorm.Query) {
+func eloquentAggregateSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -41,7 +41,7 @@ func eloquentAggregateSchema(t *testing.T, query contractsorm.Query) {
 	)
 }
 
-func seedUserAggregateRow(t *testing.T, query contractsorm.Query, c int, name string, balance *int) {
+func seedUserAggregateRow(t *testing.T, query *contractsorm.Tx, c int, name string, balance *int) {
 	t.Helper()
 
 	row := userAggregateTest{
@@ -49,7 +49,7 @@ func seedUserAggregateRow(t *testing.T, query contractsorm.Query, c int, name st
 		Name:    name,
 		Balance: balance,
 	}
-	require.NoError(t, cloneRelationQuery(t, query).WithZero("c", "name", "balance").Create(&row))
+	require.NoError(t, query.Query[userAggregateTest]().WithZero("c", "name", "balance").Create(&row))
 }
 
 // --- ports of the corpus -----------------------------------------------------
@@ -66,30 +66,30 @@ func TestEloquentAggregate_MinMax(t *testing.T) {
 	seedUserAggregateRow(t, query, 6, "test-name5", nil)
 
 	var minAll *int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Min("balance", &minAll))
+	require.NoError(t, query.Query[userAggregateTest]().Min("balance", &minAll))
 	require.NotNil(t, minAll)
 	assert.Equal(t, int64(-1), *minAll)
 
 	var minNone *int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("name", "no-name").Min("balance", &minNone))
+	require.NoError(t, query.Query[userAggregateTest]().Where("name", "no-name").Min("balance", &minNone))
 	assert.Nil(t, minNone)
 
 	var minGt3 *int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("c", ">", 3).Min("balance", &minGt3))
+	require.NoError(t, query.Query[userAggregateTest]().Where("c", ">", 3).Min("balance", &minGt3))
 	require.NotNil(t, minGt3)
 	assert.Equal(t, int64(1), *minGt3)
 
 	var maxAll *int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Max("balance", &maxAll))
+	require.NoError(t, query.Query[userAggregateTest]().Max("balance", &maxAll))
 	require.NotNil(t, maxAll)
 	assert.Equal(t, int64(2), *maxAll)
 
 	var maxNone *int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("name", "no-name").Max("balance", &maxNone))
+	require.NoError(t, query.Query[userAggregateTest]().Where("name", "no-name").Max("balance", &maxNone))
 	assert.Nil(t, maxNone)
 
 	var maxLt4 *int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("c", "<", 4).Max("balance", &maxLt4))
+	require.NoError(t, query.Query[userAggregateTest]().Where("c", "<", 4).Max("balance", &maxLt4))
 	require.NotNil(t, maxLt4)
 	assert.Equal(t, int64(0), *maxLt4)
 }
@@ -106,32 +106,32 @@ func TestEloquentAggregate_Avg(t *testing.T) {
 	seedUserAggregateRow(t, query, 6, "test-name5", nil)
 
 	var avgAll *float64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Avg("balance", &avgAll))
+	require.NoError(t, query.Query[userAggregateTest]().Avg("balance", &avgAll))
 	require.NotNil(t, avgAll)
 	assert.Equal(t, float64(2), *avgAll)
 
 	var avgNone *float64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("name", "no-name").Avg("balance", &avgNone))
+	require.NoError(t, query.Query[userAggregateTest]().Where("name", "no-name").Avg("balance", &avgNone))
 	assert.Nil(t, avgNone)
 
 	var avgGt3 *float64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("c", ">", 3).Avg("balance", &avgGt3))
+	require.NoError(t, query.Query[userAggregateTest]().Where("c", ">", 3).Avg("balance", &avgGt3))
 	require.NotNil(t, avgGt3)
 	assert.Equal(t, float64(15), *avgGt3)
 
 	// Laravel's average() is a one-line alias for avg() (`return $this->avg($column);`); Query.Avg
 	// is the single Go entry point and runs the corpus's remaining assertions (including c < 3).
 	var averageAll *float64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Avg("balance", &averageAll))
+	require.NoError(t, query.Query[userAggregateTest]().Avg("balance", &averageAll))
 	require.NotNil(t, averageAll)
 	assert.Equal(t, float64(2), *averageAll)
 
 	var averageNone *float64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("name", "no-name").Avg("balance", &averageNone))
+	require.NoError(t, query.Query[userAggregateTest]().Where("name", "no-name").Avg("balance", &averageNone))
 	assert.Nil(t, averageNone)
 
 	var averageLt3 *float64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("c", "<", 3).Avg("balance", &averageLt3))
+	require.NoError(t, query.Query[userAggregateTest]().Where("c", "<", 3).Avg("balance", &averageLt3))
 	require.NotNil(t, averageLt3)
 	assert.Equal(t, float64(-10), *averageLt3)
 }
@@ -147,20 +147,20 @@ func TestEloquentAggregate_Sum(t *testing.T) {
 	seedUserAggregateRow(t, query, 5, "name-5", nil)
 
 	var sumAll int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Sum("balance", &sumAll))
+	require.NoError(t, query.Query[userAggregateTest]().Sum("balance", &sumAll))
 	assert.Equal(t, int64(-9), sumAll)
 
 	var emptyPtr *int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("name", "no-name").Sum("balance", &emptyPtr))
+	require.NoError(t, query.Query[userAggregateTest]().Where("name", "no-name").Sum("balance", &emptyPtr))
 	require.NotNil(t, emptyPtr)
 	assert.Equal(t, int64(0), *emptyPtr)
 
 	var emptyVal int64 = -1
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("name", "no-name").Sum("balance", &emptyVal))
+	require.NoError(t, query.Query[userAggregateTest]().Where("name", "no-name").Sum("balance", &emptyVal))
 	assert.Equal(t, int64(0), emptyVal)
 
 	var sumGt1 int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&userAggregateTest{}).Where("c", ">", 1).Sum("balance", &sumGt1))
+	require.NoError(t, query.Query[userAggregateTest]().Where("c", ">", 1).Sum("balance", &sumGt1))
 	assert.Equal(t, int64(2), sumGt1)
 }
 
@@ -174,20 +174,20 @@ func TestEloquentAggregate_NumericAggregate(t *testing.T) {
 	seedUserAggregateRow(t, query, 4, "name-4", intPtr(20))
 	seedUserAggregateRow(t, query, 5, "name-5", nil)
 
-	sumVal, err := cloneRelationQuery(t, query).Model(&userAggregateTest{}).(*databasegorm.OrmBuilder).NumericAggregate("sum", "balance")
+	sumVal, err := query.Query[userAggregateTest]().Unwrap().(*databasegorm.OrmBuilder).NumericAggregate("sum", "balance")
 	require.NoError(t, err)
 	assert.Equal(t, int64(20), sumVal)
 
 	// When calculating the average, rows with NULL values are excluded.
-	avgVal, err := cloneRelationQuery(t, query).Model(&userAggregateTest{}).(*databasegorm.OrmBuilder).NumericAggregate("avg", "balance")
+	avgVal, err := query.Query[userAggregateTest]().Unwrap().(*databasegorm.OrmBuilder).NumericAggregate("avg", "balance")
 	require.NoError(t, err)
 	assert.EqualValues(t, 5, avgVal)
 
-	maxVal, err := cloneRelationQuery(t, query).Model(&userAggregateTest{}).(*databasegorm.OrmBuilder).NumericAggregate("max", "balance")
+	maxVal, err := query.Query[userAggregateTest]().Unwrap().(*databasegorm.OrmBuilder).NumericAggregate("max", "balance")
 	require.NoError(t, err)
 	assert.Equal(t, int64(40), maxVal)
 
-	minVal, err := cloneRelationQuery(t, query).Model(&userAggregateTest{}).(*databasegorm.OrmBuilder).NumericAggregate("min", "balance")
+	minVal, err := query.Query[userAggregateTest]().Unwrap().(*databasegorm.OrmBuilder).NumericAggregate("min", "balance")
 	require.NoError(t, err)
 	assert.Equal(t, int64(-40), minVal)
 }

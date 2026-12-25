@@ -387,7 +387,7 @@ func TestCompileExistenceSubquery_CallbackOrderByNotReflected(t *testing.T) {
 	desc, err := relations.ResolveRelation(&relUser{}, "Books")
 	require.NoError(t, err)
 
-	callback := func(query contractsorm.Query) contractsorm.Query {
+	callback := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.OrderBy("id", "desc")
 	}
 	inner, _, err := q.compileExistenceSubquery(desc, callback)
@@ -445,10 +445,10 @@ func (relScopeOwner) Relations() map[string]contractsorm.Relation {
 		"Scoped": contractsorm.HasMany{
 			Related:    &relScopeScoped{},
 			ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.
-					ApplyScope("either", func(q contractsorm.Query) contractsorm.Query { return q.Where("foo", 1).OrWhere("bar", 2) }).
-					ApplyScope("second", func(q contractsorm.Query) contractsorm.Query { return q.Where("baz", 3) })
+					ApplyScope("either", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("foo", 1).OrWhere("bar", 2) }).
+					ApplyScope("second", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("baz", 3) })
 			},
 		},
 	}
@@ -496,8 +496,8 @@ func (relDeepOwner) Relations() map[string]contractsorm.Relation {
 		"Mids": contractsorm.HasMany{
 			Related:    &relDeepMid{},
 			ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) })
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) })
 			},
 		},
 	}
@@ -551,7 +551,7 @@ func (relDeepPet) TableName() string { return "rel_deep_pets" }
 //	where "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" and "a" = ? and "rel_deep_leaves".
 //	"deleted_at" is null) and "rel_deep_mids"."deleted_at" is null and "active" = ?)
 func TestCompileExistenceSubquery_NestedExistsLeadsIntermediateScopeAndSoftDelete(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("a", 1) }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a", 1) }
 	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids.Leaves", callback).(*OrmBuilder)
 
 	sql, bindings, err := q.forTarget(&[]relDeepOwner{}).compileSelect()
@@ -605,7 +605,7 @@ func TestCompileExistenceSubquery_NestedCountComparisonRidesTheLeaf(t *testing.T
 //	where "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" and "a" = ? and "rel_deep_leaves".
 //	"deleted_at" is null) >= 2 and "rel_deep_mids"."deleted_at" is null and "active" = ?)
 func TestCompileExistenceSubquery_NestedCallbackCountRidesTheLeaf(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("a", 1) }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a", 1) }
 
 	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids.Leaves", callback, ">=", 2).(*OrmBuilder)
 	sql, bindings, err := q.forTarget(&[]relDeepOwner{}).compileSelect()
@@ -629,7 +629,7 @@ func TestCompileExistenceSubquery_NestedCallbackCountRidesTheLeaf(t *testing.T) 
 //	where "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" and "rel_deep_leaves"."deleted_at" is
 //	null) and "rel_deep_mids"."deleted_at" is null and "active" = ?)
 func TestCompileExistenceSubquery_NestedDoesntHaveNegatesTheOuterOnly(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("a", 1) }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a", 1) }
 
 	// A callback on the doesntHave form stays on the leaf's positive exists (bindings [1, 1]).
 	q := newRelQueryWith(t, &relDeepOwner{}).WhereDoesntHave("Mids.Leaves", callback).(*OrmBuilder)
@@ -662,7 +662,7 @@ func TestCompileExistenceSubquery_NestedDoesntHaveNegatesTheOuterOnly(t *testing
 //	where "rel_deep_mids"."id" = "rel_deep_leaves"."mid_id" and "a" = ? and "rel_deep_leaves".
 //	"deleted_at" is null) > 2 and "rel_deep_mids"."deleted_at" is null and "active" = ?)
 func TestCompileExistenceSubquery_NestedOrVariantsKeepTheLeafPlacement(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("a", 1) }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a", 1) }
 
 	q := toQuery(newRelQueryWith(t, &relDeepOwner{}).Where("x", 1)).OrWhereHas("Mids.Leaves", callback, ">", 2).(*OrmBuilder)
 	sql, bindings, err := q.forTarget(&[]relDeepOwner{}).compileSelect()
@@ -689,7 +689,7 @@ func TestCompileExistenceSubquery_NestedOrVariantsKeepTheLeafPlacement(t *testin
 //	"rel_deep_leaves"."deleted_at" is null) and "rel_deep_mids"."deleted_at" is null and "active" = ?)
 //	(round-13 re-pin: the related SoftDeletingScope precedes the model's own scopes.)
 func TestCompileExistenceSubquery_ThreeSegmentChainKeepsTheMiddlePlainExists(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("b", 1) }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("b", 1) }
 
 	q := newRelQueryWith(t, &relDeepOwner{}).Has("Mids.Leaves.Pets", ">", 2).(*OrmBuilder)
 	sql, bindings, err := q.forTarget(&[]relDeepOwner{}).compileSelect()
@@ -735,7 +735,7 @@ func TestCompileExistenceSubquery_LeafCountClauseStaysBetweenSurroundingWheres(t
 //	"rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "owner_id" = ? and "rel_deep_mids"."deleted_at" is null and "active" = ?) >= 2
 //	(round-13 re-pin: the related SoftDeletingScope precedes the model's own scopes.)
 func TestCompileExistenceSubquery_SingleSegmentCountStaysOnTheOuterQuery(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("owner_id", 5) }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("owner_id", 5) }
 	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", callback, ">=", 2).(*OrmBuilder)
 
 	sql, bindings, err := q.forTarget(&[]relDeepOwner{}).compileSelect()

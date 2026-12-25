@@ -23,19 +23,19 @@ func (_m *QueryWithContext) EXPECT() *QueryWithContext_Expecter {
 }
 
 // WithContext provides a mock function with given fields: ctx
-func (_m *QueryWithContext) WithContext(ctx context.Context) orm.Query {
+func (_m *QueryWithContext) WithContext(ctx context.Context) orm.EngineQuery {
 	ret := _m.Called(ctx)
 
 	if len(ret) == 0 {
 		panic("no return value specified for WithContext")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(context.Context) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(context.Context) orm.EngineQuery); ok {
 		r0 = rf(ctx)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -60,12 +60,12 @@ func (_c *QueryWithContext_WithContext_Call) Run(run func(ctx context.Context)) 
 	return _c
 }
 
-func (_c *QueryWithContext_WithContext_Call) Return(_a0 orm.Query) *QueryWithContext_WithContext_Call {
+func (_c *QueryWithContext_WithContext_Call) Return(_a0 orm.EngineQuery) *QueryWithContext_WithContext_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *QueryWithContext_WithContext_Call) RunAndReturn(run func(context.Context) orm.Query) *QueryWithContext_WithContext_Call {
+func (_c *QueryWithContext_WithContext_Call) RunAndReturn(run func(context.Context) orm.EngineQuery) *QueryWithContext_WithContext_Call {
 	_c.Call.Return(run)
 	return _c
 }

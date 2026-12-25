@@ -20,7 +20,7 @@ type DockerTestSuite struct {
 	mockArtisan     *mocksconsole.Artisan
 	mockCache       *mockscache.Cache
 	mockConfig      *mocksconfig.Config
-	mockOrm         *mocksorm.Orm
+	mockOrm         *mocksorm.Engine
 	mockProcess     *mocksprocess.Process
 	mockCacheDriver *mockscache.Driver
 	mockDocker      *mocksdocker.CacheDriver
@@ -35,7 +35,7 @@ func (s *DockerTestSuite) SetupTest() {
 	s.mockArtisan = mocksconsole.NewArtisan(s.T())
 	s.mockCache = mockscache.NewCache(s.T())
 	s.mockConfig = mocksconfig.NewConfig(s.T())
-	s.mockOrm = mocksorm.NewOrm(s.T())
+	s.mockOrm = mocksorm.NewEngine(s.T())
 	s.mockProcess = mocksprocess.NewProcess(s.T())
 	s.mockCacheDriver = mockscache.NewDriver(s.T())
 	s.mockDocker = mocksdocker.NewCacheDriver(s.T())

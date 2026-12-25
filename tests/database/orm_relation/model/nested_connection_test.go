@@ -131,7 +131,7 @@ func (nestedNoConnParent) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-func newFourConnectionOrm(t *testing.T) contractsorm.Orm {
+func newFourConnectionOrm(t *testing.T) *contractsorm.Orm {
 	t.Helper()
 
 	tempDir := t.TempDir()
@@ -179,8 +179,10 @@ func newFourConnectionOrm(t *testing.T) contractsorm.Orm {
 
 	rawOrm, err := factory(mockApp)
 	require.NoError(t, err)
-	orm, ok := rawOrm.(contractsorm.Orm)
+	engine, ok := rawOrm.(contractsorm.Engine)
 	require.True(t, ok)
+	orm := contractsorm.Wrap(engine)
+	require.NotNil(t, orm)
 
 	return orm
 }
@@ -192,7 +194,8 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 	databaseorm.MorphMap(map[string]any{"nested_child": &nestedConnChild{}})
 	t.Cleanup(morphmap.Reset)
 
-	seed := func(q contractsorm.Query, label string) {
+	seed := func(o *contractsorm.Orm, label string) {
+		q := contractsorm.NewTx(o.Engine().NewQuery())
 		runRelationSchema(t, q,
 			`create table nested_conn_parents (id integer primary key autoincrement, target_type text, target_id integer not null default 0, name text)`,
 			`create table nested_conn_throughs (id integer primary key autoincrement, parent_id integer not null default 0)`,
@@ -215,17 +218,16 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 		require.NoError(t, err)
 	}
 
-	seed(orm.Query(), "default")
-	seed(orm.Connection("conn1").Query(), "conn1")
-	seed(orm.Connection("conn2").Query(), "conn2")
-	seed(orm.Connection("second_connection").Query(), "second_connection")
+	seed(orm, "default")
+	seed(orm.Connection("conn1"), "conn1")
+	seed(orm.Connection("conn2"), "conn2")
+	seed(orm.Connection("second_connection"), "second_connection")
 
 	// 1. Parent (conn1) -> With("Child.Grandchild", "Children.Grandchildren", "Many2Many.Grandchild",
 	//    "ThroughChildren.Grandchild", "Target.Grandchild", "DirectChild"):
 	//    Parent & DirectChild read from conn1, Child / Many2Many / ThroughChildren / MorphTo Target
 	//    read from conn2, and Grandchild (declaring no Connection()) inherits Child's conn2.
-	var eagerParent nestedConnParent
-	require.NoError(t, orm.Query().Model(&nestedConnParent{}).
+	eagerParent, err := orm.Query[nestedConnParent]().
 		With(
 			"Child.Grandchild",
 			"Children.Grandchildren",
@@ -235,7 +237,9 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 			"DirectChild",
 		).
 		Where("id", 1).
-		First(&eagerParent))
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, eagerParent)
 	assert.Equal(t, "conn1_parent", eagerParent.Name)
 	require.NotNil(t, eagerParent.Child)
 	assert.Equal(t, "conn2_child", eagerParent.Child.Name)
@@ -264,7 +268,7 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 	// 2. Lazy Load and Related from default orm.Query() onto a Parent declaring conn1:
 	//    Load resolves Parent's conn1 for DirectChild while Child -> Grandchild resolves onto conn2.
 	lazyParent := nestedConnParent{ID: 1, TargetType: "nested_child", TargetID: 1}
-	require.NoError(t, orm.Query().Load(&lazyParent, "Child.Grandchild", "DirectChild"))
+	require.NoError(t, orm.Query[nestedConnParent]().Load(&lazyParent, "Child.Grandchild", "DirectChild"))
 	require.NotNil(t, lazyParent.Child)
 	assert.Equal(t, "conn2_child", lazyParent.Child.Name)
 	require.NotNil(t, lazyParent.Child.Grandchild)
@@ -272,19 +276,20 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 	require.NotNil(t, lazyParent.DirectChild)
 	assert.Equal(t, "conn1_direct", lazyParent.DirectChild.Name)
 
-	var relatedDirect nestedConnDirectChild
-	require.NoError(t, orm.Related(&lazyParent, "DirectChild").First(&relatedDirect))
+	relatedDirect, err := orm.HasOne[nestedConnDirectChild](&lazyParent, "DirectChild").First()
+	require.NoError(t, err)
+	require.NotNil(t, relatedDirect)
 	assert.Equal(t, "conn1_direct", relatedDirect.Name)
 
 	// 3. Explicit orm.Connection("second_connection") override is NEVER clobbered:
 	//    No-connection Parent and DirectChild stay on "second_connection" even when loaded alongside
 	//    Child ("conn2") -> Grandchild (no Connection(), inherits "conn2").
-	var secondEager nestedNoConnParent
-	require.NoError(t, orm.Connection("second_connection").Query().
-		Model(&nestedNoConnParent{}).
+	secondEager, err := orm.Connection("second_connection").Query[nestedNoConnParent]().
 		With("Child.Grandchild", "DirectChild").
 		Where("id", 1).
-		First(&secondEager))
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, secondEager)
 	assert.Equal(t, "second_connection_parent", secondEager.Name)
 	require.NotNil(t, secondEager.Child)
 	assert.Equal(t, "conn2_child", secondEager.Child.Name)
@@ -294,7 +299,7 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 	assert.Equal(t, "second_connection_direct", secondEager.DirectChild.Name)
 
 	secondLazy := nestedNoConnParent{ID: 1}
-	require.NoError(t, orm.Connection("second_connection").Query().Load(&secondLazy, "Child.Grandchild", "DirectChild"))
+	require.NoError(t, orm.Connection("second_connection").Query[nestedNoConnParent]().Load(&secondLazy, "Child.Grandchild", "DirectChild"))
 	require.NotNil(t, secondLazy.Child)
 	assert.Equal(t, "conn2_child", secondLazy.Child.Name)
 	require.NotNil(t, secondLazy.Child.Grandchild)
@@ -302,7 +307,57 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 	require.NotNil(t, secondLazy.DirectChild)
 	assert.Equal(t, "second_connection_direct", secondLazy.DirectChild.Name)
 
-	var secondRelatedDirect nestedConnDirectChild
-	require.NoError(t, orm.Connection("second_connection").Related(&secondLazy, "DirectChild").First(&secondRelatedDirect))
+	secondRelatedDirect, err := orm.Connection("second_connection").HasOne[nestedConnDirectChild](&secondLazy, "DirectChild").First()
+	require.NoError(t, err)
+	require.NotNil(t, secondRelatedDirect)
 	assert.Equal(t, "second_connection_direct", secondRelatedDirect.Name)
+
+	// 4. Explicit orm.Connection("second_connection") override MUST ALSO override a model's own
+	//    Connection() ("conn1" on nestedConnParent), while child relations declaring their own
+	//    Connection() ("conn2" on Child) still load from "conn2" and transactions stay pinned to
+	//    "second_connection".
+	explicitOverModelConn, err := orm.Connection("second_connection").Query[nestedConnParent]().
+		With("Child.Grandchild", "DirectChild").
+		Where("id", 1).
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, explicitOverModelConn)
+	assert.Equal(t, "second_connection_parent", explicitOverModelConn.Name)
+	require.NotNil(t, explicitOverModelConn.DirectChild)
+	assert.Equal(t, "second_connection_direct", explicitOverModelConn.DirectChild.Name)
+	require.NotNil(t, explicitOverModelConn.Child)
+	assert.Equal(t, "conn2_child", explicitOverModelConn.Child.Name)
+	require.NotNil(t, explicitOverModelConn.Child.Grandchild)
+	assert.Equal(t, "conn2_grandchild", explicitOverModelConn.Child.Grandchild.Name)
+
+	sentinelErr := assert.AnError
+	err = orm.Connection("second_connection").Transaction(func(tx *contractsorm.Tx) error {
+		created := &nestedConnParent{Name: "tx_second_conn_parent"}
+		if createErr := tx.Query[nestedConnParent]().Create(created); createErr != nil {
+			return createErr
+		}
+		direct := &nestedConnDirectChild{ParentID: created.ID, Name: "tx_second_conn_direct"}
+		if createErr := tx.Query[nestedConnDirectChild]().Create(direct); createErr != nil {
+			return createErr
+		}
+		// Inside tx, row is visible on second_connection and absent on conn1.
+		inTx, findErr := tx.Query[nestedConnParent]().Find(created.ID)
+		if findErr != nil {
+			return findErr
+		}
+		require.NotNil(t, inTx)
+		assert.Equal(t, "tx_second_conn_parent", inTx.Name)
+
+		conn1Count, countErr := orm.Connection("conn1").Query[nestedConnParent]().Where("name", "tx_second_conn_parent").Count()
+		if countErr != nil {
+			return countErr
+		}
+		assert.Zero(t, conn1Count)
+		return sentinelErr
+	})
+	require.ErrorIs(t, err, sentinelErr)
+
+	rolledBackCount, err := orm.Connection("second_connection").Query[nestedConnParent]().Where("name", "tx_second_conn_parent").Count()
+	require.NoError(t, err)
+	assert.Zero(t, rolledBackCount)
 }

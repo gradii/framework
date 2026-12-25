@@ -231,9 +231,10 @@ func (r *OrmBuilder) quietSession() *OrmBuilder {
 func (r *OrmBuilder) relationWriteSession() *OrmBuilder {
 	session := r.fresh()
 	session.withZero = append([]string(nil), r.withZero...)
-	if r.withoutEvents {
-		session.withoutEvents = true
-	}
+	session.withoutEvents = r.withoutEvents
+	session.withoutTimestamps = r.withoutTimestamps
+	session.withoutTouch = r.withoutTouch
+	session.explicitConnection = r.explicitConnection
 
 	return session
 }

@@ -63,7 +63,7 @@ func (remSelfComment) Relations() map[string]contractsorm.Relation {
 		"LatestReply": contractsorm.MorphOne{
 			Related: &remSelfComment{},
 			Name:    "replyable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.LatestOfMany()
 			},
 		},
@@ -85,7 +85,7 @@ func (remSelfCategory) Relations() map[string]contractsorm.Relation {
 			Related:    &remSelfCategory{},
 			ForeignKey: "parent_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.LatestOfMany()
 			},
 		},
@@ -116,7 +116,7 @@ func (remAliasUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remAliasPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Join("authors", "authors.user_id", "=", "rem_alias_posts.user_id").LatestOfMany()
 			},
 		},
@@ -124,10 +124,10 @@ func (remAliasUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remAliasPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns(
 					[]contractsorm.OfManyColumn{{Column: "score", Aggregate: "MAX"}},
-					func(sub contractsorm.Query) contractsorm.Query {
+					func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Join("other_tags as tags", "tags.post_id", "=", "rem_alias_posts.id")
 					},
 				)
@@ -137,7 +137,7 @@ func (remAliasUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remAliasPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.LatestOfMany()
 			},
 		},
@@ -195,22 +195,22 @@ func (remScopedOrderUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remScopedOrderPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.
-					ApplyScope("a", func(sq contractsorm.Query) contractsorm.Query { return sq.Where("a_orig", 1) }).
-					ApplyScope("b", func(sq contractsorm.Query) contractsorm.Query { return sq.Where("b_orig", 2) })
+					ApplyScope("a", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery { return sq.Where("a_orig", 1) }).
+					ApplyScope("b", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery { return sq.Where("b_orig", 2) })
 			},
 		},
 		"LatestPost": contractsorm.HasOne{
 			Related:    &remScopedOrderPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.
-					ApplyScope("a", func(sq contractsorm.Query) contractsorm.Query { return sq.Where("a_orig", 1) }).
-					ApplyScope("b", func(sq contractsorm.Query) contractsorm.Query { return sq.Where("b_orig", 2) }).
-					OfMany("score", "MAX", func(sub contractsorm.Query) contractsorm.Query {
-						return sub.RemoveScope("a").ApplyScope("a", func(sq contractsorm.Query) contractsorm.Query {
+					ApplyScope("a", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery { return sq.Where("a_orig", 1) }).
+					ApplyScope("b", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery { return sq.Where("b_orig", 2) }).
+					OfMany("score", "MAX", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
+						return sub.RemoveScope("a").ApplyScope("a", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return sq.Where("a_remounted", 9)
 						})
 					})
@@ -233,7 +233,7 @@ func TestFinding1_EmptyWhereHasMorphRefusedByMissingWhereGuard(t *testing.T) {
 	t.Run("Delete and Update on non-soft-delete model with empty WhereHasMorph in ApplyScope return OrmMissingWhereClause", func(t *testing.T) {
 		scoped := func() *OrmBuilder {
 			return newRelQueryWith(t, &c1Comment{}).
-				ApplyScope("empty_morph", func(sq contractsorm.Query) contractsorm.Query {
+				ApplyScope("empty_morph", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sq.WhereHasMorph("Commentable", []any{"nonexistent"})
 				}).(*OrmBuilder)
 		}
@@ -351,7 +351,7 @@ func TestFinding4And5_SelfReferentialMorphAndExistenceAlias(t *testing.T) {
 		selfJoinAliasCount.Store(0)
 		q := newRelQueryWith(t, &remSelfComment{}).
 			WithTrashed().
-			WhereHasMorph("Commentable", []any{&remSelfComment{}, &c1Post{}}, func(sq contractsorm.Query, _ string) contractsorm.Query {
+			WhereHasMorph("Commentable", []any{&remSelfComment{}, &c1Post{}}, func(sq contractsorm.EngineQuery, _ string) contractsorm.EngineQuery {
 				return sq.Where("id", ">", 0)
 			}).(*OrmBuilder)
 
@@ -382,7 +382,7 @@ func TestFinding4And5_SelfReferentialMorphAndExistenceAlias(t *testing.T) {
 		q, rec := newRecordingRelQuery(t, &remSelfComment{})
 		rec.returnRows(`distinct "commentable_type"`, []string{"commentable_type"}, []driver.Value{"c1_posts"})
 
-		built := q.WithTrashed().WhereHas("ParentComment", func(sq contractsorm.Query) contractsorm.Query {
+		built := q.WithTrashed().WhereHas("ParentComment", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.
 				WhereHasMorph("Commentable", []any{&c1Post{}}).
 				DoesntHave("Commentable")
@@ -484,7 +484,7 @@ func TestFinding9_OnlyTrashedAndApplySoftDeletingScopeResetWithTrashedOnDelete(t
 
 	qMounted := newRelQueryWith(t, &remPost{}).
 		WithTrashed().
-		ApplyScope(contractsorm.SoftDeletingScope, func(sq contractsorm.Query) contractsorm.Query {
+		ApplyScope(contractsorm.SoftDeletingScope, func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.WhereNull("rem_posts.deleted_at")
 		}).
 		Where("id", 1).(*OrmBuilder)
@@ -511,7 +511,7 @@ func TestFinding11_OnQueryOfManyInstallsTableStarBeforeSelectSubCallback(t *test
 
 	entries, err := relations.ParseEagerLoad([]any{
 		"LatestPost",
-		func(sq contractsorm.Query) contractsorm.Query {
+		func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.SelectSub("select 2", "extra")
 		},
 	})
@@ -710,8 +710,8 @@ func TestFinding16_MergeMountedScopesPreservesRemountTailOrder(t *testing.T) {
 	q := newRelQueryWith(t, &remScopedOrderUser{})
 
 	t.Run("WhereHas callback RemoveScope('a').ApplyScope('a', ...) runs after 'b'", func(t *testing.T) {
-		built := q.Clone().WhereHas("Posts", func(sq contractsorm.Query) contractsorm.Query {
-			return sq.RemoveScope("a").ApplyScope("a", func(inner contractsorm.Query) contractsorm.Query {
+		built := q.Clone().WhereHas("Posts", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return sq.RemoveScope("a").ApplyScope("a", func(inner contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return inner.Where("a_remounted", 9)
 			})
 		}).(*OrmBuilder)
@@ -723,8 +723,8 @@ func TestFinding16_MergeMountedScopesPreservesRemountTailOrder(t *testing.T) {
 	})
 
 	t.Run("WhereHas callback ApplyScope('a', ...) without RemoveScope replaces in place before 'b'", func(t *testing.T) {
-		built := q.Clone().WhereHas("Posts", func(sq contractsorm.Query) contractsorm.Query {
-			return sq.ApplyScope("a", func(inner contractsorm.Query) contractsorm.Query {
+		built := q.Clone().WhereHas("Posts", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return sq.ApplyScope("a", func(inner contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return inner.Where("a_replaced", 9)
 			})
 		}).(*OrmBuilder)
@@ -755,8 +755,8 @@ func TestFinding17_MountedScopeReturningExternalQueryDoesNotMutateExternalHandle
 
 	outer := newRelQueryWith(t, &relUser{}).
 		Where("seed", 0).
-		ApplyScope("s1", func(_ contractsorm.Query) contractsorm.Query { return other }).
-		ApplyScope("s2", func(sq contractsorm.Query) contractsorm.Query { return sq.Where("c", 3) }).(*OrmBuilder)
+		ApplyScope("s1", func(_ contractsorm.EngineQuery) contractsorm.EngineQuery { return other }).
+		ApplyScope("s2", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery { return sq.Where("c", 3) }).(*OrmBuilder)
 
 	outerSQL, outerBindings, err := outer.compileSelect()
 	require.NoError(t, err)
@@ -778,7 +778,7 @@ func TestFinding17_MountedScopeReturningExternalQueryDoesNotMutateExternalHandle
 func TestFinding19_OrmWhereClosureReturningExternalBuilderIsIsolated(t *testing.T) {
 	shared := newRelQueryWith(t, &relUser{}).Where("status", "active").(*OrmBuilder)
 	outer := newRelQueryWith(t, &relUser{}).
-		Where(func(contractsorm.Query) contractsorm.Query { return shared }).(*OrmBuilder)
+		Where(func(contractsorm.EngineQuery) contractsorm.EngineQuery { return shared }).(*OrmBuilder)
 
 	// Mutate shared after embedding it into outer.
 	shared.Where("role", "admin")
@@ -793,7 +793,7 @@ func TestFinding20_OrmSelectSubShortCircuitsOnPriorErrorAndHandlesNilGrammarBuil
 	called := false
 	q := newRelQueryWith(t, &relUser{}).
 		WhereIn("id", "not-a-slice").
-		SelectSub(func(sq contractsorm.Query) contractsorm.Query {
+		SelectSub(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			called = true
 			return sq.Table("rel_posts").Select("id")
 		}, "x").(*OrmBuilder)
@@ -829,7 +829,7 @@ func TestFinding21_UninitializedOrmBuilderSubqueryAndNestedWhereDoNotPanic(t *te
 		{
 			name: "Where nested closure",
 			build: func() *OrmBuilder {
-				return newRelQueryWith(t, &relUser{}).Where(func(contractsorm.Query) contractsorm.Query {
+				return newRelQueryWith(t, &relUser{}).Where(func(contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return &OrmBuilder{}
 				}).(*OrmBuilder)
 			},
@@ -838,7 +838,7 @@ func TestFinding21_UninitializedOrmBuilderSubqueryAndNestedWhereDoNotPanic(t *te
 			name: "Array tuple nested closure",
 			build: func() *OrmBuilder {
 				return newRelQueryWith(t, &relUser{}).Where([]any{
-					[]any{func(contractsorm.Query) contractsorm.Query { return &OrmBuilder{} }},
+					[]any{func(contractsorm.EngineQuery) contractsorm.EngineQuery { return &OrmBuilder{} }},
 				}).(*OrmBuilder)
 			},
 		},

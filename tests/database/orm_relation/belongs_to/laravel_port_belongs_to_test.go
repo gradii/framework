@@ -19,7 +19,7 @@ import (
 // Mockery, so the ports fall into three groups:
 //
 //   - The real FK writes — associate by model, associate by id, dissociate — run against the
-//     harness sqlite database through Query.Relation(parent, "Owner"), the Go relation writer.
+//     harness sqlite database through tx.BelongsTo(parent, "Owner"), the Go relation builder.
 //   - testModelsAreProperlyMatchedToParents becomes an eager load: the corpus's four parents and
 //     four results turn into rows, and With("Owner") runs the match by dictionary key.
 //   - PHP-only mock-interaction tests (BackedEnum key casting in addEagerConstraints and
@@ -31,7 +31,7 @@ import (
 //     fill it, and a matched row still wins. Pinned by execution with the oracle
 //     (.claude/laravel-oracle/oracle.php, illuminate/database v12.55.1): withDefault()->getResults()
 //     yields a fresh instance with attributes [] and exists false; the dynamic and array forms fill
-//     it; a query hit returns the real row; `$parent->relation()->first()` — the Go Related() query —
+//     it; a query hit returns the real row; `$parent->relation()->first()` — the Go BelongsTo() query —
 //     ignores the default.
 //
 // Every SQL string this file cites was measured with the oracle (.claude/laravel-oracle/oracle.php
@@ -210,10 +210,10 @@ func (belongsToNonIncrementingParent) Relations() map[string]contractsorm.Relati
 
 // belongsToSchema is the schema getRelation() implies for the writer tests: the related relation
 // table and a parent table carrying the nullable foreign_key.
-func belongsToSchema(t *testing.T, query contractsorm.Query) {
+func belongsToSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table relation (id integer primary key autoincrement, name varchar not null)`,
 		`create table parents (id integer primary key autoincrement, foreign_key integer null)`,
 	)
@@ -221,23 +221,23 @@ func belongsToSchema(t *testing.T, query contractsorm.Query) {
 
 // belongsToMatchSchema is the schema for the match port: the same relation table plus the
 // text-keyed parent table.
-func belongsToMatchSchema(t *testing.T, query contractsorm.Query) {
+func belongsToMatchSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table relation (id integer primary key autoincrement, name varchar not null)`,
 		`create table match_parents (id integer primary key autoincrement, foreign_key varchar not null)`,
 	)
 }
 
 // belongsToSeedOwners creates the two related rows the writer tests associate between.
-func belongsToSeedOwners(t *testing.T, query contractsorm.Query) (belongsToRelation, belongsToRelation) {
+func belongsToSeedOwners(t *testing.T, tx *contractsorm.Tx) (belongsToRelation, belongsToRelation) {
 	t.Helper()
 
 	owner1 := belongsToRelation{ID: 1, Name: "first"}
 	owner2 := belongsToRelation{ID: 2, Name: "second"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&owner1))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&owner2))
+	require.NoError(t, tx.Query[belongsToRelation]().Create(&owner1))
+	require.NoError(t, tx.Query[belongsToRelation]().Create(&owner2))
 
 	return owner1, owner2
 }
@@ -245,18 +245,18 @@ func belongsToSeedOwners(t *testing.T, query contractsorm.Query) (belongsToRelat
 // --- ports of the corpus -----------------------------------------------------
 
 func TestBelongsTo_BelongsToWithDefault(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
-	owner1, _ := belongsToSeedOwners(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
+	owner1, _ := belongsToSeedOwners(t, tx)
 
 	// Laravel: $relation->withDefault(); the mocked builder's first() returns null; getResults()
 	// must return the related model's newInstance(). Oracle (foreign key pointing at no row): the
 	// default is a fresh instance of the related model — attributes [], exists false — with
 	// nothing set.
 	missingParent := belongsToDefaultParent{ID: 1, ForeignKey: 99}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&missingParent))
+	require.NoError(t, tx.Query[belongsToDefaultParent]().Create(&missingParent))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&missingParent, "Owner"))
+	require.NoError(t, tx.Query[belongsToDefaultParent]().Load(&missingParent, "Owner"))
 	require.NotNil(t, missingParent.Owner, "a missing owner must load the default instance")
 	assert.Zero(t, missingParent.Owner.ID)
 	assert.Empty(t, missingParent.Owner.Name)
@@ -265,26 +265,26 @@ func TestBelongsTo_BelongsToWithDefault(t *testing.T) {
 	// default without consulting the related table at all — the port's zero foreign key takes the
 	// same short-circuit.
 	nullParent := belongsToDefaultParent{ID: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&nullParent))
+	require.NoError(t, tx.Query[belongsToDefaultParent]().Create(&nullParent))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&nullParent, "Owner"))
+	require.NoError(t, tx.Query[belongsToDefaultParent]().Load(&nullParent, "Owner"))
 	require.NotNil(t, nullParent.Owner)
 	assert.Zero(t, nullParent.Owner.ID)
 
 	// Oracle (existing row): the query result wins over the default — initRelation seeds the
 	// default on every parent and match overwrites the matched ones.
 	linkedParent := belongsToDefaultParent{ID: 3, ForeignKey: owner1.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&linkedParent))
+	require.NoError(t, tx.Query[belongsToDefaultParent]().Create(&linkedParent))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&linkedParent, "Owner"))
+	require.NoError(t, tx.Query[belongsToDefaultParent]().Load(&linkedParent, "Owner"))
 	require.NotNil(t, linkedParent.Owner)
 	assert.Equal(t, owner1.ID, linkedParent.Owner.ID)
 	assert.Equal(t, "first", linkedParent.Owner.Name)
 
 	// Oracle (eager): the same merge as Laravel's eager load — every parent is seeded with the
 	// default before the query and match overwrites the ones it answered.
-	found := []belongsToDefaultParent{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToDefaultParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	found, err := tx.Query[belongsToDefaultParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 3)
 	require.NotNil(t, found[0].Owner)
 	assert.Zero(t, found[0].Owner.ID, "the parent whose key answered nothing keeps the default")
@@ -293,42 +293,42 @@ func TestBelongsTo_BelongsToWithDefault(t *testing.T) {
 }
 
 func TestBelongsTo_BelongsToWithDynamicDefault(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
 
 	// Laravel: withDefault(function ($newModel) { $newModel->username = 'taylor'; }); getResults()
 	// returns the new model carrying the callback's attribute. Oracle: the closure fills the fresh
 	// instance — {"name":"taylor"} on the port's related model — and its nil return keeps it.
 	parent := belongsToClosureDefaultParent{ID: 1, ForeignKey: 99}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+	require.NoError(t, tx.Query[belongsToClosureDefaultParent]().Create(&parent))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&parent, "Owner"))
+	require.NoError(t, tx.Query[belongsToClosureDefaultParent]().Load(&parent, "Owner"))
 	require.NotNil(t, parent.Owner)
 	assert.Equal(t, "taylor", parent.Owner.Name)
 	assert.Zero(t, parent.Owner.ID)
 }
 
 func TestBelongsTo_BelongsToWithArrayDefault(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
 
 	// Laravel: withDefault(['username' => 'taylor']); getResults() force-fills the new model.
 	// Oracle: the array default fills the fresh instance — {"name":"taylor"} here.
 	parent := belongsToArrayDefaultParent{ID: 1, ForeignKey: 99}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+	require.NoError(t, tx.Query[belongsToArrayDefaultParent]().Create(&parent))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&parent, "Owner"))
+	require.NoError(t, tx.Query[belongsToArrayDefaultParent]().Load(&parent, "Owner"))
 	require.NotNil(t, parent.Owner)
 	assert.Equal(t, "taylor", parent.Owner.Name)
 	assert.Zero(t, parent.Owner.ID)
 }
 
 func TestBelongsTo_EagerConstraintsAreProperlyAdded(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
 
-	owner1, owner2 := belongsToSeedOwners(t, query)
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToRelation{ID: 3, Name: "unreferenced"}))
+	owner1, owner2 := belongsToSeedOwners(t, tx)
+	require.NoError(t, tx.Query[belongsToRelation]().Create(&belongsToRelation{ID: 3, Name: "unreferenced"}))
 
 	// Laravel's addEagerConstraints collects the parents' distinct non-null foreign keys — two
 	// parents sharing owner1, one pointing at owner2, and one carrying a NULL foreign key — into
@@ -336,18 +336,16 @@ func TestBelongsTo_EagerConstraintsAreProperlyAdded(t *testing.T) {
 	fk1 := owner1.ID
 	fk2 := owner2.ID
 	for i, fk := range []*uint64{&fk1, &fk1, &fk2, nil} {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{
+		require.NoError(t, tx.Query[belongsToParent]().Create(&belongsToParent{
 			ID:         uint64(i + 1),
 			ForeignKey: fk,
 		}))
 	}
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	var found []belongsToParent
-	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	found, err := tx.WithContext(ctx).Query[belongsToParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 4)
 
 	logs := databasedb.GetQueryLog(ctx)
@@ -370,31 +368,29 @@ func TestBelongsTo_EagerConstraintsAreProperlyAdded(t *testing.T) {
 }
 
 func TestBelongsTo_IdsInEagerConstraintsCanBeZero(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
 
 	// Seed an id=0 related row alongside id=1 so an integer 0 foreign key can match a real owner.
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToRelation{}).Create(map[string]any{
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&belongsToRelation{}).Create(map[string]any{
 		"id":   uint64(0),
 		"name": "zero",
 	}))
 	owner1 := belongsToRelation{ID: 1, Name: "first"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&owner1))
+	require.NoError(t, tx.Query[belongsToRelation]().Create(&owner1))
 
 	// Laravel: a non-null integer 0 foreign key stays in the eager key list ([0, 1]), whereas a
 	// NULL foreign key is excluded and never matches id=0.
 	fk0 := uint64(0)
 	fk1 := uint64(1)
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 1, ForeignKey: &fk0}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 2, ForeignKey: &fk1}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 3, ForeignKey: nil}))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&belongsToParent{ID: 1, ForeignKey: &fk0}))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&belongsToParent{ID: 2, ForeignKey: &fk1}))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&belongsToParent{ID: 3, ForeignKey: nil}))
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	var found []belongsToParent
-	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	found, err := tx.WithContext(ctx).Query[belongsToParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 3)
 
 	logs := databasedb.GetQueryLog(ctx)
@@ -413,8 +409,8 @@ func TestBelongsTo_IdsInEagerConstraintsCanBeZero(t *testing.T) {
 }
 
 func TestBelongsTo_ModelsAreProperlyMatchedToParents(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToMatchSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToMatchSchema(t, tx)
 
 	// The corpus's four results: ids 1, 2, 3, and a Bar enum whose value is 5 (result4's id cast).
 	// Oracle (match over the corpus fixtures): model0 -> 1, model1 -> 2, model2 -> 3, model3 ->
@@ -425,7 +421,7 @@ func TestBelongsTo_ModelsAreProperlyMatchedToParents(t *testing.T) {
 		{ID: 3, Name: "three"},
 		{ID: 5, Name: "five"},
 	} {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&row))
+		require.NoError(t, tx.Query[belongsToRelation]().Create(&row))
 	}
 
 	// The corpus's four parents: foreign keys 1, 2, an object whose __toString is '3', and 5. The
@@ -433,15 +429,15 @@ func TestBelongsTo_ModelsAreProperlyMatchedToParents(t *testing.T) {
 	// owner key through dictKey, which is the same textual comparison PHP's dictionary performs
 	// via getDictionaryKey (__toString) and enum_value (the cast).
 	for i, fk := range []string{"1", "2", "3", "5"} {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToMatchParent{ID: uint64(i + 1), ForeignKey: fk}))
+		require.NoError(t, tx.Query[belongsToMatchParent]().Create(&belongsToMatchParent{ID: uint64(i + 1), ForeignKey: fk}))
 	}
 
 	// Laravel: $relation->match($models, new Collection($results), 'foo'); the Go counterpart is
 	// the eager load, whose match step pairs each result to its parent by dictionary key. The port
 	// reads through Get: First with an eager load would leave its single-row cursor open while the
 	// eager query runs, against the harness's one-connection pool.
-	found := []belongsToMatchParent{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToMatchParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	found, err := tx.Query[belongsToMatchParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 4)
 
 	// assertEquals(1, $models[0]->foo->getAttribute('id'))
@@ -465,14 +461,14 @@ func TestBelongsTo_ModelsAreProperlyMatchedToParents(t *testing.T) {
 }
 
 func TestBelongsTo_AssociateMethodSetsForeignKeyOnModel(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
 
-	_, owner2 := belongsToSeedOwners(t, query)
+	_, owner2 := belongsToSeedOwners(t, tx)
 
 	fk := uint64(1)
 	parent := belongsToParent{ID: 1, ForeignKey: &fk}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&parent))
 
 	// Laravel: $relation->associate($associate) — the mocked parent expects
 	// setAttribute('foreign_key', 1) and setRelation('relation', $associate). The Go writer sets
@@ -480,64 +476,61 @@ func TestBelongsTo_AssociateMethodSetsForeignKeyOnModel(t *testing.T) {
 	// it persists the parent immediately (probe: the row reads foreign_key 2 after the call),
 	// where Laravel's associate only mutates the in-memory model until save(); and it does not
 	// cache the owner on the model, so the setRelation half has no counterpart.
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&parent, "Owner").Associate(&owner2))
+	require.NoError(t, tx.BelongsTo[belongsToRelation](&parent, "Owner").Associate(&owner2))
 	require.NotNil(t, parent.ForeignKey)
 	assert.Equal(t, uint64(2), *parent.ForeignKey)
 }
 
 func TestBelongsTo_DissociateMethodUnsetsForeignKeyOnModel(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
-	belongsToSeedOwners(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
+	belongsToSeedOwners(t, tx)
 
 	fk := uint64(1)
 	parent := belongsToParent{ID: 1, ForeignKey: &fk}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&parent))
 
 	// Laravel: dissociate() sets the foreign_key attribute to null and the relation to null (both
 	// mocked). The Go writer clears the FK to nil on the nullable column — probe: the field is nil
 	// and the persisted row's foreign_key is NULL — and, as with associate, persists the parent
 	// and manages no relation field, so the setRelation(null) half has no counterpart.
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&parent, "Owner").Dissociate())
+	require.NoError(t, tx.BelongsTo[belongsToRelation](&parent, "Owner").Dissociate())
 	assert.Nil(t, parent.ForeignKey)
 }
 
 func TestBelongsTo_AssociateMethodSetsForeignKeyOnModelById(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
-	belongsToSeedOwners(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
+	belongsToSeedOwners(t, tx)
 
 	fk := uint64(2)
 	parent := belongsToParent{ID: 1, ForeignKey: &fk}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&parent))
 
 	// Laravel: associate(1) — the id form — sets foreign_key to 1 and always unsets the relation
 	// cache, regardless of dirtiness (isDirty is never consulted). The Go writer takes a related
-	// instance, not a bare id (probe: Associate(2) and Associate(uint64(2)) return "Related:
-	// parent must be a non-nil pointer to a struct"), so a key-only instance drives the same FK
-	// write; the parent's relation field stays nil, which is the end state the by-id form leaves.
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&parent, "Owner").Associate(&belongsToRelation{ID: 1}))
+	// instance, not a bare id, so a key-only instance drives the same FK write; the parent's
+	// relation field stays nil, which is the end state the by-id form leaves.
+	require.NoError(t, tx.BelongsTo[belongsToRelation](&parent, "Owner").Associate(&belongsToRelation{ID: 1}))
 	require.NotNil(t, parent.ForeignKey)
 	assert.Equal(t, uint64(1), *parent.ForeignKey)
 	assert.Nil(t, parent.Owner)
 }
 
 func TestBelongsTo_DefaultEagerConstraintsWhenIncrementing(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToSchema(t, query)
-	belongsToSeedOwners(t, query)
+	tx := newRelationQuery(t)
+	belongsToSchema(t, tx)
+	belongsToSeedOwners(t, tx)
 
 	// Two parents with NULL foreign keys against an incrementing integer-keyed related model:
 	// eager loading executes no invalid/unmatched related hit and leaves every Owner nil.
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 1, ForeignKey: nil}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToParent{ID: 2, ForeignKey: nil}))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&belongsToParent{ID: 1, ForeignKey: nil}))
+	require.NoError(t, tx.Query[belongsToParent]().Create(&belongsToParent{ID: 2, ForeignKey: nil}))
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	var found []belongsToParent
-	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	found, err := tx.WithContext(ctx).Query[belongsToParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 2)
 	assert.Nil(t, found[0].Owner)
 	assert.Nil(t, found[1].Owner)
@@ -547,40 +540,34 @@ func TestBelongsTo_DefaultEagerConstraintsWhenIncrementing(t *testing.T) {
 }
 
 func TestBelongsTo_DefaultEagerConstraintsWhenIncrementingAndNonIntKeyType(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table string_relation (id varchar primary key, name varchar not null)`,
 		`create table string_fk_parents (id integer primary key autoincrement, foreign_key varchar null)`,
 	)
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToStringOwnerRelation{ID: "rel-1", Name: "first"}))
+	require.NoError(t, tx.Query[belongsToStringOwnerRelation]().Create(&belongsToStringOwnerRelation{ID: "rel-1", Name: "first"}))
 
 	// Nullable *string FKs (all NULL) against a string-keyed related model.
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNullableStringFkParent{ID: 1, ForeignKey: nil}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNullableStringFkParent{ID: 2, ForeignKey: nil}))
+	require.NoError(t, tx.Query[belongsToNullableStringFkParent]().Create(&belongsToNullableStringFkParent{ID: 1, ForeignKey: nil}))
+	require.NoError(t, tx.Query[belongsToNullableStringFkParent]().Create(&belongsToNullableStringFkParent{ID: 2, ForeignKey: nil}))
 
 	ctxNull := databasedb.EnableQueryLog(context.Background())
-	withCtxNull, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
-
-	var nullFound []belongsToNullableStringFkParent
-	require.NoError(t, withCtxNull.WithContext(ctxNull).Model(&belongsToNullableStringFkParent{}).With("Owner").OrderBy("id", "asc").Get(&nullFound))
+	nullFound, err := tx.WithContext(ctxNull).Query[belongsToNullableStringFkParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, nullFound, 2)
 	assert.Nil(t, nullFound[0].Owner)
 	assert.Nil(t, nullFound[1].Owner)
 	require.Len(t, databasedb.GetQueryLog(ctxNull), 1)
 
 	// Value-typed string FKs carrying empty "" values against the same string-keyed related model.
-	_, err := cloneRelationQuery(t, query).Exec(`delete from string_fk_parents`)
+	_, err = tx.Exec(`delete from string_fk_parents`)
 	require.NoError(t, err)
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToEmptyStringFkParent{}).Create(map[string]any{"id": 1, "foreign_key": ""}))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToEmptyStringFkParent{}).Create(map[string]any{"id": 2, "foreign_key": ""}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&belongsToEmptyStringFkParent{}).Create(map[string]any{"id": 1, "foreign_key": ""}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&belongsToEmptyStringFkParent{}).Create(map[string]any{"id": 2, "foreign_key": ""}))
 
 	ctxEmpty := databasedb.EnableQueryLog(context.Background())
-	withCtxEmpty, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
-
-	var emptyFound []belongsToEmptyStringFkParent
-	require.NoError(t, withCtxEmpty.WithContext(ctxEmpty).Model(&belongsToEmptyStringFkParent{}).With("Owner").OrderBy("id", "asc").Get(&emptyFound))
+	emptyFound, err := tx.WithContext(ctxEmpty).Query[belongsToEmptyStringFkParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, emptyFound, 2)
 	assert.Nil(t, emptyFound[0].Owner)
 	assert.Nil(t, emptyFound[1].Owner)
@@ -588,23 +575,21 @@ func TestBelongsTo_DefaultEagerConstraintsWhenIncrementingAndNonIntKeyType(t *te
 }
 
 func TestBelongsTo_DefaultEagerConstraintsWhenNotIncrementing(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table non_inc_relation (id integer primary key, name varchar not null)`,
 		`create table parents (id integer primary key autoincrement, foreign_key integer null)`,
 	)
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNonIncrementingRelation{ID: 10, Name: "ten"}))
+	require.NoError(t, tx.Query[belongsToNonIncrementingRelation]().Create(&belongsToNonIncrementingRelation{ID: 10, Name: "ten"}))
 
 	// All-null foreign keys against a non-incrementing related model.
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNonIncrementingParent{ID: 1, ForeignKey: nil}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToNonIncrementingParent{ID: 2, ForeignKey: nil}))
+	require.NoError(t, tx.Query[belongsToNonIncrementingParent]().Create(&belongsToNonIncrementingParent{ID: 1, ForeignKey: nil}))
+	require.NoError(t, tx.Query[belongsToNonIncrementingParent]().Create(&belongsToNonIncrementingParent{ID: 2, ForeignKey: nil}))
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
 
-	var found []belongsToNonIncrementingParent
-	require.NoError(t, withContext.WithContext(ctx).Model(&belongsToNonIncrementingParent{}).With("Owner").OrderBy("id", "asc").Get(&found))
+	found, err := tx.WithContext(ctx).Query[belongsToNonIncrementingParent]().With("Owner").OrderBy("id", "asc").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 2)
 	assert.Nil(t, found[0].Owner)
 	assert.Nil(t, found[1].Owner)
@@ -690,101 +675,101 @@ func (belongsToOtherConnRelation) TableName() string  { return "relation" }
 func (belongsToOtherConnRelation) Connection() string { return "relation.two" }
 
 func TestBelongsTo_IsNotNull(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: assertFalse($relation->is(null)) — a null model never matches, and the related
 	// connection is never consulted (oracle: bt is(null) false).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.False(t, rel.Is(nil))
 }
 
 func TestBelongsTo_IsModel(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is true when the parent key equals the model's key (string-coerced) and
 	// the related table and connection names both equal the model's (oracle: bt conn is(conn id 1)
 	// true).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.True(t, rel.Is(&belongsToConnectedRelation{ID: 1}))
 }
 
 func TestBelongsTo_IsModelWithIntegerParentKey(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is true when the parent key is the integer 1 and the model's key the
 	// string '1' — compareKeys casts to int when either side is an int (oracle: bt is(id "1")
 	// true).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.True(t, rel.Is(&belongsToStringKeyRelation{ID: "1"}))
 }
 
 func TestBelongsTo_IsModelWithIntegerRelatedKey(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is true when the parent key is the string '1' and the model's key the
 	// integer 1 (oracle: bt str-fk is(id 1) true).
-	rel := cloneRelationQuery(t, query).Related(&belongsToStringFkParent{ID: 1, ForeignKey: "1"}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToStringFkParent{ID: 1, ForeignKey: "1"}, "Owner").(contractsorm.BelongsToRelation)
 	assert.True(t, rel.Is(&belongsToConnectedRelation{ID: 1}))
 }
 
 func TestBelongsTo_IsModelWithIntegerKeys(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is true with integer keys on both sides (oracle: bt is(id 1) true).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.True(t, rel.Is(&belongsToConnectedRelation{ID: 1}))
 }
 
 func TestBelongsTo_IsNotModelWithNullParentKey(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is false when the parent's foreign key is null — compareKeys treats an
 	// empty key as no match (oracle: bt null-fk is(id 1) false).
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1}, "Owner").(contractsorm.BelongsToRelation)
 	assert.False(t, rel.Is(&belongsToConnectedRelation{ID: 1}))
 }
 
 func TestBelongsTo_IsNotModelWithNullRelatedKey(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is false when the model's key is null. The Go key is value-typed, so
 	// the zero takes the empty-key reading compareKeys gives the PHP null (oracle: bt is(id null)
 	// false).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.False(t, rel.Is(&belongsToConnectedRelation{}))
 }
 
 func TestBelongsTo_IsNotModelWithAnotherKey(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is false when the parent key ('foreign.value') and the model's key
 	// ('foreign.value.two') differ (oracle: bt is(id 2) false).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.False(t, rel.Is(&belongsToConnectedRelation{ID: 2}))
 }
 
 func TestBelongsTo_IsNotModelWithAnotherTable(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is false when the keys are equal but the model's table differs (oracle:
 	// bt is(other table id 1) false).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.False(t, rel.Is(&belongsToOtherTableRelation{ID: 1}))
 }
 
 func TestBelongsTo_IsNotModelWithAnotherConnection(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: is($model) is false when the keys and tables are equal but the model's connection
 	// differs (oracle: bt is(other conn id 1) false).
 	fk := uint64(1)
-	rel := cloneRelationQuery(t, query).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
+	rel := cloneEngineQuery(t, tx).Related(&belongsToConnectedParent{ID: 1, ForeignKey: &fk}, "Owner").(contractsorm.BelongsToRelation)
 	assert.False(t, rel.Is(&belongsToOtherConnRelation{ID: 1}))
 }

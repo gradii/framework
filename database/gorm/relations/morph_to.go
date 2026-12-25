@@ -70,6 +70,14 @@ func (m *morphToRelationQuery) MorphOwnerKey() string {
 	return m.info.MorphOwnerKey
 }
 
+// WithDefault overrides the promoted BelongsTo method so chaining preserves the concrete
+// *morphToRelationQuery leaf rather than returning the value-embedded belongsToRelationQuery.
+func (m *morphToRelationQuery) WithDefault(value any) contractsorm.BelongsToRelation {
+	m.setWithDefault(value)
+
+	return m
+}
+
 // Compile assertion: the leaf is the declared morph contract's implementation — only the morph
 // leaves satisfy the declared morph interfaces (see contracts/database/orm/relation_query.go);
 // the shared non-morph leaves narrow through the plain aliases only.

@@ -36,7 +36,7 @@ type TestQuery struct {
 	config config.Config
 	db     contractsdb.DB
 	driver contractsdriver.Driver
-	query  orm.Query
+	query  orm.EngineQuery
 }
 
 func NewTestQuery(ctx context.Context, driver contractsdriver.Driver, config config.Config, connection string) (*TestQuery, error) {
@@ -118,14 +118,24 @@ func (r *TestQuery) MockConfig() *mocksconfig.Config {
 	return r.config.(*mocksconfig.Config)
 }
 
-// Query returns a new query builder instance, the way Orm.Query() does: a suite that keeps one
-// handle and chains Model / Where per subtest must not accumulate on the handle it kept.
-func (r *TestQuery) Query() orm.Query {
+// EngineQuery returns a new engine query builder instance, cloning r.query so suites chaining
+// clauses per subtest do not accumulate state on the shared fixture handle.
+func (r *TestQuery) EngineQuery() orm.EngineQuery {
 	if cloner, ok := r.query.(orm.QueryWithClone); ok {
 		return cloner.Clone()
 	}
 
 	return r.query
+}
+
+// Query returns a new strongly-typed Query[T] bound to model struct T, the way Orm.Query[T]() does.
+func (r *TestQuery) Query[T any]() orm.Query[T] {
+	return orm.FromQuery[T](r.EngineQuery())
+}
+
+// Tx returns a multi-model transaction/session handle wrapping a fresh EngineQuery clone.
+func (r *TestQuery) Tx() *orm.Tx {
+	return orm.NewTx(r.EngineQuery())
 }
 
 func (r *TestQuery) WithSchema(schema string) {

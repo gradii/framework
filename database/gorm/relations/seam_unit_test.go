@@ -21,7 +21,7 @@ type seamModel struct{ ID int }
 type seamFakeBuilder struct{ Builder }
 
 // seamFakeQuery is a plain Query implementation that is not a Builder.
-type seamFakeQuery struct{ contractsorm.Query }
+type seamFakeQuery struct{ contractsorm.EngineQuery }
 
 func TestIsValidParent_PointerToStructOnly(t *testing.T) {
 	var nilModel *seamModel

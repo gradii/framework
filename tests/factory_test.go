@@ -13,7 +13,7 @@ type FactoryTestSuite struct {
 	suite.Suite
 	factory   *factory.FactoryImpl
 	testQuery *TestQuery
-	query     ormcontract.Query
+	query     ormcontract.EngineQuery
 }
 
 func TestFactoryTestSuite(t *testing.T) {
@@ -27,7 +27,7 @@ func (s *FactoryTestSuite) SetupSuite() {
 
 // SetupTest takes a fresh query handle per test, so a fluent call in one test cannot reach the next.
 func (s *FactoryTestSuite) SetupTest() {
-	s.query = s.testQuery.Query()
+	s.query = s.testQuery.EngineQuery()
 	s.factory = factory.NewFactoryImpl(s.query)
 }
 

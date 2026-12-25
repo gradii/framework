@@ -12,11 +12,13 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
 	dbcontract "github.com/gradii/framework/contracts/database/db"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
 )
 
@@ -68,6 +70,9 @@ type RelationInfo struct {
 	ParentPrimaryKeyColumn string
 	RelatedTable           string
 	RelatedModel           any
+	// ResolvedMorphModel holds the per-row resolved target model sample for a MorphTo relation
+	// while keeping RelatedModel nil (Eloquent's MorphTo::getRelated contract).
+	ResolvedMorphModel any
 	// RelatedConnection is the related model's declared connection name ("" when it declares
 	// none) — the reference side of Eloquent's getConnectionName() comparison in Is. For MorphTo
 	// it names the resolved morph class.
@@ -161,13 +166,13 @@ type RelationInfo struct {
 // descriptor and run each write on a fresh session themselves. It is declared here so this
 // package never imports database/gorm.
 type Builder interface {
-	contractsorm.Query
+	contractsorm.EngineQuery
 
 	// GroupLimit sets the query builder's "group limit" — Query\Builder::groupLimit
 	// (Builder.php:3128), reached from the relation objects' limit() through
 	// Eloquent\Builder::__call when the parent does not exist: the select compiles as the
 	// row_number() over (partition by column) derived table bounded at value rows per group.
-	GroupLimit(value int, column string) contractsorm.Query
+	GroupLimit(value int, column string) contractsorm.EngineQuery
 	// UseLegacyGroupLimit reports whether the bound grammar compiles the group limit through
 	// the legacy rewrite (MySqlGrammar::useLegacyGroupLimit — MySQL before 8.0.11), the
 	// decision HasOneOrManyThrough::limit (:779-783) and BelongsToMany::limit (:1510-1514)
@@ -239,7 +244,7 @@ type Builder interface {
 	// declared connection name and the created-at / updated-at column names). PivotTouchOwners is
 	// AsPivot's touchOwners() call. FirePivotEvent dispatches one model event on the pivot when a
 	// handler is registered for the pivot's type.
-	NewPivotQuery(table string, connection string) (contractsorm.Query, error)
+	NewPivotQuery(table string, connection string) (contractsorm.EngineQuery, error)
 	ReadPivotParent(parent any) (PivotParentInfo, error)
 	PivotTouchOwners(pivot any) error
 	FirePivotEvent(name string, pivot any) error
@@ -336,10 +341,10 @@ type Builder interface {
 	RelationInfoOf(parent any, relation string) (RelationInfo, error)
 	// NewQuery builds the same query with no state of its own — fresh(), the session
 	// applyAssociate / applyDissociate / createOrFirstRelation persist through.
-	NewQuery() contractsorm.Query
+	NewQuery() contractsorm.EngineQuery
 	// WriteSession is the fresh session a relation write persists through, keeping the caller's
 	// event suppression — relationWriteSession(), what the Save / Create shells spawn.
-	WriteSession() contractsorm.Query
+	WriteSession() contractsorm.EngineQuery
 	// WithSavepoint runs scope directly outside a transaction and inside a savepoint within one —
 	// W8, withSavepointIfNeeded, Eloquent's Builder::withSavepointIfNeeded.
 	WithSavepoint(scope func() error) error
@@ -401,6 +406,13 @@ type Builder interface {
 // descriptor-driven column reads, table resolution, the single-row read and the WithDefault
 // builder. Every closure is bound, at wrap time, to the builder the object wraps.
 type Hooks struct {
+	// RebindHooks rebuilds the hook closures against a newly derived Builder when WithBuilder or
+	// preserveRelationWrapper replaces r.Builder.
+	RebindHooks func(Builder) Hooks
+	// BuilderError reports any deferred error already recorded on the wrapped builder.
+	BuilderError func() error
+	// GuardedRelation builds a base relation query carrying err on its underlying builder.
+	GuardedRelation func(err error, parent any, name string) contractsorm.RelationQuery
 	// ReadColumn reads the value of a DB column off the parent model. Builder.ColumnValue is its
 	// Builder-level twin (W2) for the free functions the write workers port into.
 	ReadColumn func(parent any, column string) (any, error)
@@ -410,7 +422,7 @@ type Hooks struct {
 	// the model declares none).
 	ModelTable func(model any) string
 	// FirstRow runs the query as a single-row read into dest, reporting whether a row was found.
-	FirstRow func(query contractsorm.Query, dest any) (bool, error)
+	FirstRow func(query contractsorm.EngineQuery, dest any) (bool, error)
 	// BuildDefault materialises a WithDefault value into the default related instance for a
 	// parent, reporting whether the value enables one. value is the relation's effective default —
 	// the declaration's option as seeded into the projection (RelationInfo.WithDefault), replaced
@@ -448,7 +460,7 @@ type Hooks struct {
 }
 
 // relationQuery is the core every relation object embeds: the builder it forwards to (the
-// contractsorm.Query INTERFACE, implemented at runtime by *gorm.OrmBuilder — embedding the
+// contractsorm.EngineQuery INTERFACE, implemented at runtime by *gorm.OrmBuilder — embedding the
 // interface promotes the whole builder method set), the plain-data descriptor projection, the
 // parent/name pair the writes resolve through and the gorm-bound hooks.
 type relationQuery struct {
@@ -462,11 +474,25 @@ type relationQuery struct {
 
 // UnwrapBuilder reports the builder this object forwards to — the hook database/gorm's
 // ormBuilderOf uses to recover the *OrmBuilder behind a relation object.
-func (r *relationQuery) UnwrapBuilder() contractsorm.Query { return r.Builder }
+func (r *relationQuery) UnwrapBuilder() contractsorm.EngineQuery { return r.Builder }
+
+// BuilderErr reports any deferred error recorded on the underlying builder.
+func (r *relationQuery) BuilderErr() error {
+	if r.hooks.BuilderError != nil {
+		if err := r.hooks.BuilderError(); err != nil {
+			return err
+		}
+	}
+	if eb, ok := r.Builder.(interface{ BuilderErr() error }); ok {
+		return eb.BuilderErr()
+	}
+
+	return nil
+}
 
 // GetQuery returns the underlying Eloquent query builder this relation wraps, mirroring Laravel's
 // Relation::getQuery().
-func (r *relationQuery) GetQuery() contractsorm.Query { return r.Builder }
+func (r *relationQuery) GetQuery() contractsorm.EngineQuery { return r.Builder }
 
 // GetParent gets the parent model instance the relation was resolved from.
 func (r *relationQuery) GetParent() any { return r.parent }
@@ -550,45 +576,195 @@ func (r *relationQuery) UpdatedAt() string {
 // kinds null key queries=0 with the default materialised. The raw Related().First() builder path
 // keeps ignoring the default, the way `$parent->relation()->first()` does.
 func (r *relationQuery) GetResults(dest any) error {
+	_, err := r.GetResultsFound(dest)
+
+	return err
+}
+
+// GetResultsFound runs GetResults and reports whether a row was populated (either from the
+// database or from a materialised WithDefault instance).
+func (r *relationQuery) GetResultsFound(dest any) (bool, error) {
+	if err := r.BuilderErr(); err != nil {
+		return false, err
+	}
+
 	if !r.info.Kind.singleResult() {
-		return r.Builder.Get(dest)
+		err := r.Builder.Get(dest)
+		return err == nil, err
 	}
 
 	if value, known, err := r.readParentKey(); err != nil {
-		return err
+		return false, err
 	} else if known && keyIsNull(value) {
-		return r.applyDefault(dest)
+		return r.applyDefaultFound(dest)
 	}
 
 	found, err := r.firstRow(dest)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if found {
-		return nil
+		return true, nil
 	}
 
-	return r.applyDefault(dest)
+	return r.applyDefaultFound(dest)
 }
 
-// applyDefault materialises the relation's WithDefault instance into dest when the effective
+// applyDefaultFound materialises the relation's WithDefault instance into dest when the effective
 // default enables one — Eloquent's getDefaultFor($parent) over the single slot the declaration
 // seeded and a call-time WithDefault call may have replaced. Nothing is assigned when the slot is
 // absent or yields no instance.
-func (r *relationQuery) applyDefault(dest any) error {
+func (r *relationQuery) applyDefaultFound(dest any) (bool, error) {
 	if r.hooks.BuildDefault == nil {
-		return nil
+		return false, nil
 	}
 
 	instance, ok, err := r.hooks.BuildDefault(r.info.WithDefault, r.parent)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if ok {
-		assignRelationDefault(dest, instance)
+	if ok && assignRelationDefault(dest, instance) {
+		return true, nil
 	}
 
-	return nil
+	return false, nil
+}
+
+// ValidateTypedRelation validates that this relation matches one of allowedKinds (when non-empty)
+// and that targetType is a struct matching the relation's target model type. On failure it returns
+// a guarded RelationQuery carrying the appropriate named error from errors/list.go and false.
+func (r *relationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return r.validateTypedRelation(r, allowedKinds, expectedLabel, targetType)
+}
+
+func (r *relationQuery) validateTypedRelation(self contractsorm.RelationQuery, allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	if targetType == nil || targetType.Kind() != reflect.Struct {
+		name := "<nil>"
+		if targetType != nil {
+			name = targetType.String()
+		}
+		return r.guardedWithError(errors.OrmQueryTypeMustBeStruct.Args(name)), false
+	}
+
+	if _, isBase := self.(*relationQuery); isBase {
+		if err := r.BuilderErr(); err != nil {
+			return r.guardedWithError(err), false
+		}
+	}
+
+	if len(allowedKinds) > 0 {
+		actual := r.contractRelationKind()
+		if !slices.Contains(allowedKinds, actual) {
+			return r.guardedWithError(errors.OrmRelationKindMismatch.Args(r.name, ModelTypeName(r.parent), string(actual), expectedLabel)), false
+		}
+	}
+
+	if r.info.Kind == KindMorphTo {
+		if err := r.BuilderErr(); err != nil {
+			return r.rewrapMorphToWithError(self, err)
+		}
+		related := r.GetRelated()
+		if related == nil {
+			related = r.info.ResolvedMorphModel
+		}
+		if related != nil {
+			relType := reflect.TypeOf(related)
+			for relType != nil && relType.Kind() == reflect.Pointer {
+				relType = relType.Elem()
+			}
+			if relType != nil && relType.Kind() == reflect.Struct && relType != targetType {
+				mismatchErr := errors.OrmRelationModelMismatch.Args(r.name, ModelTypeName(r.parent), relType.String(), targetType.String())
+				return r.rewrapMorphToWithError(self, mismatchErr)
+			}
+		} else if binder, ok := r.Builder.(interface {
+			WithTargetModel(reflect.Type) contractsorm.EngineQuery
+		}); ok {
+			next := binder.WithTargetModel(targetType)
+			if rewrapped, ok := preserveRelationWrapper(self, next).(contractsorm.RelationQuery); ok {
+				return rewrapped, true
+			}
+		}
+
+		return self, true
+	}
+
+	if err := r.BuilderErr(); err != nil {
+		return r.guardedWithError(err), false
+	}
+
+	related := r.GetRelated()
+	if related != nil {
+		relType := reflect.TypeOf(related)
+		for relType != nil && relType.Kind() == reflect.Pointer {
+			relType = relType.Elem()
+		}
+		if relType != nil && relType.Kind() == reflect.Struct && relType != targetType {
+			return r.guardedWithError(errors.OrmRelationModelMismatch.Args(r.name, ModelTypeName(r.parent), relType.String(), targetType.String())), false
+		}
+	}
+
+	return self, true
+}
+
+func (r *relationQuery) rewrapMorphToWithError(self contractsorm.RelationQuery, err error) (contractsorm.RelationQuery, bool) {
+	if r.hooks.GuardedRelation != nil {
+		if guarded := r.hooks.GuardedRelation(err, r.parent, r.name); guarded != nil {
+			if unwrapper, ok := guarded.(interface {
+				UnwrapBuilder() contractsorm.EngineQuery
+			}); ok {
+				if rewrapped, ok := preserveRelationWrapper(self, unwrapper.UnwrapBuilder()).(contractsorm.RelationQuery); ok {
+					return rewrapped, true
+				}
+			}
+		}
+	}
+	if m, ok := self.(*morphToRelationQuery); ok {
+		core := *m.relationQuery
+		core.hooks.BuilderError = func() error { return err }
+		return &morphToRelationQuery{belongsToRelationQuery{&core}}, true
+	}
+
+	return self, true
+}
+
+func (r *relationQuery) guardedWithError(err error) contractsorm.RelationQuery {
+	if r.hooks.GuardedRelation != nil {
+		if guarded := r.hooks.GuardedRelation(err, r.parent, r.name); guarded != nil {
+			return guarded
+		}
+	}
+
+	return r
+}
+
+func (r *relationQuery) contractRelationKind() contractsorm.RelationKind {
+	switch r.info.Kind {
+	case KindHasOne:
+		return contractsorm.KindHasOne
+	case KindHasMany:
+		return contractsorm.KindHasMany
+	case KindBelongsTo:
+		return contractsorm.KindBelongsTo
+	case KindMany2Many:
+		return contractsorm.KindMany2Many
+	case KindMorphOne:
+		return contractsorm.KindMorphOne
+	case KindMorphMany:
+		return contractsorm.KindMorphMany
+	case KindMorphTo:
+		return contractsorm.KindMorphTo
+	case KindMorphToMany:
+		if r.info.MorphInverse {
+			return contractsorm.KindMorphedByMany
+		}
+		return contractsorm.KindMorphToMany
+	case KindHasOneThrough:
+		return contractsorm.KindHasOneThrough
+	case KindHasManyThrough:
+		return contractsorm.KindHasManyThrough
+	default:
+		return ""
+	}
 }
 
 // setWithDefault replaces the relation's WithDefault slot — the one value Eloquent's
@@ -730,19 +906,23 @@ func (r *relationQuery) IsNot(model any) bool { return !r.Is(model) }
 // mirroring Relation::rawUpdate: the constrained update runs on an independent handle so dropping
 // the scopes never reaches the relation object's own builder.
 func (r *relationQuery) RawUpdate(attrs map[string]any) (*dbcontract.Result, error) {
+	if err := r.BuilderErr(); err != nil {
+		return nil, err
+	}
+
 	return removeAllScopesForWrite(r.cloneForWrite()).Update(attrs)
 }
 
 // queryWithRemoveAllScopes is the internal capability an OrmBuilder implements to clear every
 // mounted scope and suppress both built-in soft-delete predicates on a write copy without exposing
-// a wildcard removal API on contractsorm.Query.
+// a wildcard removal API on contractsorm.EngineQuery.
 type queryWithRemoveAllScopes interface {
-	RemoveAllScopes() contractsorm.Query
+	RemoveAllScopes() contractsorm.EngineQuery
 }
 
 // removeAllScopesForWrite clears mounted and built-in soft-delete scopes on q while keeping
 // explicit where, Scopes(...) and OnQuery clauses intact.
-func removeAllScopesForWrite(q contractsorm.Query) contractsorm.Query {
+func removeAllScopesForWrite(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 	if unscoper, ok := q.(queryWithRemoveAllScopes); ok {
 		return unscoper.RemoveAllScopes()
 	}
@@ -753,8 +933,8 @@ func removeAllScopesForWrite(q contractsorm.Query) contractsorm.Query {
 // cloneForWrite returns an independent handle of the object's builder when it carries the
 // QueryWithClone capability, so a write's scope changes cannot reach the builder the object
 // forwards to; a builder without the capability is used as it stands.
-func (r *relationQuery) cloneForWrite() contractsorm.Query {
-	var builder contractsorm.Query = r.Builder
+func (r *relationQuery) cloneForWrite() contractsorm.EngineQuery {
+	var builder contractsorm.EngineQuery = r.Builder
 	if cloner, ok := builder.(contractsorm.QueryWithClone); ok {
 		builder = cloner.Clone()
 	}
@@ -773,6 +953,10 @@ func (r *relationQuery) cloneForWrite() contractsorm.Query {
 // isIgnoringTouch check; a model declaring no updated-at column likewise). Every no-op reports a
 // zero-row result, never an error.
 func (r *relationQuery) Touch(column ...string) (*dbcontract.Result, error) {
+	if err := r.BuilderErr(); err != nil {
+		return nil, err
+	}
+
 	name := ""
 	if len(column) > 0 {
 		name = column[0]
@@ -955,7 +1139,7 @@ func lastColumnSegment(column string) string {
 // rebuild keeps the object's builder handle in step with a builder method's return value: builder
 // methods hand back the builder (usually the same instance, mutated in place), and a foreign
 // implementation could hand back a fresh copy.
-func (r *relationQuery) rebuild(query contractsorm.Query) {
+func (r *relationQuery) rebuild(query contractsorm.EngineQuery) {
 	if next, ok := query.(Builder); ok {
 		r.Builder = next
 	}
@@ -1316,36 +1500,41 @@ func derefValue(value any) any {
 }
 
 // assignRelationDefault installs the WithDefault instance a single-result read materialises on a
-// miss into dest — a pointer to the model, or to a model pointer.
-func assignRelationDefault(dest any, instance any) {
+// miss into dest — a pointer to the model, or to a model pointer — reporting whether the value was
+// assignable to dest.
+func assignRelationDefault(dest any, instance any) bool {
 	destValue := reflect.ValueOf(dest)
 	if !destValue.IsValid() || destValue.Kind() != reflect.Pointer || destValue.IsNil() {
-		return
+		return false
 	}
 
 	target := destValue.Elem()
 	instanceValue := reflect.ValueOf(instance)
 	if !instanceValue.IsValid() {
-		return
+		return false
 	}
 
 	if target.Kind() == reflect.Pointer {
 		if instanceValue.Type().AssignableTo(target.Type()) {
 			target.Set(instanceValue)
+			return true
 		}
 
-		return
+		return false
 	}
 
 	if instanceValue.Kind() == reflect.Pointer {
 		if instanceValue.IsNil() {
-			return
+			return false
 		}
 		instanceValue = instanceValue.Elem()
 	}
 	if instanceValue.Type().AssignableTo(target.Type()) {
 		target.Set(instanceValue)
+		return true
 	}
+
+	return false
 }
 
 // Wrap builds the relation object for the given descriptor projection: the per-kind leaf for the
@@ -1400,15 +1589,27 @@ func WrapBase(builder Builder, parent any, name string, hooks Hooks) contractsor
 	return &relationQuery{Builder: builder, parent: parent, name: name, hooks: hooks}
 }
 
+func rebindCoreBuilder(src *relationQuery, built Builder) *relationQuery {
+	core := *src
+	core.Builder = built
+	if core.hooks.RebindHooks != nil {
+		core.hooks = core.hooks.RebindHooks(built)
+	}
+
+	return &core
+}
+
 // preserveRelationWrapper keeps the RelationQuery wrapper around updated when a callback on a
 // wrapped relation returns the unwrapped inner Builder (for example `return q.Where(...)`),
 // mirroring Eloquent's ForwardsCalls::forwardDecoratedCallTo returning `$this` so subsequent
 // constraints in combineConstraints continue to see the concrete Relation instance.
-func preserveRelationWrapper(original contractsorm.Query, updated contractsorm.Query) contractsorm.Query {
+func preserveRelationWrapper(original contractsorm.EngineQuery, updated contractsorm.EngineQuery) contractsorm.EngineQuery {
 	if updated == nil {
 		return original
 	}
-	if _, alreadyWrapped := updated.(interface{ UnwrapBuilder() contractsorm.Query }); alreadyWrapped {
+	if _, alreadyWrapped := updated.(interface {
+		UnwrapBuilder() contractsorm.EngineQuery
+	}); alreadyWrapped {
 		return updated
 	}
 	built, ok := BuilderOf(updated)
@@ -1418,56 +1619,136 @@ func preserveRelationWrapper(original contractsorm.Query, updated contractsorm.Q
 
 	switch rel := original.(type) {
 	case *hasOneRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &hasOneRelationQuery{hasOneOrManyRelation{&core}}
+		return &hasOneRelationQuery{hasOneOrManyRelation{rebindCoreBuilder(rel.relationQuery, built)}}
 	case *morphOneRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &morphOneRelationQuery{morphOneOrManyRelation{hasOneOrManyRelation{&core}}}
+		return &morphOneRelationQuery{morphOneOrManyRelation{hasOneOrManyRelation{rebindCoreBuilder(rel.relationQuery, built)}}}
 	case *hasManyRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &hasManyRelationQuery{hasOneOrManyRelation{&core}}
+		return &hasManyRelationQuery{hasOneOrManyRelation{rebindCoreBuilder(rel.relationQuery, built)}}
 	case *morphManyRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &morphManyRelationQuery{morphOneOrManyRelation{hasOneOrManyRelation{&core}}}
+		return &morphManyRelationQuery{morphOneOrManyRelation{hasOneOrManyRelation{rebindCoreBuilder(rel.relationQuery, built)}}}
 	case *belongsToRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &belongsToRelationQuery{&core}
+		return &belongsToRelationQuery{rebindCoreBuilder(rel.relationQuery, built)}
 	case *morphToRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &morphToRelationQuery{belongsToRelationQuery{&core}}
+		return &morphToRelationQuery{belongsToRelationQuery{rebindCoreBuilder(rel.relationQuery, built)}}
 	case *belongsToManyRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
 		cp := *rel
-		cp.relationQuery = &core
+		cp.relationQuery = rebindCoreBuilder(rel.relationQuery, built)
+		cp.pivotColumns = slices.Clone(rel.pivotColumns)
+		cp.pivotValues = slices.Clone(rel.pivotValues)
+		cp.pivotWheres = slices.Clone(rel.pivotWheres)
+		cp.pivotWhereIns = slices.Clone(rel.pivotWhereIns)
+		cp.pivotWhereNulls = slices.Clone(rel.pivotWhereNulls)
 		return &cp
 	case *morphToManyRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
 		cp := *rel
-		cp.relationQuery = &core
+		cp.relationQuery = rebindCoreBuilder(rel.relationQuery, built)
+		cp.pivotColumns = slices.Clone(rel.pivotColumns)
+		cp.pivotValues = slices.Clone(rel.pivotValues)
+		cp.pivotWheres = slices.Clone(rel.pivotWheres)
+		cp.pivotWhereIns = slices.Clone(rel.pivotWhereIns)
+		cp.pivotWhereNulls = slices.Clone(rel.pivotWhereNulls)
 		return &cp
 	case *hasOneThroughRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &hasOneThroughRelationQuery{hasOneOrManyThroughRelation{&core}}
+		return &hasOneThroughRelationQuery{hasOneOrManyThroughRelation{rebindCoreBuilder(rel.relationQuery, built)}}
 	case *hasManyThroughRelationQuery:
-		core := *rel.relationQuery
-		core.Builder = built
-		return &hasManyThroughRelationQuery{hasOneOrManyThroughRelation{&core}}
+		return &hasManyThroughRelationQuery{hasOneOrManyThroughRelation{rebindCoreBuilder(rel.relationQuery, built)}}
 	case *relationQuery:
-		core := *rel
-		core.Builder = built
-		return &core
+		return rebindCoreBuilder(rel, built)
 	default:
 		return updated
 	}
+}
+
+func withRelationBuilder(self contractsorm.RelationQuery, next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	if wrapped, ok := preserveRelationWrapper(self, next).(contractsorm.RelationQuery); ok {
+		return wrapped
+	}
+
+	return self
+}
+
+func (r *relationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(r, next)
+}
+
+func (h *hasOneRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(h, next)
+}
+
+func (h *hasOneRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return h.validateTypedRelation(h, allowedKinds, expectedLabel, targetType)
+}
+
+func (m *morphOneRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(m, next)
+}
+
+func (m *morphOneRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
+}
+
+func (h *hasManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(h, next)
+}
+
+func (h *hasManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return h.validateTypedRelation(h, allowedKinds, expectedLabel, targetType)
+}
+
+func (m *morphManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(m, next)
+}
+
+func (m *morphManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
+}
+
+func (b *belongsToRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(b, next)
+}
+
+func (b *belongsToRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return b.validateTypedRelation(b, allowedKinds, expectedLabel, targetType)
+}
+
+func (m *morphToRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(m, next)
+}
+
+func (m *morphToRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
+}
+
+func (m *belongsToManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(m, next)
+}
+
+func (m *belongsToManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
+}
+
+func (m *morphToManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(m, next)
+}
+
+func (m *morphToManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
+}
+
+func (t *hasOneThroughRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(t, next)
+}
+
+func (t *hasOneThroughRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return t.validateTypedRelation(t, allowedKinds, expectedLabel, targetType)
+}
+
+func (t *hasManyThroughRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
+	return withRelationBuilder(t, next)
+}
+
+func (t *hasManyThroughRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
+	return t.validateTypedRelation(t, allowedKinds, expectedLabel, targetType)
 }
 
 // Compile assertions: the core and every leaf satisfy their contracts.

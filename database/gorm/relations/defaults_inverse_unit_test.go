@@ -29,7 +29,7 @@ type defaultsRelatedModel struct {
 func TestHasOne_WithDefaultReplacesTheDeclarationSlot(t *testing.T) {
 	var seen any
 	hooks := Hooks{
-		FirstRow: func(query contractsorm.Query, dest any) (bool, error) { return false, nil },
+		FirstRow: func(query contractsorm.EngineQuery, dest any) (bool, error) { return false, nil },
 		BuildDefault: func(value any, parent any) (any, bool, error) {
 			seen = value
 

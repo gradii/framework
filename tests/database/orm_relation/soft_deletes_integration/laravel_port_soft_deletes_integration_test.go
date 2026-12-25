@@ -17,7 +17,7 @@ import (
 // onto the framework ORM: one Go test per applicable Laravel test method, named
 // TestSoftDeletesIntegration_<method without the test prefix>. The five tables mirror the corpus's
 // createSchema(); rows are seeded through the ORM, and relations are loaded explicitly through
-// OrmBuilder.Load — the harness's lazy-loading rule, since Go has no property-access magic.
+// Query[T].Load — the harness's lazy-loading rule, since Go has no property-access magic.
 //
 // Every SQL expectation this file cites was measured with the oracle
 // (.claude/laravel-oracle/oracle.php against illuminate/database v12.55.1), not recalled:
@@ -82,8 +82,13 @@ func (softDeletesTestUser) TableName() string { return "users" }
 func (softDeletesTestUser) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		// self_referencing(): hasMany(self, user_id)->onlyTrashed().
-		"SelfReferencing": contractsorm.HasMany{Related: &softDeletesTestUser{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }},
+		"SelfReferencing": contractsorm.HasMany{
+			Related:    &softDeletesTestUser{},
+			ForeignKey: "user_id",
+			OnQuery: contractsorm.Rel[softDeletesTestUser](func(q contractsorm.Query[softDeletesTestUser]) contractsorm.Query[softDeletesTestUser] {
+				return q.OnlyTrashed()
+			}),
+		},
 		"Posts":   contractsorm.HasMany{Related: &softDeletesTestPost{}, ForeignKey: "user_id"},
 		"Address": contractsorm.HasOne{Related: &softDeletesTestAddress{}, ForeignKey: "user_id"},
 		"Group":   contractsorm.BelongsTo{Related: &softDeletesTestGroup{}, ForeignKey: "group_id"},
@@ -109,8 +114,13 @@ func (softDeletesTestUserWithTrashedPosts) TableName() string { return "users" }
 
 func (softDeletesTestUserWithTrashedPosts) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
-		"Posts": contractsorm.HasMany{Related: &softDeletesTestPost{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() }},
+		"Posts": contractsorm.HasMany{
+			Related:    &softDeletesTestPost{},
+			ForeignKey: "user_id",
+			OnQuery: contractsorm.Rel[softDeletesTestPost](func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+				return q.WithTrashed()
+			}),
+		},
 	}
 }
 
@@ -276,7 +286,7 @@ func (softDeletesTestGroup) TableName() string { return "groups" }
 
 // softDeletesTestSchema mirrors the corpus's createSchema() in sqlite DDL: every table carries
 // timestamps() and softDeletes(); users.email is unique.
-func softDeletesTestSchema(t *testing.T, query contractsorm.Query) {
+func softDeletesTestSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -291,39 +301,40 @@ func softDeletesTestSchema(t *testing.T, query contractsorm.Query) {
 // softDeletesCreateUsers ports createUsers(): taylor (id 1, user_id pointing at abigail) is created
 // and soft deleted, abigail (id 2) stays live. The corpus's explicit ids are written through map
 // inserts carrying them.
-func softDeletesCreateUsers(t *testing.T, query contractsorm.Query) (softDeletesTestUser, softDeletesTestUser) {
+func softDeletesCreateUsers(t *testing.T, query *contractsorm.Tx) (softDeletesTestUser, softDeletesTestUser) {
 	t.Helper()
 
 	taylor := softDeletesTestUser{ID: 1, Email: "taylorotwell@gmail.com", UserID: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&taylor).Create(map[string]any{"id": uint(1), "email": "taylorotwell@gmail.com", "user_id": uint(2)}))
+	require.NoError(t, query.Query[softDeletesTestUser]().Model(&taylor).Unwrap().Create(map[string]any{"id": uint(1), "email": "taylorotwell@gmail.com", "user_id": uint(2)}))
 
 	abigail := softDeletesTestUser{ID: 2, Email: "abigailotwell@gmail.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&abigail).Create(map[string]any{"id": uint(2), "email": "abigailotwell@gmail.com"}))
+	require.NoError(t, query.Query[softDeletesTestUser]().Model(&abigail).Unwrap().Create(map[string]any{"id": uint(2), "email": "abigailotwell@gmail.com"}))
 
-	_, err := cloneRelationQuery(t, query).Delete(&taylor)
+	_, err := query.Query[softDeletesTestUser]().Delete(&taylor)
 	require.NoError(t, err)
 
 	return taylor, abigail
 }
 
 // softDeletesCreatePost ports $user->posts()->create(['title' => ...]).
-func softDeletesCreatePost(t *testing.T, query contractsorm.Query, user *softDeletesTestUser, title string) softDeletesTestPost {
+func softDeletesCreatePost(t *testing.T, query *contractsorm.Tx, user *softDeletesTestUser, title string) softDeletesTestPost {
 	t.Helper()
 
 	post := softDeletesTestPost{Title: title}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(user, "Posts").Create(&post))
+	require.NoError(t, query.HasMany[softDeletesTestPost](user, "Posts").Create(&post))
 
 	return post
 }
 
 // softDeletesFindUser ports SoftDeletesTestUser::where('email', ...)->first().
-func softDeletesFindUser(t *testing.T, query contractsorm.Query, email string) softDeletesTestUser {
+func softDeletesFindUser(t *testing.T, query *contractsorm.Tx, email string) softDeletesTestUser {
 	t.Helper()
 
-	user := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("email", email).First(&user))
+	user, err := query.Query[softDeletesTestUser]().Where("email", email).First()
+	require.NoError(t, err)
+	require.NotNil(t, user)
 
-	return user
+	return *user
 }
 
 // --- ports of the corpus -----------------------------------------------------
@@ -333,16 +344,15 @@ func TestSoftDeletesIntegration_SoftDeletesAreNotRetrieved(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&users))
+	users, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, uint(2), users[0].ID)
 
-	// find(1) is null: a miss leaves the destination empty (the Go read reports no row as an empty
-	// model rather than nil).
-	found := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&found, 1))
-	assert.Zero(t, found.ID)
+	// find(1) is null: a miss returns (nil, nil).
+	found, err := query.Query[softDeletesTestUser]().Find(1)
+	require.NoError(t, err)
+	assert.Nil(t, found)
 }
 
 func TestSoftDeletesIntegration_SoftDeletesAreNotRetrievedFromBaseQuery(t *testing.T) {
@@ -354,8 +364,8 @@ func TestSoftDeletesIntegration_SoftDeletesAreNotRetrievedFromBaseQuery(t *testi
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	rows := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&rows))
+	rows, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, rows, 1)
 }
 
@@ -367,11 +377,11 @@ func TestSoftDeletesIntegration_SoftDeletesAreNotRetrievedFromRelationshipBaseQu
 
 	first := softDeletesCreatePost(t, query, &abigail, "Foo")
 	second := softDeletesCreatePost(t, query, &abigail, "Bar")
-	_, err := cloneRelationQuery(t, query).Delete(&second)
+	_, err := query.Query[softDeletesTestPost]().Delete(&second)
 	require.NoError(t, err)
 
-	posts := []softDeletesTestPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").Get(&posts))
+	posts, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, posts, 1)
 	assert.Equal(t, first.ID, posts[0].ID)
 }
@@ -397,33 +407,29 @@ func TestSoftDeletesIntegration_SoftDeletesAreNotRetrievedFromBuilderHelpers(t *
 	_, abigail := softDeletesCreateUsers(t, query)
 
 	chunks, seen := 0, 0
-	chunk := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Chunk(2, &chunk, func(page int) error {
+	require.NoError(t, query.Query[softDeletesTestUser]().Chunk(2, func(items []softDeletesTestUser, page int) error {
 		chunks++
-		seen += len(chunk)
+		seen += len(items)
 		return nil
 	}))
 	assert.Equal(t, 1, chunks)
 	assert.Equal(t, 1, seen)
 
-	emails := []string{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Pluck("email", &emails))
+	emails, err := query.Query[softDeletesTestUser]().PluckValues[string]("email")
+	require.NoError(t, err)
 	assert.Equal(t, []string{abigail.Email}, emails)
 
-	page := []softDeletesTestUser{}
-	var total int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Paginate(1, 2, &page, &total))
+	page, total, err := query.Query[softDeletesTestUser]().Paginate(1, 2)
+	require.NoError(t, err)
 	assert.Len(t, page, 1)
 	assert.Equal(t, int64(1), total)
 
-	simple := []softDeletesTestUser{}
-	hasMore, err := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).SimplePaginate(1, 2, &simple)
+	simple, hasMore, err := query.Query[softDeletesTestUser]().SimplePaginate(1, 2)
 	require.NoError(t, err)
 	assert.Len(t, simple, 1)
 	assert.False(t, hasMore)
 
-	cursorRows := []softDeletesTestUser{}
-	_, err = cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).OrderBy("id").CursorPaginate(2, "", &cursorRows)
+	cursorRows, _, err := query.Query[softDeletesTestUser]().OrderBy("id").CursorPaginate(2, "")
 	require.NoError(t, err)
 	assert.Len(t, cursorRows, 1)
 
@@ -435,14 +441,13 @@ func TestSoftDeletesIntegration_SoftDeletesAreNotRetrievedFromBuilderHelpers(t *
 	freezeSoftDeletesClock(t)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
+	logged := query.WithContext(ctx)
 
-	affected, err := withContext.WithContext(ctx).Model(&softDeletesTestUser{}).Where("email", "taylorotwell@gmail.com").Increment("id")
+	affected, err := logged.Query[softDeletesTestUser]().Where("email", "taylorotwell@gmail.com").Increment("id")
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), affected.RowsAffected)
 
-	affected, err = withContext.WithContext(ctx).Model(&softDeletesTestUser{}).Where("email", "taylorotwell@gmail.com").Decrement("id")
+	affected, err = logged.Query[softDeletesTestUser]().Where("email", "taylorotwell@gmail.com").Decrement("id")
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), affected.RowsAffected)
 
@@ -451,11 +456,11 @@ func TestSoftDeletesIntegration_SoftDeletesAreNotRetrievedFromBuilderHelpers(t *
 	// counted. Laravel compiles `update "users" set "id" = "id" + 1, "updated_at" = ? where
 	// "users"."deleted_at" is null` and reports 1 affected row (oracle, sqlite) - the one live user -
 	// and so does the guard now that the compiled WHERE clause is what it reads.
-	affected, err = withContext.WithContext(ctx).Model(&softDeletesTestUser{}).Increment("id")
+	affected, err = logged.Query[softDeletesTestUser]().Increment("id")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), affected.RowsAffected)
 
-	affected, err = withContext.WithContext(ctx).Model(&softDeletesTestUser{}).Decrement("id")
+	affected, err = logged.Query[softDeletesTestUser]().Decrement("id")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), affected.RowsAffected)
 
@@ -472,14 +477,15 @@ func TestSoftDeletesIntegration_WithTrashedReturnsAllRecords(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 2)
 
 	// Laravel additionally asserts the result is an Eloquent instance; the Go equivalent is a
 	// hydrated model.
-	found := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).WithTrashed().Find(&found, 1))
+	found, err := query.Query[softDeletesTestUser]().WithTrashed().Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, uint(1), found.ID)
 }
 
@@ -491,12 +497,12 @@ func TestSoftDeletesIntegration_WithTrashedAcceptsAnArgument(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	scoped := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&scoped))
+	scoped, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, scoped, 1)
 
-	all := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&all))
+	all, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 }
 
@@ -506,13 +512,15 @@ func TestSoftDeletesIntegration_DeleteSetsDeletedColumn(t *testing.T) {
 	softDeletesCreateUsers(t, query)
 
 	// deleted_at is a Carbon instance on the trashed row; the Go DeletedAt carries a valid time.
-	taylor := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).WithTrashed().Find(&taylor, 1))
+	taylor, err := query.Query[softDeletesTestUser]().WithTrashed().Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, taylor)
 	assert.True(t, taylor.DeletedAt.Valid)
 	assert.False(t, taylor.DeletedAt.Time.IsZero())
 
-	abigail := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&abigail, 2))
+	abigail, err := query.Query[softDeletesTestUser]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, abigail)
 	assert.False(t, abigail.DeletedAt.Valid)
 }
 
@@ -521,14 +529,15 @@ func TestSoftDeletesIntegration_ForceDeleteActuallyDeletesRecords(t *testing.T) 
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	user := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&user, 2))
-	res, err := cloneRelationQuery(t, query).ForceDelete(&user)
+	user, err := query.Query[softDeletesTestUser]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	res, err := query.Query[softDeletesTestUser]().ForceDelete(user)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, uint(1), users[0].ID)
 }
@@ -540,18 +549,18 @@ func TestSoftDeletesIntegration_ForceDestroyFullyDeletesRecord(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	res, err := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereKey(uint(2)).ForceDelete()
+	res, err := query.Query[softDeletesTestUser]().WhereKey(uint(2)).ForceDelete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, uint(1), users[0].ID)
 
-	found := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&found, 2))
-	assert.Zero(t, found.ID)
+	found, err := query.Query[softDeletesTestUser]().Find(2)
+	require.NoError(t, err)
+	assert.Nil(t, found)
 }
 
 func TestSoftDeletesIntegration_ForceDestroyDeletesAlreadyDeletedRecord(t *testing.T) {
@@ -561,18 +570,18 @@ func TestSoftDeletesIntegration_ForceDestroyDeletesAlreadyDeletedRecord(t *testi
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	res, err := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereKey(uint(1)).ForceDelete()
+	res, err := query.Query[softDeletesTestUser]().WhereKey(uint(1)).ForceDelete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, uint(2), users[0].ID)
 
-	found := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&found, 1))
-	assert.Zero(t, found.ID)
+	found, err := query.Query[softDeletesTestUser]().Find(1)
+	require.NoError(t, err)
+	assert.Nil(t, found)
 }
 
 func TestSoftDeletesIntegration_ForceDestroyDeletesMultipleRecords(t *testing.T) {
@@ -581,12 +590,12 @@ func TestSoftDeletesIntegration_ForceDestroyDeletesMultipleRecords(t *testing.T)
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	res, err := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereKey([]any{uint(1), uint(2)}).ForceDelete()
+	res, err := query.Query[softDeletesTestUser]().WhereKey([]any{uint(1), uint(2)}).ForceDelete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), res.RowsAffected)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Empty(t, users)
 }
 
@@ -596,12 +605,12 @@ func TestSoftDeletesIntegration_ForceDestroyDeletesRecordsFromCollection(t *test
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	res, err := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereKey([]any{uint(1), uint(2)}).ForceDelete()
+	res, err := query.Query[softDeletesTestUser]().WhereKey([]any{uint(1), uint(2)}).ForceDelete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), res.RowsAffected)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Empty(t, users)
 }
 
@@ -612,22 +621,22 @@ func TestSoftDeletesIntegration_ForceDestroyDeletesRecordsFromEloquentCollection
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&users))
+	users, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 
-	res, err := cloneRelationQuery(t, query).ForceDelete(&users)
+	res, err := query.Query[softDeletesTestUser]().Unwrap().ForceDelete(&users)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	left := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&left))
+	left, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, left, 1)
 	assert.Equal(t, uint(1), left[0].ID)
 
-	found := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&found, 2))
-	assert.Zero(t, found.ID)
+	found, err := query.Query[softDeletesTestUser]().Find(2)
+	require.NoError(t, err)
+	assert.Nil(t, found)
 }
 
 func TestSoftDeletesIntegration_RestoreRestoresRecords(t *testing.T) {
@@ -635,29 +644,32 @@ func TestSoftDeletesIntegration_RestoreRestoresRecords(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	taylor := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).WithTrashed().Find(&taylor, 1))
+	taylor, err := query.Query[softDeletesTestUser]().WithTrashed().Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, taylor)
 
 	// $taylor->trashed(): the framework's observable is the deleted_at field carrying a value.
 	assert.True(t, taylor.DeletedAt.Valid)
 
 	// restore(): the Go Restore is scoped like a delete, so the trashed row is reached through
 	// WithTrashed() — the same pair the corpus itself uses for the relation-level restore.
-	res, err := cloneRelationQuery(t, query).WithTrashed().Restore(&taylor)
+	res, err := query.Query[softDeletesTestUser]().WithTrashed().Restore(taylor)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&users))
+	users, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 
 	// $users->find(1) / find(2): the port re-reads each row and checks deleted_at is null.
-	first := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&first, 1))
+	first, err := query.Query[softDeletesTestUser]().Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, first)
 	assert.False(t, first.DeletedAt.Valid)
 
-	second := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&second, 2))
+	second, err := query.Query[softDeletesTestUser]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, second)
 	assert.False(t, second.DeletedAt.Valid)
 }
 
@@ -666,8 +678,8 @@ func TestSoftDeletesIntegration_OnlyTrashedOnlyReturnsTrashedRecords(t *testing.
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).OnlyTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().OnlyTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, uint(1), users[0].ID)
 }
@@ -679,19 +691,19 @@ func TestSoftDeletesIntegration_OnlyWithoutTrashedOnlyReturnsTrashedRecords(t *t
 
 	// Oracle (illuminate/database v12.55.1, sqlite): both withoutTrashed() and
 	// withTrashed()->withoutTrashed() compile `select * from "users" where "users"."deleted_at" is null`.
-	sqlDirect := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithoutTrashed().ToSql().Get(&[]softDeletesTestUser{})
+	sqlDirect := query.Query[softDeletesTestUser]().WithoutTrashed().ToSql().Get()
 	assert.Equal(t, `select * from "users" where "users"."deleted_at" is null`, sqlDirect)
 
-	sqlAfterWith := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().WithoutTrashed().ToSql().Get(&[]softDeletesTestUser{})
+	sqlAfterWith := query.Query[softDeletesTestUser]().WithTrashed().WithoutTrashed().ToSql().Get()
 	assert.Equal(t, `select * from "users" where "users"."deleted_at" is null`, sqlAfterWith)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithoutTrashed().Get(&users))
+	users, err := query.Query[softDeletesTestUser]().WithoutTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, uint(2), users[0].ID)
 
-	users = []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().WithoutTrashed().Get(&users))
+	users, err = query.Query[softDeletesTestUser]().WithTrashed().WithoutTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, uint(2), users[0].ID)
 }
@@ -701,14 +713,16 @@ func TestSoftDeletesIntegration_FirstOrNew(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	result := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).FirstOrNew(&result, map[string]any{"email": "taylorotwell@gmail.com"}))
+	result, err := query.Query[softDeletesTestUser]().FirstOrNew(map[string]any{"email": "taylorotwell@gmail.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	// assertNull($result->id): a new, unsaved model — the Go key is zero.
 	assert.Zero(t, result.ID)
 	assert.Equal(t, "taylorotwell@gmail.com", result.Email)
 
-	result = softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().FirstOrNew(&result, map[string]any{"email": "taylorotwell@gmail.com"}))
+	result, err = query.Query[softDeletesTestUser]().WithTrashed().FirstOrNew(map[string]any{"email": "taylorotwell@gmail.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, uint(1), result.ID)
 }
 
@@ -718,13 +732,19 @@ func TestSoftDeletesIntegration_FindOrNew(t *testing.T) {
 	softDeletesCreateUsers(t, query)
 
 	// findOrNew(1): a hit hydrates the row; a miss returns a blank model. The Go FindOr is the same
-	// read with a no-op callback — Laravel's bare new instance is the untouched destination.
-	result := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).FindOr(&result, 1, func() error { return nil }))
+	// read with a fallback returning a blank instance.
+	result, err := query.Query[softDeletesTestUser]().FindOr(1, func() (*softDeletesTestUser, error) {
+		return &softDeletesTestUser{}, nil
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Zero(t, result.ID)
 
-	result = softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).WithTrashed().FindOr(&result, 1, func() error { return nil }))
+	result, err = query.Query[softDeletesTestUser]().WithTrashed().FindOr(1, func() (*softDeletesTestUser, error) {
+		return &softDeletesTestUser{}, nil
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, uint(1), result.ID)
 }
 
@@ -733,25 +753,27 @@ func TestSoftDeletesIntegration_FirstOrCreate(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	result := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().FirstOrCreate(&result, map[string]any{"email": "taylorotwell@gmail.com"}))
+	result, err := query.Query[softDeletesTestUser]().WithTrashed().FirstOrCreate(map[string]any{"email": "taylorotwell@gmail.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, "taylorotwell@gmail.com", result.Email)
 	assert.Equal(t, uint(1), result.ID)
 
-	all := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&all))
+	all, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 1)
 
-	result = softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).FirstOrCreate(&result, map[string]any{"email": "foo@bar.com"}))
+	result, err = query.Query[softDeletesTestUser]().FirstOrCreate(map[string]any{"email": "foo@bar.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, "foo@bar.com", result.Email)
 
-	all = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&all))
+	all, err = query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	all = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&all))
+	all, err = query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 3)
 }
 
@@ -760,24 +782,26 @@ func TestSoftDeletesIntegration_CreateOrFirst(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	result := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().CreateOrFirst(&result, map[string]any{"email": "taylorotwell@gmail.com"}))
+	result, err := query.Query[softDeletesTestUser]().WithTrashed().CreateOrFirst(map[string]any{"email": "taylorotwell@gmail.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, "taylorotwell@gmail.com", result.Email)
 
-	all := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&all))
+	all, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 1)
 
-	result = softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).CreateOrFirst(&result, map[string]any{"email": "foo@bar.com"}))
+	result, err = query.Query[softDeletesTestUser]().CreateOrFirst(map[string]any{"email": "foo@bar.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, "foo@bar.com", result.Email)
 
-	all = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&all))
+	all, err = query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	trashed := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&trashed))
+	trashed, err := query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, trashed, 3)
 }
 
@@ -786,20 +810,22 @@ func TestSoftDeletesIntegration_RestoreAfterSoftDelete(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	userModel := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&userModel, 2))
+	userModel, err := query.Query[softDeletesTestUser]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, userModel)
 
-	_, err := cloneRelationQuery(t, query).Delete(&userModel)
+	_, err = query.Query[softDeletesTestUser]().Delete(userModel)
 	require.NoError(t, err)
 
 	// $userModel->restore(): the Go Restore is scoped like a delete, so the trashed row is reached
 	// through WithTrashed() — the pairing the corpus itself uses on relation builders.
-	res, err := cloneRelationQuery(t, query).WithTrashed().Restore(&userModel)
+	res, err := query.Query[softDeletesTestUser]().WithTrashed().Restore(userModel)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	found := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Find(&found, 2))
+	found, err := query.Query[softDeletesTestUser]().Find(2)
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, userModel.ID, found.ID)
 }
 
@@ -809,26 +835,28 @@ func TestSoftDeletesIntegration_UpdateOrCreate(t *testing.T) {
 	softDeletesCreateUsers(t, query)
 
 	// Not found: created carrying attributes+values.
-	result := softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).UpdateOrCreate(&result, map[string]any{"email": "foo@bar.com"}, map[string]any{"email": "bar@baz.com"}))
+	result, err := query.Query[softDeletesTestUser]().UpdateOrCreate(map[string]any{"email": "foo@bar.com"}, map[string]any{"email": "bar@baz.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, "bar@baz.com", result.Email)
 
-	all := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&all))
+	all, err := query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
 	// Found on the trashed row through WithTrashed(): the flag carries into Save, so the value is
 	// written to the trashed row and no new row appears.
-	result = softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().UpdateOrCreate(&result, map[string]any{"email": "taylorotwell@gmail.com"}, map[string]any{"email": "foo@bar.com"}))
+	result, err = query.Query[softDeletesTestUser]().WithTrashed().UpdateOrCreate(map[string]any{"email": "taylorotwell@gmail.com"}, map[string]any{"email": "foo@bar.com"})
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	assert.Equal(t, "foo@bar.com", result.Email)
 
-	all = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Get(&all))
+	all, err = query.Query[softDeletesTestUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	all = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WithTrashed().Get(&all))
+	all, err = query.Query[softDeletesTestUser]().WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 3)
 }
 
@@ -841,49 +869,51 @@ func TestSoftDeletesIntegration_HasOneRelationshipCanBeSoftDeleted(t *testing.T)
 	// model hides it; forceDelete() removes it for good.
 
 	address := softDeletesTestAddress{Address: "Laravel avenue 43"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&abigail, "Address").Create(&address))
+	require.NoError(t, query.HasOne[softDeletesTestAddress](&abigail, "Address").Create(&address))
 
 	// delete on builder
-	res, err := cloneRelationQuery(t, query).Related(&abigail, "Address").Delete()
+	res, err := query.HasOne[softDeletesTestAddress](&abigail, "Address").Delete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
 	// $abigail->fresh(); $abigail->address is null - the lazy load filters the trashed row.
 	abigail.Address = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Address"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Address"))
 	assert.Nil(t, abigail.Address)
 
-	trashed := softDeletesTestAddress{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Address").WithTrashed().First(&trashed))
+	trashed, err := query.HasOne[softDeletesTestAddress](&abigail, "Address").WithTrashed().First()
+	require.NoError(t, err)
+	require.NotNil(t, trashed)
 	assert.Equal(t, "Laravel avenue 43", trashed.Address)
 
 	// restore
-	_, err = cloneRelationQuery(t, query).Related(&abigail, "Address").WithTrashed().Restore()
+	_, err = query.HasOne[softDeletesTestAddress](&abigail, "Address").WithTrashed().Restore()
 	require.NoError(t, err)
 
 	abigail.Address = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Address"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Address"))
 	require.NotNil(t, abigail.Address)
 	assert.Equal(t, "Laravel avenue 43", abigail.Address.Address)
 
 	// delete on model
-	_, err = cloneRelationQuery(t, query).Delete(abigail.Address)
+	_, err = query.Query[softDeletesTestAddress]().Delete(abigail.Address)
 	require.NoError(t, err)
 
 	abigail.Address = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Address"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Address"))
 	assert.Nil(t, abigail.Address)
 
-	trashed = softDeletesTestAddress{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Address").WithTrashed().First(&trashed))
+	trashed, err = query.HasOne[softDeletesTestAddress](&abigail, "Address").WithTrashed().First()
+	require.NoError(t, err)
+	require.NotNil(t, trashed)
 	assert.Equal(t, "Laravel avenue 43", trashed.Address)
 
 	// force delete
-	_, err = cloneRelationQuery(t, query).Related(&abigail, "Address").WithTrashed().ForceDelete()
+	_, err = query.HasOne[softDeletesTestAddress](&abigail, "Address").WithTrashed().ForceDelete()
 	require.NoError(t, err)
 
 	abigail.Address = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Address"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Address"))
 	assert.Nil(t, abigail.Address)
 }
 
@@ -896,46 +926,47 @@ func TestSoftDeletesIntegration_BelongsToRelationshipCanBeSoftDeleted(t *testing
 	// scope at every step.
 
 	group := softDeletesTestGroup{Name: "admin"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&group))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&abigail, "Group").Associate(&group))
+	require.NoError(t, query.Query[softDeletesTestGroup]().Create(&group))
+	require.NoError(t, query.BelongsTo[softDeletesTestGroup](&abigail, "Group").Associate(&group))
 
 	// delete on builder
-	res, err := cloneRelationQuery(t, query).Related(&abigail, "Group").Delete()
+	res, err := query.BelongsTo[softDeletesTestGroup](&abigail, "Group").Delete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
 	abigail.Group = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Group"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Group"))
 	assert.Nil(t, abigail.Group)
 
-	trashed := softDeletesTestGroup{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Group").WithTrashed().First(&trashed))
+	trashed, err := query.BelongsTo[softDeletesTestGroup](&abigail, "Group").WithTrashed().First()
+	require.NoError(t, err)
+	require.NotNil(t, trashed)
 	assert.Equal(t, "admin", trashed.Name)
 
 	// restore
-	_, err = cloneRelationQuery(t, query).Related(&abigail, "Group").WithTrashed().Restore()
+	_, err = query.BelongsTo[softDeletesTestGroup](&abigail, "Group").WithTrashed().Restore()
 	require.NoError(t, err)
 
 	abigail.Group = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Group"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Group"))
 	require.NotNil(t, abigail.Group)
 	assert.Equal(t, "admin", abigail.Group.Name)
 
 	// delete on model
-	_, err = cloneRelationQuery(t, query).Delete(abigail.Group)
+	_, err = query.Query[softDeletesTestGroup]().Delete(abigail.Group)
 	require.NoError(t, err)
 
 	abigail.Group = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Group"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Group"))
 	assert.Nil(t, abigail.Group)
 
 	// force delete
-	_, err = cloneRelationQuery(t, query).Related(&abigail, "Group").WithTrashed().ForceDelete()
+	_, err = query.BelongsTo[softDeletesTestGroup](&abigail, "Group").WithTrashed().ForceDelete()
 	require.NoError(t, err)
 
-	trashed = softDeletesTestGroup{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Group").WithTrashed().First(&trashed))
-	assert.Zero(t, trashed.ID)
+	trashed, err = query.BelongsTo[softDeletesTestGroup](&abigail, "Group").WithTrashed().First()
+	require.NoError(t, err)
+	assert.Nil(t, trashed)
 }
 
 func TestSoftDeletesIntegration_HasManyRelationshipCanBeSoftDeleted(t *testing.T) {
@@ -949,37 +980,37 @@ func TestSoftDeletesIntegration_HasManyRelationshipCanBeSoftDeleted(t *testing.T
 	_ = softDeletesCreatePost(t, query, &abigail, "Second Title")
 
 	// delete on builder
-	res, err := cloneRelationQuery(t, query).Related(&abigail, "Posts").Where("title", "Second Title").Delete()
+	res, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").Where("title", "Second Title").Delete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
 	abigail.Posts = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Posts"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Posts"))
 	require.Len(t, abigail.Posts, 1)
 	assert.Equal(t, first.ID, abigail.Posts[0].ID)
 
-	all := []softDeletesTestPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").WithTrashed().Get(&all))
+	all, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
 	// restore
-	_, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").WithTrashed().Restore()
+	_, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").WithTrashed().Restore()
 	require.NoError(t, err)
 
 	abigail.Posts = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Posts"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Posts"))
 	assert.Len(t, abigail.Posts, 2)
 
 	// force delete
-	_, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Where("title", "Second Title").ForceDelete()
+	_, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Where("title", "Second Title").ForceDelete()
 	require.NoError(t, err)
 
 	abigail.Posts = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&abigail, "Posts"))
+	require.NoError(t, query.Query[softDeletesTestUser]().Load(&abigail, "Posts"))
 	assert.Len(t, abigail.Posts, 1)
 
-	all = nil
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").WithTrashed().Get(&all))
+	all, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 1)
 }
 
@@ -992,8 +1023,7 @@ func TestSoftDeletesIntegration_RelationToSqlAppliesSoftDelete(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	_, abigail := softDeletesCreateUsers(t, query)
 
-	posts := []softDeletesTestPost{}
-	sql := cloneRelationQuery(t, query).Related(&abigail, "Posts").ToSql().Get(&posts)
+	sql := query.HasMany[softDeletesTestPost](&abigail, "Posts").ToSql().Get()
 	assert.Equal(t, `select * from "posts" where "posts"."user_id" = ? and "posts"."user_id" is not null and "posts"."deleted_at" is null`, sql)
 }
 
@@ -1006,35 +1036,36 @@ func TestSoftDeletesIntegration_RelationExistsAndDoesntExistHonorsSoftDelete(t *
 
 	// doesntExist() is the negation of Exists(), the only predicate the Go query exposes, so each
 	// corpus stage — exists() plus doesntExist() — is one read asserted for both halves.
-	exists, err := cloneRelationQuery(t, query).Related(&abigail, "Posts").Exists()
+	exists, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").Exists()
 	require.NoError(t, err)
 	assert.True(t, exists)
 
 	// $abigail->posts()->first()->delete()
-	_, err = cloneRelationQuery(t, query).Delete(&post)
+	_, err = query.Query[softDeletesTestPost]().Delete(&post)
 	require.NoError(t, err)
 
-	exists, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Exists()
+	exists, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Exists()
 	require.NoError(t, err)
 	assert.False(t, exists)
 
 	// $abigail->posts()->withTrashed()->restore()
-	res, err := cloneRelationQuery(t, query).Related(&abigail, "Posts").WithTrashed().Restore()
+	res, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").WithTrashed().Restore()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	exists, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Exists()
+	exists, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Exists()
 	require.NoError(t, err)
 	assert.True(t, exists)
 
 	// $abigail->posts()->first()->forceDelete()
-	first := softDeletesTestPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").First(&first))
-	res, err = cloneRelationQuery(t, query).ForceDelete(&first)
+	first, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").First()
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	res, err = query.Query[softDeletesTestPost]().ForceDelete(first)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	exists, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Exists()
+	exists, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Exists()
 	require.NoError(t, err)
 	assert.False(t, exists)
 }
@@ -1047,16 +1078,16 @@ func TestSoftDeletesIntegration_RelationCountHonorsSoftDelete(t *testing.T) {
 	softDeletesCreatePost(t, query, &abigail, "First Title")
 	softDeletesCreatePost(t, query, &abigail, "Second Title")
 
-	count, err := cloneRelationQuery(t, query).Related(&abigail, "Posts").Count()
+	count, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
 	// $abigail->posts()->where('title', 'Second Title')->delete()
-	res, err := cloneRelationQuery(t, query).Related(&abigail, "Posts").Where("title", "Second Title").Delete()
+	res, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").Where("title", "Second Title").Delete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	count, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Count()
+	count, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
 
@@ -1064,20 +1095,20 @@ func TestSoftDeletesIntegration_RelationCountHonorsSoftDelete(t *testing.T) {
 	// every row the relation matches — trashed or not — so both posts are updated: oracle-measured
 	// (illuminate/database v12.55.1: restore() on a user with one of two posts trashed returns 2).
 	// The corpus asserts the count that follows, not the affected total.
-	res, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").WithTrashed().Restore()
+	res, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").WithTrashed().Restore()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), res.RowsAffected)
 
-	count, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Count()
+	count, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
 	// $abigail->posts()->where('title', 'Second Title')->forceDelete()
-	res, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Where("title", "Second Title").ForceDelete()
+	res, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Where("title", "Second Title").ForceDelete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	count, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Count()
+	count, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
 }
@@ -1092,15 +1123,15 @@ func TestSoftDeletesIntegration_RelationAggregatesHonorsSoftDelete(t *testing.T)
 		priority int
 	}{{"First Title", 2}, {"Second Title", 4}, {"Third Title", 6}} {
 		created := softDeletesTestPost{Title: post.title, Priority: post.priority}
-		require.NoError(t, cloneRelationQuery(t, query).Relation(&abigail, "Posts").Create(&created))
+		require.NoError(t, query.HasMany[softDeletesTestPost](&abigail, "Posts").Create(&created))
 	}
 
 	read := func() (float64, float64, float64, float64) {
 		var min, max, sum, avg float64
-		require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").Min("priority", &min))
-		require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").Max("priority", &max))
-		require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").Sum("priority", &sum))
-		require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "Posts").Avg("priority", &avg))
+		require.NoError(t, query.HasMany[softDeletesTestPost](&abigail, "Posts").Min("priority", &min))
+		require.NoError(t, query.HasMany[softDeletesTestPost](&abigail, "Posts").Max("priority", &max))
+		require.NoError(t, query.HasMany[softDeletesTestPost](&abigail, "Posts").Sum("priority", &sum))
+		require.NoError(t, query.HasMany[softDeletesTestPost](&abigail, "Posts").Avg("priority", &avg))
 
 		return min, max, sum, avg
 	}
@@ -1115,7 +1146,7 @@ func TestSoftDeletesIntegration_RelationAggregatesHonorsSoftDelete(t *testing.T)
 	assertAggregates(2, 6, 12, 4) // before soft delete
 
 	// $abigail->posts()->where('title', 'First Title')->delete()
-	res, err := cloneRelationQuery(t, query).Related(&abigail, "Posts").Where("title", "First Title").Delete()
+	res, err := query.HasMany[softDeletesTestPost](&abigail, "Posts").Where("title", "First Title").Delete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 	assertAggregates(4, 6, 10, 5) // after soft delete
@@ -1123,13 +1154,13 @@ func TestSoftDeletesIntegration_RelationAggregatesHonorsSoftDelete(t *testing.T)
 	// $abigail->posts()->withTrashed()->restore(). As in the count port, the restore updates every
 	// matched row — all three posts — and oracle v12.55.1 returns 3 for this scenario; the corpus
 	// asserts the aggregate reads that follow.
-	res, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").WithTrashed().Restore()
+	res, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").WithTrashed().Restore()
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), res.RowsAffected)
 	assertAggregates(2, 6, 12, 4) // after restore
 
 	// $abigail->posts()->where('title', 'Third Title')->forceDelete()
-	res, err = cloneRelationQuery(t, query).Related(&abigail, "Posts").Where("title", "Third Title").ForceDelete()
+	res, err = query.HasMany[softDeletesTestPost](&abigail, "Posts").Where("title", "Third Title").ForceDelete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 	assertAggregates(2, 4, 6, 3) // after force delete
@@ -1143,7 +1174,7 @@ func TestSoftDeletesIntegration_SoftDeleteIsAppliedToNewQuery(t *testing.T) {
 	// (oracle-measured above).
 	assert.Equal(t,
 		`select * from "users" where "users"."deleted_at" is null`,
-		cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).ToSql().Get(&softDeletesTestUser{}))
+		query.Query[softDeletesTestUser]().ToSql().Get())
 }
 
 func TestSoftDeletesIntegration_SecondLevelRelationshipCanBeSoftDeleted(t *testing.T) {
@@ -1155,18 +1186,18 @@ func TestSoftDeletesIntegration_SecondLevelRelationshipCanBeSoftDeleted(t *testi
 
 	post := softDeletesCreatePost(t, query, &abigail, "First Title")
 	comment := softDeletesTestComment{Body: "Comment Body"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&post, "Comments").Create(&comment))
+	require.NoError(t, query.HasMany[softDeletesTestComment](&post, "Comments").Create(&comment))
 
-	res, err := cloneRelationQuery(t, query).Related(&post, "Comments").Delete()
+	res, err := query.HasMany[softDeletesTestComment](&post, "Comments").Delete()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
 	post.Comments = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&post, "Comments"))
+	require.NoError(t, query.Query[softDeletesTestPost]().Load(&post, "Comments"))
 	assert.Len(t, post.Comments, 0)
 
-	all := []softDeletesTestComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "Comments").WithTrashed().Get(&all))
+	all, err := query.HasMany[softDeletesTestComment](&post, "Comments").WithTrashed().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 1)
 }
 
@@ -1178,36 +1209,46 @@ func TestSoftDeletesIntegration_WhereHasWithDeletedRelationship(t *testing.T) {
 	abigail := softDeletesFindUser(t, query, "abigailotwell@gmail.com")
 	post := softDeletesCreatePost(t, query, &abigail, "First Title")
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Where("email", "taylorotwell@gmail.com").Has("Posts").Get(&users))
+	users, err := query.Query[softDeletesTestUser]().Where("email", "taylorotwell@gmail.com").Has("Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 0)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Where("email", "abigailotwell@gmail.com").Has("Posts").Get(&users))
+	users, err = query.Query[softDeletesTestUser]().Where("email", "abigailotwell@gmail.com").Has("Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Where("email", "doesnt@exist.com").OrHas("Posts").Get(&users))
+	users, err = query.Query[softDeletesTestUser]().Where("email", "doesnt@exist.com").OrHas("Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "First Title") }).Get(&users))
+	users, err = query.Query[softDeletesTestUser]().
+		WhereHasRel[softDeletesTestPost]("Posts", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+		return q.Where("title", "First Title")
+	}).Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "Another Title") }).Get(&users))
+	users, err = query.Query[softDeletesTestUser]().
+		WhereHasRel[softDeletesTestPost]("Posts", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+		return q.Where("title", "Another Title")
+	}).Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 0)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Where("email", "doesnt@exist.com").OrWhereHas("Posts", func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "First Title") }).Get(&users))
+	users, err = query.Query[softDeletesTestUser]().
+		Where("email", "doesnt@exist.com").
+		OrWhereHasRel[softDeletesTestPost]("Posts", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+		return q.Where("title", "First Title")
+	}).Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 
 	// With Post Deleted...
-	_, err := cloneRelationQuery(t, query).Delete(&post)
+	_, err = query.Query[softDeletesTestPost]().Delete(&post)
 	require.NoError(t, err)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Has("Posts").Get(&users))
+	users, err = query.Query[softDeletesTestUser]().Has("Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 0)
 }
 
@@ -1223,23 +1264,25 @@ func TestSoftDeletesIntegration_WhereHasWithNestedDeletedRelationshipAndOnlyTras
 
 	abigail := softDeletesFindUser(t, query, "abigailotwell@gmail.com")
 	post := softDeletesCreatePost(t, query, &abigail, "First Title")
-	_, err := cloneRelationQuery(t, query).Delete(&post)
+	_, err := query.Query[softDeletesTestPost]().Delete(&post)
 	require.NoError(t, err)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Has("Posts").Get(&users))
+	users, err := query.Query[softDeletesTestUser]().Has("Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 0)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	users, err = query.Query[softDeletesTestUser]().
+		WhereHasRel[softDeletesTestPost]("Posts", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
 		return q.OnlyTrashed()
-	}).Get(&users))
+	}).Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	users, err = query.Query[softDeletesTestUser]().
+		WhereHasRel[softDeletesTestPost]("Posts", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
 		return q.WithTrashed()
-	}).Get(&users))
+	}).Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 }
 
@@ -1251,16 +1294,16 @@ func TestSoftDeletesIntegration_WhereHasWithNestedDeletedRelationship(t *testing
 	abigail := softDeletesFindUser(t, query, "abigailotwell@gmail.com")
 	post := softDeletesCreatePost(t, query, &abigail, "First Title")
 	comment := softDeletesTestComment{Body: "Comment Body"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&post, "Comments").Create(&comment))
-	_, err := cloneRelationQuery(t, query).Delete(&comment)
+	require.NoError(t, query.HasMany[softDeletesTestComment](&post, "Comments").Create(&comment))
+	_, err := query.Query[softDeletesTestComment]().Delete(&comment)
 	require.NoError(t, err)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).Has("Posts.Comments").Get(&users))
+	users, err := query.Query[softDeletesTestUser]().Has("Posts.Comments").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 0)
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).DoesntHave("Posts.Comments").Get(&users))
+	users, err = query.Query[softDeletesTestUser]().DoesntHave("Posts.Comments").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 }
 
@@ -1269,8 +1312,8 @@ func TestSoftDeletesIntegration_WhereDoesntHaveWithNestedDeletedRelationship(t *
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	users := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).DoesntHave("Posts.Comments").Get(&users))
+	users, err := query.Query[softDeletesTestUser]().DoesntHave("Posts.Comments").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 }
 
@@ -1282,16 +1325,17 @@ func TestSoftDeletesIntegration_WhereHasWithNestedDeletedRelationshipAndWithTras
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	abigail := softDeletesTestUserWithTrashedPosts{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUserWithTrashedPosts{}).Where("email", "abigailotwell@gmail.com").First(&abigail))
+	abigail, err := query.Query[softDeletesTestUserWithTrashedPosts]().Where("email", "abigailotwell@gmail.com").First()
+	require.NoError(t, err)
+	require.NotNil(t, abigail)
 
 	post := softDeletesTestPost{Title: "First Title"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&abigail, "Posts").Create(&post))
-	_, err := cloneRelationQuery(t, query).Delete(&post)
+	require.NoError(t, query.HasMany[softDeletesTestPost](abigail, "Posts").Create(&post))
+	_, err = query.Query[softDeletesTestPost]().Delete(&post)
 	require.NoError(t, err)
 
-	users := []softDeletesTestUserWithTrashedPosts{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUserWithTrashedPosts{}).Has("Posts").Get(&users))
+	users, err := query.Query[softDeletesTestUserWithTrashedPosts]().Has("Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 }
 
@@ -1311,23 +1355,32 @@ func TestSoftDeletesIntegration_WithCountWithNestedDeletedRelationshipAndOnlyTra
 
 	abigail := softDeletesFindUser(t, query, "abigailotwell@gmail.com")
 	post1 := softDeletesCreatePost(t, query, &abigail, "First Title")
-	_, err := cloneRelationQuery(t, query).Delete(&post1)
+	_, err := query.Query[softDeletesTestPost]().Delete(&post1)
 	require.NoError(t, err)
 	softDeletesCreatePost(t, query, &abigail, "Second Title")
 	softDeletesCreatePost(t, query, &abigail, "Third Title")
 
 	countPosts := func(rels ...any) int64 {
-		user := softDeletesTestUserCount{}
-		require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestUserCount{}).WithCount(rels...).First(&user))
+		user, err := query.Query[softDeletesTestUserCount]().WithCount(rels...).First()
+		require.NoError(t, err)
+		require.NotNil(t, user)
 
 		return user.PostsCount
 	}
 
 	assert.Equal(t, int64(2), countPosts("Posts"))
-	assert.Equal(t, int64(1), countPosts(contractsorm.RelationCount{Name: "Posts", Callback: func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }}))
-	assert.Equal(t, int64(3), countPosts(contractsorm.RelationCount{Name: "Posts", Callback: func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() }}))
-	assert.Equal(t, int64(1), countPosts(contractsorm.RelationCount{Name: "Posts", Callback: func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed().Where("title", "First Title") }}))
-	assert.Equal(t, int64(0), countPosts(contractsorm.RelationCount{Name: "Posts", Callback: func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "First Title") }}))
+	assert.Equal(t, int64(1), countPosts(contractsorm.CountOf[softDeletesTestPost]("Posts", "", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+		return q.OnlyTrashed()
+	})))
+	assert.Equal(t, int64(3), countPosts(contractsorm.CountOf[softDeletesTestPost]("Posts", "", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+		return q.WithTrashed()
+	})))
+	assert.Equal(t, int64(1), countPosts(contractsorm.CountOf[softDeletesTestPost]("Posts", "", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+		return q.WithTrashed().Where("title", "First Title")
+	})))
+	assert.Equal(t, int64(0), countPosts(contractsorm.CountOf[softDeletesTestPost]("Posts", "", func(q contractsorm.Query[softDeletesTestPost]) contractsorm.Query[softDeletesTestPost] {
+		return q.Where("title", "First Title")
+	})))
 }
 
 func TestSoftDeletesIntegration_OrWhereWithSoftDeleteConstraint(t *testing.T) {
@@ -1341,16 +1394,16 @@ func TestSoftDeletesIntegration_OrWhereWithSoftDeleteConstraint(t *testing.T) {
 	softDeletesTestSchema(t, query)
 	softDeletesCreateUsers(t, query)
 
-	chain := func() contractsorm.Query {
-		return cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).
+	chain := func() contractsorm.Query[softDeletesTestUser] {
+		return query.Query[softDeletesTestUser]().
 			Where("email", "taylorotwell@gmail.com").OrWhere("email", "abigailotwell@gmail.com")
 	}
 
 	assert.Equal(t, `select * from "users" where ("email" = ? or "email" = ?) and "users"."deleted_at" is null`,
-		chain().ToSql().Get(&[]softDeletesTestUser{}))
+		chain().ToSql().Get())
 
-	var emails []string
-	require.NoError(t, chain().Pluck("email", &emails))
+	emails, err := chain().PluckValues[string]("email")
+	require.NoError(t, err)
 	assert.Equal(t, []string{"abigailotwell@gmail.com"}, emails)
 }
 
@@ -1363,36 +1416,40 @@ func TestSoftDeletesIntegration_MorphToWithTrashed(t *testing.T) {
 	post := softDeletesCreatePost(t, query, &abigail, "First Title")
 
 	comment := softDeletesTestComment{Body: "Comment Body", OwnerID: abigail.ID, OwnerType: "soft_deletes_test_user"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&post, "Comments").Create(&comment))
+	require.NoError(t, query.HasMany[softDeletesTestComment](&post, "Comments").Create(&comment))
 
-	_, err := cloneRelationQuery(t, query).Delete(&abigail)
+	_, err := query.Query[softDeletesTestUser]().Delete(&abigail)
 	require.NoError(t, err)
 
 	// with(['owner' => fn($q) => $q->withoutGlobalScope(SoftDeletingScope::class)]): the Go 1:1 form
 	// is RemoveScope(orm.SoftDeletingScope), which drops the Owner's soft-delete scope. Reads use
 	// Get because a single-row First leaves its cursor open while the eager query runs, which
 	// deadlocks on the harness's one-connection pool.
-	comments := []softDeletesTestComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestComment{}).
-		With("Owner", func(q contractsorm.Query) contractsorm.Query {
-			return q.RemoveScope(contractsorm.SoftDeletingScope)
-		}).Get(&comments))
+	comments, err := query.Query[softDeletesTestComment]().
+		WithRel[softDeletesTestUser]("Owner", func(q contractsorm.Query[softDeletesTestUser]) contractsorm.Query[softDeletesTestUser] {
+		return q.RemoveScope(contractsorm.SoftDeletingScope)
+	}).Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	require.NotNil(t, comments[0].Owner)
 	assert.Equal(t, abigail.Email, comments[0].Owner.Email)
 
 	// with(['owner' => fn($q) => $q->withTrashed()])
-	comments = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestComment{}).
-		With("Owner", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() }).Get(&comments))
+	comments, err = query.Query[softDeletesTestComment]().
+		WithRel[softDeletesTestUser]("Owner", func(q contractsorm.Query[softDeletesTestUser]) contractsorm.Query[softDeletesTestUser] {
+		return q.WithTrashed()
+	}).Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	require.NotNil(t, comments[0].Owner)
 	assert.Equal(t, abigail.Email, comments[0].Owner.Email)
 
 	// The comment class without soft deletes, with the same withTrashed() constraint.
-	plainComments := []testCommentWithoutSoftDelete{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&testCommentWithoutSoftDelete{}).
-		With("Owner", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() }).Get(&plainComments))
+	plainComments, err := query.Query[testCommentWithoutSoftDelete]().
+		WithRel[softDeletesTestUser]("Owner", func(q contractsorm.Query[softDeletesTestUser]) contractsorm.Query[softDeletesTestUser] {
+		return q.WithTrashed()
+	}).Get()
+	require.NoError(t, err)
 	require.Len(t, plainComments, 1)
 	require.NotNil(t, plainComments[0].Owner)
 	assert.Equal(t, abigail.Email, plainComments[0].Owner.Email)
@@ -1407,11 +1464,13 @@ func TestSoftDeletesIntegration_MorphToWithConstraints(t *testing.T) {
 	post := softDeletesCreatePost(t, query, &abigail, "First Title")
 
 	comment := softDeletesTestComment{Body: "Comment Body", OwnerID: abigail.ID, OwnerType: "soft_deletes_test_user"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&post, "Comments").Create(&comment))
+	require.NoError(t, query.HasMany[softDeletesTestComment](&post, "Comments").Create(&comment))
 
-	comments := []softDeletesTestComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestComment{}).
-		With("Owner", func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "taylorotwell@gmail.com") }).Get(&comments))
+	comments, err := query.Query[softDeletesTestComment]().
+		WithRel[softDeletesTestUser]("Owner", func(q contractsorm.Query[softDeletesTestUser]) contractsorm.Query[softDeletesTestUser] {
+		return q.Where("email", "taylorotwell@gmail.com")
+	}).Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	assert.Nil(t, comments[0].Owner)
 }
@@ -1427,21 +1486,21 @@ func TestSoftDeletesIntegration_MorphToWithoutConstraints(t *testing.T) {
 	post := softDeletesCreatePost(t, query, &abigail, "First Title")
 
 	comment := softDeletesTestComment{Body: "Comment Body", OwnerID: abigail.ID, OwnerType: "soft_deletes_test_user"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&post, "Comments").Create(&comment))
+	require.NoError(t, query.HasMany[softDeletesTestComment](&post, "Comments").Create(&comment))
 
 	// with('owner') loads abigail before she is deleted...
-	comments := []softDeletesTestComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestComment{}).With("Owner").Get(&comments))
+	comments, err := query.Query[softDeletesTestComment]().With("Owner").Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	require.NotNil(t, comments[0].Owner)
 	assert.Equal(t, abigail.Email, comments[0].Owner.Email)
 
 	// ...and the morphTo eager load applies the owner model's soft-delete scope, so it yields null after.
-	_, err := cloneRelationQuery(t, query).Delete(&abigail)
+	_, err = query.Query[softDeletesTestUser]().Delete(&abigail)
 	require.NoError(t, err)
 
-	comments = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestComment{}).With("Owner").Get(&comments))
+	comments, err = query.Query[softDeletesTestComment]().With("Owner").Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	assert.Nil(t, comments[0].Owner)
 }
@@ -1451,26 +1510,26 @@ func TestSoftDeletesIntegration_MorphToNonSoftDeletingModel(t *testing.T) {
 	softDeletesTestSchema(t, query)
 
 	taylor := testUserWithoutSoftDelete{ID: 1, Email: "taylorotwell@gmail.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&taylor).Create(map[string]any{"id": uint(1), "email": "taylorotwell@gmail.com"}))
+	require.NoError(t, query.Query[testUserWithoutSoftDelete]().Model(&taylor).Unwrap().Create(map[string]any{"id": uint(1), "email": "taylorotwell@gmail.com"}))
 
 	post := softDeletesTestPost{Title: "First Title"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&taylor, "Posts").Create(&post))
+	require.NoError(t, query.HasMany[softDeletesTestPost](&taylor, "Posts").Create(&post))
 
-	comment := softDeletesTestCommentForPlainUser{Body: "Comment Body", OwnerID: 1, OwnerType: "test_user_without_soft_delete"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&post, "Comments").Create(&comment))
+	comment := softDeletesTestComment{Body: "Comment Body", OwnerID: 1, OwnerType: "test_user_without_soft_delete"}
+	require.NoError(t, query.HasMany[softDeletesTestComment](&post, "Comments").Create(&comment))
 
-	comments := []softDeletesTestCommentForPlainUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestCommentForPlainUser{}).With("Owner").Get(&comments))
+	comments, err := query.Query[softDeletesTestCommentForPlainUser]().With("Owner").Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	require.NotNil(t, comments[0].Owner)
 	assert.Equal(t, taylor.Email, comments[0].Owner.Email)
 
 	// $taylor->delete(): the model carries no soft deletes, so this is a hard delete.
-	_, err := cloneRelationQuery(t, query).Delete(&taylor)
+	_, err = query.Query[testUserWithoutSoftDelete]().Delete(&taylor)
 	require.NoError(t, err)
 
-	comments = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletesTestCommentForPlainUser{}).With("Owner").Get(&comments))
+	comments, err = query.Query[softDeletesTestCommentForPlainUser]().With("Owner").Get()
+	require.NoError(t, err)
 	require.Len(t, comments, 1)
 	assert.Nil(t, comments[0].Owner)
 }
@@ -1484,16 +1543,16 @@ func TestSoftDeletesIntegration_SelfReferencingRelationshipWithSoftDeletes(t *te
 	softDeletesTestSchema(t, query)
 	taylor, abigail := softDeletesCreateUsers(t, query)
 
-	self := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&abigail, "SelfReferencing").Get(&self))
+	self, err := query.HasMany[softDeletesTestUser](&abigail, "SelfReferencing").Get()
+	require.NoError(t, err)
 	require.Len(t, self, 1)
 	assert.Equal(t, taylor.ID, self[0].ID)
 
-	taylorSelf := []softDeletesTestUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&taylor, "SelfReferencing").Get(&taylorSelf))
+	taylorSelf, err := query.HasMany[softDeletesTestUser](&taylor, "SelfReferencing").Get()
+	require.NoError(t, err)
 	assert.Len(t, taylorSelf, 0)
 
-	count, err := cloneRelationQuery(t, query).Model(&softDeletesTestUser{}).WhereHas("SelfReferencing").Count()
+	count, err := query.Query[softDeletesTestUser]().WhereHas("SelfReferencing").Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
 }
@@ -1509,13 +1568,8 @@ func TestSoftDeletesIntegration_RelationEagerLoadAppliesSoftDelete(t *testing.T)
 	// (oracle, illuminate/database v12.55.1, /tmp/eager-softdelete/probe.php E2). The query log shows
 	// the statement the eager loader actually ran, so the predicate is pinned on the eager path too.
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	scoped, ok := withContext.WithContext(ctx).(contractsorm.Query)
-	require.True(t, ok)
-
-	require.NoError(t, scoped.Load(&abigail, "Posts"))
+	require.NoError(t, query.WithContext(ctx).Query[softDeletesTestUser]().Load(&abigail, "Posts"))
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 1, "Load runs one related read")

@@ -44,8 +44,10 @@ type Event interface {
 	IsClean(columns ...string) bool
 	// IsDirty returns true if the given column is dirty.
 	IsDirty(columns ...string) bool
-	// Query returns the query instance.
-	Query() Query
+	// Tx returns a multi-model transaction/session handle bound to the query that raised the event.
+	Tx() *Tx
+	// EngineQuery returns the underlying engine query instance.
+	EngineQuery() EngineQuery
 	// SetAttribute sets the attribute value for the given key.
 	SetAttribute(key string, value any)
 }

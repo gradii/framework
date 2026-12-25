@@ -42,7 +42,7 @@ func (sqAliasNode) Relations() map[string]contractsorm.Relation {
 			Related:    &sqAliasNode{},
 			ForeignKey: "parent_id",
 			OwnerKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WhereKey(1)
 			},
 		},
@@ -50,8 +50,8 @@ func (sqAliasNode) Relations() map[string]contractsorm.Relation {
 			Related:    &sqAliasNode{},
 			ForeignKey: "parent_id",
 			OwnerKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("only_root", func(s contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("only_root", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.WhereKey(1)
 				})
 			},
@@ -60,7 +60,7 @@ func (sqAliasNode) Relations() map[string]contractsorm.Relation {
 			Related:    &sqAliasNode{},
 			ForeignKey: "parent_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OrderBy("id", "invalid")
 			},
 		},
@@ -68,9 +68,9 @@ func (sqAliasNode) Relations() map[string]contractsorm.Relation {
 			Related:    &sqAliasNode{},
 			ForeignKey: "parent_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfMany("id", "MAX", func(sub contractsorm.Query) contractsorm.Query {
-					return sub.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.OfMany("id", "MAX", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return sub.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.OrderBy("id", "invalid")
 					})
 				})
@@ -110,14 +110,14 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		query    contractsorm.Query
+		query    contractsorm.EngineQuery
 		wantSQL  string
 		wantArgs []any
 	}{
 		{
 			name: "mounted scope WhereKey in WhereHas",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("k", func(s contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("k", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.WhereKey(1)
 				})
 			}),
@@ -126,8 +126,8 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 		},
 		{
 			name: "mounted scope WhereKeyNot in WhereHas",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("k", func(s contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("k", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.WhereKeyNot(1)
 				})
 			}),
@@ -136,9 +136,9 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 		},
 		{
 			name: "mounted scope nested Where closure WhereKey",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("k", func(s contractsorm.Query) contractsorm.Query {
-					return s.Where(func(nested contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("k", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return s.Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return nested.WhereKey(1)
 					})
 				})
@@ -148,7 +148,7 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 		},
 		{
 			name: "direct WhereKey in WhereHas callback",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WhereKey(1)
 			}),
 			wantSQL:  `select * from "sq_nodes" where exists (select * from "sq_nodes" as "R" where "R"."id" = "sq_nodes"."parent_id" and "R"."id" = ?)`,
@@ -156,8 +156,8 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 		},
 		{
 			name: "mounted scope WithAttributes in WhereHas",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("k", func(s contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("k", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.WithAttributes("name", "root")
 				})
 			}),
@@ -166,7 +166,7 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 		},
 		{
 			name: "direct WithAttributes in WhereHas callback",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WithAttributes("name", "root")
 			}),
 			wantSQL:  `select * from "sq_nodes" where exists (select * from "sq_nodes" as "R" where "R"."id" = "sq_nodes"."parent_id" and "R"."name" = ?)`,
@@ -174,7 +174,7 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 		},
 		{
 			name: "WhereBelongsTo inside self WhereHas callback",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WhereBelongsTo(root, "Parent")
 			}),
 			wantSQL:  `select * from "sq_nodes" where exists (select * from "sq_nodes" as "R" where "R"."id" = "sq_nodes"."parent_id" and "R"."parent_id" in (?))`,
@@ -202,8 +202,8 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 			name: "WithCount mounted scope WhereKey on self relation",
 			query: node().WithCount(contractsorm.RelationCount{
 				Name: "Parent",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("k", func(s contractsorm.Query) contractsorm.Query {
+				Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return q.ApplyScope("k", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.WhereKey(1)
 					})
 				},
@@ -213,8 +213,8 @@ func TestSelfRelationSubquery_ColumnQualificationUsesSelfAlias(t *testing.T) {
 		},
 		{
 			name: "nested self WhereHas uses plain table at second level",
-			query: node().WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.WhereHas("Parent", func(gp contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Parent", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.WhereHas("Parent", func(gp contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return gp.WhereKey(1)
 				})
 			}),
@@ -244,15 +244,15 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 
 	cases := []struct {
 		name    string
-		query   contractsorm.Query
+		query   contractsorm.EngineQuery
 		wantErr error
 	}{
 		{
 			name: "WithCount mounted scope OrderBy invalid",
 			query: node().WithCount(contractsorm.RelationCount{
 				Name: "Children",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+				Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.OrderBy("id", "invalid")
 					})
 				},
@@ -263,7 +263,7 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 			name: "WithCount direct callback OrderBy invalid",
 			query: node().WithCount(contractsorm.RelationCount{
 				Name: "Children",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
+				Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.OrderBy("id", "invalid")
 				},
 			}),
@@ -273,8 +273,8 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 			name: "WithCount mounted scope missing nested relation",
 			query: node().WithCount(contractsorm.RelationCount{
 				Name: "Children",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+				Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.WhereHas("Nope")
 					})
 				},
@@ -283,8 +283,8 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 		},
 		{
 			name: "WhereHas mounted scope OrderBy invalid",
-			query: node().WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Children", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.OrderBy("id", "invalid")
 				})
 			}),
@@ -292,15 +292,15 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 		},
 		{
 			name: "WhereHas direct callback OrderBy invalid",
-			query: node().WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
+			query: node().WhereHas("Children", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OrderBy("id", "invalid")
 			}),
 			wantErr: errors.QueryOrderDirectionInvalid,
 		},
 		{
 			name: "WhereHasMorph mounted scope OrderBy invalid (MorphMany)",
-			query: node().WhereHasMorph("MorphItems", []any{&sqAliasNode{}}, func(q contractsorm.Query, _ string) contractsorm.Query {
-				return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+			query: node().WhereHasMorph("MorphItems", []any{&sqAliasNode{}}, func(q contractsorm.EngineQuery, _ string) contractsorm.EngineQuery {
+				return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.OrderBy("id", "invalid")
 				})
 			}),
@@ -308,8 +308,8 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 		},
 		{
 			name: "WhereHasMorph mounted scope OrderBy invalid (MorphTo)",
-			query: morph().WhereHasMorph("Itemable", []any{&sqAliasNode{}}, func(q contractsorm.Query, _ string) contractsorm.Query {
-				return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+			query: morph().WhereHasMorph("Itemable", []any{&sqAliasNode{}}, func(q contractsorm.EngineQuery, _ string) contractsorm.EngineQuery {
+				return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.OrderBy("id", "invalid")
 				})
 			}),
@@ -332,7 +332,7 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 		},
 		{
 			name: "nested Where closure OrderBy invalid",
-			query: node().Where(func(nested contractsorm.Query) contractsorm.Query {
+			query: node().Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return nested.OrderBy("id", "invalid")
 			}),
 			wantErr: errors.QueryOrderDirectionInvalid,
@@ -341,9 +341,9 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 			name: "nested Where closure OrderBy invalid inside WithCount scope",
 			query: node().WithCount(contractsorm.RelationCount{
 				Name: "Children",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
-						return s.Where(func(nested contractsorm.Query) contractsorm.Query {
+				Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
+						return s.Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return nested.OrderBy("id", "invalid")
 						})
 					})
@@ -363,8 +363,8 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 	}
 
 	t.Run("deferred subquery scope error does not poison outer query conditions.err", func(t *testing.T) {
-		q := node().WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
-			return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+		q := node().WhereHas("Children", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.OrderBy("id", "invalid")
 			})
 		}).(*OrmBuilder)
@@ -377,8 +377,8 @@ func TestSubqueryAndClosureErrors_PropagateOnCompile(t *testing.T) {
 		base := node()
 		cloned := base.Clone().WithCount(contractsorm.RelationCount{
 			Name: "Children",
-			Callback: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+			Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.OrderBy("id", "invalid")
 				})
 			},

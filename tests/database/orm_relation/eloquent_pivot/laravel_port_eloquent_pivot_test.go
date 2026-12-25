@@ -21,10 +21,10 @@ import (
 //   - Hydrated many-to-many rows in Go populate typed Pivot structs declared on the related model
 //     (ContributorPivot / CollaboratorPivot / SubscriptionPivot), while the PivotModel object
 //     surface (GetKey, GetQueueableID, GetRelatedKey, GetForeignKey) lives on relations.Pivot as
-//     constructed by BelongsToManyRelation.NewPivot / NewExistingPivot (mirroring Eloquent's
+//     constructed by BelongsToManyQuery.NewPivot / NewExistingPivot (mirroring Eloquent's
 //     BelongsToMany::hydratePivotRelation -> newExistingPivot).
 //   - Eloquent's `->using(PivotTestSubscription::class)` where PivotTestSubscription declares
-//     `protected $attributes = ['status' => 'active']` is expressed via BelongsToManyRelation.Using
+//     `protected $attributes = ['status' => 'active']` is expressed via BelongsToManyQuery.Using
 //     with a PivotFactory seeding default `status = "active"` underneath incoming attributes, proving
 //     that declaration-level Many2Many.PivotValues (e.g. `status = "inactive"`) overrides the custom
 //     pivot's default in both NewPivot and Attach.
@@ -157,11 +157,11 @@ func (epProject) Relations() map[string]contractsorm.Relation {
 
 // --- schema ------------------------------------------------------------------
 
-func epSetup(t *testing.T) contractsorm.Query {
+func epSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, email varchar not null, created_at datetime null, updated_at datetime null)`,
 		`create table projects (id integer primary key autoincrement, name varchar not null, created_at datetime null, updated_at datetime null)`,
 		`create table collaborators (user_id integer not null, project_id integer not null, permissions text null)`,
@@ -169,30 +169,25 @@ func epSetup(t *testing.T) contractsorm.Query {
 		`create table subscriptions (user_id integer not null, project_id integer not null, status varchar not null)`,
 	)
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus -----------------------------------------------------
 
 func TestEloquentPivot_PivotConvenientHelperReturnExpectedResult(t *testing.T) {
-	query := epSetup(t)
+	tx := epSetup(t)
 
 	user := epUser{Email: "taylor@laravel.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[epUser]().Create(&user))
 	user2 := epUser{Email: "ralph@ralphschindler.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user2))
+	require.NoError(t, tx.Query[epUser]().Create(&user2))
 	project := epProject{Name: "Test Project"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&project))
+	require.NoError(t, tx.Query[epProject]().Create(&project))
 
-	contributorsRel, ok := cloneRelationQuery(t, query).Related(&project, "Contributors").(contractsorm.BelongsToManyRelation)
-	require.True(t, ok)
-	require.NoError(t, contributorsRel.Attach([]any{user.ID}))
+	require.NoError(t, tx.Many2Many[epUser](&project, "Contributors").Attach([]any{user.ID}))
+	require.NoError(t, tx.Many2Many[epUser](&project, "Collaborators").Attach([]any{user2.ID}))
 
-	collaboratorsRel, ok := cloneRelationQuery(t, query).Related(&project, "Collaborators").(contractsorm.BelongsToManyRelation)
-	require.True(t, ok)
-	require.NoError(t, collaboratorsRel.Attach([]any{user2.ID}))
-
-	require.NoError(t, cloneRelationQuery(t, query).Load(&project, "Contributors"))
+	require.NoError(t, tx.Query[epProject]().Load(&project, "Contributors"))
 	require.Len(t, project.Contributors, 1)
 	hydratedContributor := project.Contributors[0].ContributorPivot
 	contributorAttrs := map[string]any{
@@ -203,9 +198,7 @@ func TestEloquentPivot_PivotConvenientHelperReturnExpectedResult(t *testing.T) {
 	if hydratedContributor.Permissions != nil {
 		contributorAttrs["permissions"] = *hydratedContributor.Permissions
 	}
-	contributorModel, err := cloneRelationQuery(t, query).
-		Related(&project, "Contributors").(contractsorm.BelongsToManyRelation).
-		NewExistingPivot(contributorAttrs)
+	contributorModel, err := tx.Many2Many[epUser](&project, "Contributors").NewExistingPivot(contributorAttrs)
 	require.NoError(t, err)
 	contributorPivot, ok := contributorModel.(*relations.Pivot)
 	require.True(t, ok)
@@ -214,7 +207,7 @@ func TestEloquentPivot_PivotConvenientHelperReturnExpectedResult(t *testing.T) {
 	assert.Equal(t, "user_id", contributorPivot.GetRelatedKey())
 	assert.Equal(t, "project_id", contributorPivot.GetForeignKey())
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&project, "Collaborators"))
+	require.NoError(t, tx.Query[epProject]().Load(&project, "Collaborators"))
 	require.Len(t, project.Collaborators, 1)
 	hydratedCollaborator := project.Collaborators[0].CollaboratorPivot
 	collaboratorAttrs := map[string]any{
@@ -224,9 +217,7 @@ func TestEloquentPivot_PivotConvenientHelperReturnExpectedResult(t *testing.T) {
 	if hydratedCollaborator.Permissions != nil {
 		collaboratorAttrs["permissions"] = *hydratedCollaborator.Permissions
 	}
-	collaboratorModel, err := cloneRelationQuery(t, query).
-		Related(&project, "Collaborators").(contractsorm.BelongsToManyRelation).
-		NewExistingPivot(collaboratorAttrs)
+	collaboratorModel, err := tx.Many2Many[epUser](&project, "Collaborators").NewExistingPivot(collaboratorAttrs)
 	require.NoError(t, err)
 	collaboratorPivot, ok := collaboratorModel.(*relations.Pivot)
 	require.True(t, ok)
@@ -237,44 +228,38 @@ func TestEloquentPivot_PivotConvenientHelperReturnExpectedResult(t *testing.T) {
 }
 
 func TestEloquentPivot_PivotValuesCanBeSetFromRelationDefinition(t *testing.T) {
-	query := epSetup(t)
-	builder, ok := query.(*databasegorm.OrmBuilder)
+	tx := epSetup(t)
+	builder, ok := tx.EngineQuery().(*databasegorm.OrmBuilder)
 	require.True(t, ok)
 	factory := epSubscriptionPivotFactory(builder)
 
 	user := epUser{Email: "taylor@laravel.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[epUser]().Create(&user))
 	active := epProject{Name: "Active Project"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&active))
+	require.NoError(t, tx.Query[epProject]().Create(&active))
 	inactive := epProject{Name: "Inactive Project"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&inactive))
+	require.NoError(t, tx.Query[epProject]().Create(&inactive))
 
-	activePivot, err := cloneRelationQuery(t, query).
-		Related(&user, "ActiveSubscriptions").(contractsorm.BelongsToManyRelation).
+	activePivot, err := tx.Many2Many[epProject](&user, "ActiveSubscriptions").
 		Using(factory).
 		NewPivot(nil, false)
 	require.NoError(t, err)
 	assert.Equal(t, "active", activePivot.Attributes()["status"])
 
-	inactivePivot, err := cloneRelationQuery(t, query).
-		Related(&user, "InactiveSubscriptions").(contractsorm.BelongsToManyRelation).
+	inactivePivot, err := tx.Many2Many[epProject](&user, "InactiveSubscriptions").
 		Using(factory).
 		NewPivot(nil, false)
 	require.NoError(t, err)
 	assert.Equal(t, "inactive", inactivePivot.Attributes()["status"])
 
-	require.NoError(t, cloneRelationQuery(t, query).
-		Related(&user, "ActiveSubscriptions").(contractsorm.BelongsToManyRelation).
-		Attach([]any{active.ID}))
-	require.NoError(t, cloneRelationQuery(t, query).
-		Related(&user, "InactiveSubscriptions").(contractsorm.BelongsToManyRelation).
-		Attach([]any{inactive.ID}))
+	require.NoError(t, tx.Many2Many[epProject](&user, "ActiveSubscriptions").Attach([]any{active.ID}))
+	require.NoError(t, tx.Many2Many[epProject](&user, "InactiveSubscriptions").Attach([]any{inactive.ID}))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "ActiveSubscriptions"))
+	require.NoError(t, tx.Query[epUser]().Load(&user, "ActiveSubscriptions"))
 	require.Len(t, user.ActiveSubscriptions, 1)
 	assert.Equal(t, "active", user.ActiveSubscriptions[0].Pivot.Status)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "InactiveSubscriptions"))
+	require.NoError(t, tx.Query[epUser]().Load(&user, "InactiveSubscriptions"))
 	require.Len(t, user.InactiveSubscriptions, 1)
 	assert.Equal(t, "inactive", user.InactiveSubscriptions[0].Pivot.Status)
 }

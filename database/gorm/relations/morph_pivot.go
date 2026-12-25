@@ -188,7 +188,7 @@ func (m *MorphPivot) SetMorphClass(morphClass string) *MorphPivot {
 // attributes carry one, else the foreign key / related key pair. The method is protected in PHP;
 // the observable SQL shapes are the save / delete statements probed below, which reach it through
 // the override chain.
-func (m *MorphPivot) SetKeysForSelectQuery(query contractsorm.Query) contractsorm.Query {
+func (m *MorphPivot) SetKeysForSelectQuery(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 	query = query.Where(m.morphType, "=", m.morphClassValue())
 
 	return m.Pivot.SetKeysForSelectQuery(query)
@@ -199,7 +199,7 @@ func (m *MorphPivot) SetKeysForSelectQuery(query contractsorm.Query) contractsor
 // ($query)` — in PHP that re-dispatches into THIS type's SetKeysForSelectQuery, which writes the
 // morph clause a second time before the base key where; this Go port mirrors the same two writes
 // (see the file comment; oracle SQL quoted there).
-func (m *MorphPivot) SetKeysForSaveQuery(query contractsorm.Query) contractsorm.Query {
+func (m *MorphPivot) SetKeysForSaveQuery(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 	query = query.Where(m.morphType, "=", m.morphClassValue())
 
 	return m.SetKeysForSelectQuery(query)
@@ -448,7 +448,7 @@ func (m *MorphPivot) GetQueueableID() any {
 // A segmented id with fewer than six segments reports the named
 // errors.OrmMorphPivotRestorationIDInvalid (PHP warns and drops the null segments — the file
 // comment quotes the executed evidence); more than six segments use the first six.
-func (m *MorphPivot) NewQueryForRestoration(ids any) (contractsorm.Query, error) {
+func (m *MorphPivot) NewQueryForRestoration(ids any) (contractsorm.EngineQuery, error) {
 	if list, ok := pivotIDList(ids); ok {
 		return m.newQueryForCollectionRestoration(list)
 	}
@@ -470,7 +470,7 @@ func (m *MorphPivot) NewQueryForRestoration(ids any) (contractsorm.Query, error)
 // upstream v12.55.1 fatally recurses on that branch (parent::newQueryForRestoration re-dispatches
 // back into this override until the stack dies — executed evidence in the file comment), so the
 // Go port completes the Model whereKey path the source intends.
-func (m *MorphPivot) newQueryForCollectionRestoration(ids []any) (contractsorm.Query, error) {
+func (m *MorphPivot) newQueryForCollectionRestoration(ids []any) (contractsorm.EngineQuery, error) {
 	if len(ids) == 0 {
 		return m.Pivot.restoreByKey(ids)
 	}
@@ -497,7 +497,7 @@ func (m *MorphPivot) newQueryForCollectionRestoration(ids []any) (contractsorm.Q
 		foreign, foreignValue := segments[0], segments[1]
 		related, relatedValue := segments[2], segments[3]
 		morphType, morphClass := segments[4], segments[5]
-		query = query.OrWhere(func(inner contractsorm.Query) contractsorm.Query {
+		query = query.OrWhere(func(inner contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return inner.Where(foreign, "=", foreignValue).
 				Where(related, "=", relatedValue).
 				Where(morphType, "=", morphClass)
@@ -511,7 +511,7 @@ func (m *MorphPivot) newQueryForCollectionRestoration(ids []any) (contractsorm.Q
 // "foreignKey:value:relatedKey:value:morphType:morphClass" id into its three where pairs —
 // MorphPivot.php:149-153's `->where($segments[0], $segments[1])->where($segments[2],
 // $segments[3])->where($segments[4], $segments[5])`.
-func (m *MorphPivot) restoreFromMorphSegments(id string) (contractsorm.Query, error) {
+func (m *MorphPivot) restoreFromMorphSegments(id string) (contractsorm.EngineQuery, error) {
 	segments := strings.Split(id, ":")
 	if len(segments) < 6 {
 		return nil, errors.OrmMorphPivotRestorationIDInvalid.Args(id)

@@ -18,8 +18,7 @@ import (
 )
 
 // eagerScopedRelated is the eager-read target in "table": it carries the related_id FK the HasMany
-// resolves on and a column for the relation's mounted scope to filter (the corpus's
-// globalScopesTestModel carries neither, so it can back the existence path but not a relation read).
+// resolves on and a column for the relation's mounted scope to filter.
 type eagerScopedRelated struct {
 	ID        uint64 `gorm:"column:id;primaryKey;autoIncrement"`
 	Active    int    `gorm:"column:active"`
@@ -44,20 +43,23 @@ func (eagerScopedOwner) TableName() string { return "table2" }
 
 func (eagerScopedOwner) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
-		"Related": contractsorm.HasMany{Related: &eagerScopedRelated{}, ForeignKey: "related_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.Where("foo", "bar").ApplyScope("ActiveScope", globalScopesActiveScope)
-			}},
+		"Related": contractsorm.HasMany{
+			Related:    &eagerScopedRelated{},
+			ForeignKey: "related_id",
+			OnQuery: contractsorm.Rel[eagerScopedRelated](func(q contractsorm.Query[eagerScopedRelated]) contractsorm.Query[eagerScopedRelated] {
+				return q.Where("foo", "bar").ApplyScope("ActiveScope", globalScopesActiveScope[eagerScopedRelated])
+			}),
+		},
 	}
 }
 
 func TestEagerGlobalScopes_RelatedModelScopeReachesEagerChild(t *testing.T) {
-	query := newRelationQuery(t)
-	globalScopesSchema(t, query)
-	globalScopesSeedRelationRows(t, query)
+	tx := newRelationQuery(t)
+	globalScopesSchema(t, tx)
+	globalScopesSeedRelationRows(t, tx)
 
-	owners := []eagerScopedOwner{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerScopedOwner{}).With("Related").Get(&owners))
+	owners, err := tx.Query[eagerScopedOwner]().With("Related").Get()
+	require.NoError(t, err)
 
 	byName := map[string]eagerScopedOwner{}
 	for _, owner := range owners {
@@ -93,11 +95,11 @@ func (eagerNoPropCountry) Relations() map[string]contractsorm.Relation {
 			Through:   &eagerNoPropUser{},
 			FirstKey:  "country_id",
 			SecondKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("published", func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[eagerNoPropPost](func(q contractsorm.Query[eagerNoPropPost]) contractsorm.Query[eagerNoPropPost] {
+				return q.ApplyScope("published", func(q contractsorm.Query[eagerNoPropPost]) contractsorm.Query[eagerNoPropPost] {
 					return q.Where("published", 1)
 				})
-			},
+			}),
 		},
 	}
 }
@@ -126,21 +128,19 @@ func (eagerNoPropPost) TableName() string { return "enp_posts" }
 // With(...) or through eager With(...) child queries, even when parent and child share column names.
 func TestEagerGlobalScopes_OuterBuilderScopeDoesNotPropagateToEagerOrThrough(t *testing.T) {
 	t.Run("plain eager With", func(t *testing.T) {
-		query := newRelationQuery(t)
-		globalScopesSchema(t, query)
-		globalScopesSeedRelationRows(t, query)
+		tx := newRelationQuery(t)
+		globalScopesSchema(t, tx)
+		globalScopesSeedRelationRows(t, tx)
 
 		// Outer scope restricts table2 to active = 0 and name = "a" (table also has active, where
 		// the matching related row has active = 1, and has no "bar" column). If the outer scope
 		// leaked into the eager child, either the query would error on "bar" or drop active = 1 rows.
-		var owners []eagerScopedOwner
-		err := cloneRelationQuery(t, query).
-			Model(&eagerScopedOwner{}).
-			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+		owners, err := tx.Query[eagerScopedOwner]().
+			ApplyScope("outer_only", func(q contractsorm.Query[eagerScopedOwner]) contractsorm.Query[eagerScopedOwner] {
 				return q.Where("bar", "baz").Where("name", "a")
 			}).
 			With("Related").
-			Get(&owners)
+			Get()
 		require.NoError(t, err)
 		require.Len(t, owners, 1)
 		assert.Equal(t, "a", owners[0].Name)
@@ -149,8 +149,8 @@ func TestEagerGlobalScopes_OuterBuilderScopeDoesNotPropagateToEagerOrThrough(t *
 	})
 
 	t.Run("through eager With", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table enp_countries (id integer primary key autoincrement, name text)`,
 			`create table enp_users (id integer primary key autoincrement, country_id integer, name text, deleted_at datetime)`,
 			`create table enp_posts (id integer primary key autoincrement, user_id integer, name text, published integer, deleted_at datetime)`,
@@ -158,38 +158,36 @@ func TestEagerGlobalScopes_OuterBuilderScopeDoesNotPropagateToEagerOrThrough(t *
 
 		us := &eagerNoPropCountry{Name: "US"}
 		uk := &eagerNoPropCountry{Name: "UK"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(us))
-		require.NoError(t, cloneRelationQuery(t, query).Create(uk))
+		require.NoError(t, tx.Query[eagerNoPropCountry]().Create(us))
+		require.NoError(t, tx.Query[eagerNoPropCountry]().Create(uk))
 
 		liveUser := &eagerNoPropUser{CountryID: us.ID, Name: "alice"}
 		trashedUser := &eagerNoPropUser{CountryID: us.ID, Name: "bob"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(liveUser))
-		require.NoError(t, cloneRelationQuery(t, query).Create(trashedUser))
-		_, err := cloneRelationQuery(t, query).Delete(trashedUser)
+		require.NoError(t, tx.Query[eagerNoPropUser]().Create(liveUser))
+		require.NoError(t, tx.Query[eagerNoPropUser]().Create(trashedUser))
+		_, err := tx.Query[eagerNoPropUser]().Delete(trashedUser)
 		require.NoError(t, err)
 
 		pubPost := &eagerNoPropPost{UserID: liveUser.ID, Name: "post_one", Published: 1}
 		draftPost := &eagerNoPropPost{UserID: liveUser.ID, Name: "post_draft", Published: 0}
 		trashedPost := &eagerNoPropPost{UserID: liveUser.ID, Name: "post_trashed", Published: 1}
 		trashedUserPost := &eagerNoPropPost{UserID: trashedUser.ID, Name: "post_deleted_parent", Published: 1}
-		require.NoError(t, cloneRelationQuery(t, query).Create(pubPost))
-		require.NoError(t, cloneRelationQuery(t, query).Create(draftPost))
-		require.NoError(t, cloneRelationQuery(t, query).Create(trashedPost))
-		require.NoError(t, cloneRelationQuery(t, query).Create(trashedUserPost))
-		_, err = cloneRelationQuery(t, query).Delete(trashedPost)
+		require.NoError(t, tx.Query[eagerNoPropPost]().Create(pubPost))
+		require.NoError(t, tx.Query[eagerNoPropPost]().Create(draftPost))
+		require.NoError(t, tx.Query[eagerNoPropPost]().Create(trashedPost))
+		require.NoError(t, tx.Query[eagerNoPropPost]().Create(trashedUserPost))
+		_, err = tx.Query[eagerNoPropPost]().Delete(trashedPost)
 		require.NoError(t, err)
 
 		// Outer scope constrains "name" = "US". Both enp_users and enp_posts also have a "name"
 		// column with non-"US" values, so any scope leakage into the through eager queries would
 		// drop pubPost or fail with an ambiguous column error.
-		var countries []eagerNoPropCountry
-		err = cloneRelationQuery(t, query).
-			Model(&eagerNoPropCountry{}).
-			ApplyScope("only_us", func(q contractsorm.Query) contractsorm.Query {
+		countries, err := tx.Query[eagerNoPropCountry]().
+			ApplyScope("only_us", func(q contractsorm.Query[eagerNoPropCountry]) contractsorm.Query[eagerNoPropCountry] {
 				return q.Where("name", "US")
 			}).
 			With("Posts").
-			Get(&countries)
+			Get()
 		require.NoError(t, err)
 		require.Len(t, countries, 1)
 		assert.Equal(t, "US", countries[0].Name)
@@ -198,50 +196,45 @@ func TestEagerGlobalScopes_OuterBuilderScopeDoesNotPropagateToEagerOrThrough(t *
 	})
 
 	t.Run("WithCount, WithExists, and soft-deletable plain eager With callback", func(t *testing.T) {
-		query := newRelationQuery(t)
-		runRelationSchema(t, query,
+		tx := newRelationQuery(t)
+		runRelationSchema(t, tx,
 			`create table enp_countries (id integer primary key autoincrement, name text)`,
 			`create table enp_users (id integer primary key autoincrement, country_id integer, name text, deleted_at datetime)`,
 		)
 
 		us := &eagerNoPropCountry{Name: "US"}
 		uk := &eagerNoPropCountry{Name: "UK"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(us))
-		require.NoError(t, cloneRelationQuery(t, query).Create(uk))
+		require.NoError(t, tx.Query[eagerNoPropCountry]().Create(us))
+		require.NoError(t, tx.Query[eagerNoPropCountry]().Create(uk))
 
 		alice := &eagerNoPropUser{CountryID: us.ID, Name: "alice"}
 		carol := &eagerNoPropUser{CountryID: us.ID, Name: "carol"}
 		trashedAlice := &eagerNoPropUser{CountryID: us.ID, Name: "alice"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(alice))
-		require.NoError(t, cloneRelationQuery(t, query).Create(carol))
-		require.NoError(t, cloneRelationQuery(t, query).Create(trashedAlice))
-		_, err := cloneRelationQuery(t, query).Delete(trashedAlice)
+		require.NoError(t, tx.Query[eagerNoPropUser]().Create(alice))
+		require.NoError(t, tx.Query[eagerNoPropUser]().Create(carol))
+		require.NoError(t, tx.Query[eagerNoPropUser]().Create(trashedAlice))
+		_, err := tx.Query[eagerNoPropUser]().Delete(trashedAlice)
 		require.NoError(t, err)
 
 		// Outer scope constrains "name" = "US" while enp_users rows have name "alice"/"carol":
 		// outer scope must not leak into WithCount, WithExists, or eager With("Users", ...), while
 		// each subquery/eager callback's own ApplyScope and enp_users's SoftDeletingScope both apply.
-		var countries []eagerNoPropCountry
-		err = cloneRelationQuery(t, query).
-			Model(&eagerNoPropCountry{}).
-			ApplyScope("only_us", func(q contractsorm.Query) contractsorm.Query {
+		countries, err := tx.Query[eagerNoPropCountry]().
+			ApplyScope("only_us", func(q contractsorm.Query[eagerNoPropCountry]) contractsorm.Query[eagerNoPropCountry] {
 				return q.Where("name", "US")
 			}).
-			WithCount(contractsorm.RelationCount{
-				Name: "Users",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("only_alice", func(q contractsorm.Query) contractsorm.Query {
-						return q.Where("name", "alice")
-					})
-				},
-			}).
+			WithCountRel[eagerNoPropUser]("Users", "", func(q contractsorm.Query[eagerNoPropUser]) contractsorm.Query[eagerNoPropUser] {
+			return q.ApplyScope("only_alice", func(q contractsorm.Query[eagerNoPropUser]) contractsorm.Query[eagerNoPropUser] {
+				return q.Where("name", "alice")
+			})
+		}).
 			WithExists("Users").
-			With("Users", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("only_alice", func(q contractsorm.Query) contractsorm.Query {
-					return q.Where("name", "alice")
-				})
-			}).
-			Get(&countries)
+			WithRel[eagerNoPropUser]("Users", func(q contractsorm.Query[eagerNoPropUser]) contractsorm.Query[eagerNoPropUser] {
+			return q.ApplyScope("only_alice", func(q contractsorm.Query[eagerNoPropUser]) contractsorm.Query[eagerNoPropUser] {
+				return q.Where("name", "alice")
+			})
+		}).
+			Get()
 		require.NoError(t, err)
 		require.Len(t, countries, 1)
 		assert.Equal(t, "US", countries[0].Name)

@@ -122,7 +122,7 @@ func TestCompileSelect_ExpandsSliceAlreadyInsideParens(t *testing.T) {
 func TestCompileSelect_NestedCallbackIsGrouped(t *testing.T) {
 	query := newRelQueryWith(t, &relUser{}).
 		Where("id", 1).
-		OrWhere(func(child contractsorm.Query) contractsorm.Query {
+		OrWhere(func(child contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return child.Where("name", "John")
 		}).(*OrmBuilder)
 
@@ -359,13 +359,13 @@ func TestCompileSelect_CombinesSelectAndSelectRaw(t *testing.T) {
 func TestCompileSelect_SelectAndSelectRawKeepCallOrder(t *testing.T) {
 	tests := []struct {
 		name         string
-		build        func(contractsorm.Query) contractsorm.Query
+		build        func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		wantSQL      string
 		wantBindings []any
 	}{
 		{
 			name: "repeated SelectRaw appends",
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.SelectRaw("count(name) as name_count").SelectRaw("sum(id) as total_id")
 			},
 			wantSQL:      `select count(name) as name_count, sum(id) as total_id from "rel_users"`,
@@ -373,7 +373,7 @@ func TestCompileSelect_SelectAndSelectRawKeepCallOrder(t *testing.T) {
 		},
 		{
 			name: "SelectRaw then Select replaces the raw expression",
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.SelectRaw("count(avatar) as count").Select("name")
 			},
 			wantSQL:      `select "name" from "rel_users"`,
@@ -381,7 +381,7 @@ func TestCompileSelect_SelectAndSelectRawKeepCallOrder(t *testing.T) {
 		},
 		{
 			name: "Select then SelectRaw keeps the column first",
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Select("name").SelectRaw("count(avatar) as count")
 			},
 			wantSQL:      `select "name", count(avatar) as count from "rel_users"`,
@@ -389,7 +389,7 @@ func TestCompileSelect_SelectAndSelectRawKeepCallOrder(t *testing.T) {
 		},
 		{
 			name: "Select clears earlier raw columns and bindings",
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.SelectRaw("? as a", 1).Select("name").SelectRaw("? as b", 2).Where("id", 9)
 			},
 			wantSQL:      `select "name", ? as b from "rel_users" where "id" = ?`,
@@ -397,7 +397,7 @@ func TestCompileSelect_SelectAndSelectRawKeepCallOrder(t *testing.T) {
 		},
 		{
 			name: "identical SelectRaw calls each keep their placeholder",
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.SelectRaw("? as flag", 1).SelectRaw("? as flag", 2).Where("id", 9)
 			},
 			wantSQL:      `select ? as flag, ? as flag from "rel_users" where "id" = ?`,
@@ -440,19 +440,19 @@ func TestCompileSelect_FluentCallsMutateTheReceiver(t *testing.T) {
 func TestCompileSelect_CloneIsolatesBranches(t *testing.T) {
 	for _, test := range []struct {
 		name   string
-		second func(q contractsorm.Query) contractsorm.Query
+		second func(q contractsorm.EngineQuery) contractsorm.EngineQuery
 		want   string
 	}{
 		{
 			name: "two raw branches",
-			second: func(q contractsorm.Query) contractsorm.Query {
+			second: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.SelectRaw("q2_only")
 			},
 			want: `select a, b, c, q2_only from "users"`,
 		},
 		{
 			name: "named column branch",
-			second: func(q contractsorm.Query) contractsorm.Query {
+			second: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Select("name")
 			},
 			want: `select "name" from "users"`,
@@ -464,7 +464,7 @@ func TestCompileSelect_CloneIsolatesBranches(t *testing.T) {
 			second := test.second(base.(*OrmBuilder).clone())
 
 			for _, branch := range []struct {
-				query contractsorm.Query
+				query contractsorm.EngineQuery
 				want  string
 			}{
 				{first, `select a, b, c, q1_only from "users"`},
@@ -527,20 +527,20 @@ func TestCompileSelect_SelectResetsColumns(t *testing.T) {
 func TestCompileSelect_DistinctKeepsSelection(t *testing.T) {
 	for _, test := range []struct {
 		name     string
-		selects  func(contractsorm.Query) contractsorm.Query
+		selects  func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		wantSQL  string
 		bindings []any
 	}{
 		{
 			name: "named selection",
-			selects: func(q contractsorm.Query) contractsorm.Query {
+			selects: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Select("name")
 			},
 			wantSQL: `select distinct "name" from "users"`,
 		},
 		{
 			name: "raw selection and binding",
-			selects: func(q contractsorm.Query) contractsorm.Query {
+			selects: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.SelectRaw("? as flag", 1).Where("id", 9)
 			},
 			wantSQL:  `select distinct ? as flag from "users" where "id" = ?`,

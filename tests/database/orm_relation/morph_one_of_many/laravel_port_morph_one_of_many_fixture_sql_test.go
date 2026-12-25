@@ -16,5 +16,5 @@ import (
 func TestMorphOneOfMany_ClosureFixtureRendersLaravelSQL(t *testing.T) {
 	product := morphOneOfManyProduct{ID: 1}
 	assert.Equal(t, `select "states".* from "states" inner join (select max("states"."id") as "id_aggregate", "states"."stateful_id", "states"."stateful_type" from "states" where "type" = ? and "states"."stateful_type" = ? and "states"."stateful_id" = ? and "states"."stateful_id" is not null group by "states"."stateful_id", "states"."stateful_type") as "current_foo_state" on "current_foo_state"."id_aggregate" = "states"."id" and "current_foo_state"."stateful_type" = "states"."stateful_type" and "current_foo_state"."stateful_id" = "states"."stateful_id" where "states"."stateful_type" = ? and "states"."stateful_id" = ? and "states"."stateful_id" is not null`,
-		newRelationQuery(t).Related(&product, "CurrentFooState").ToSql().Get(&[]morphOneOfManyState{}))
+		newRelationQuery(t).MorphOne[morphOneOfManyState](&product, "CurrentFooState").ToSql().Get())
 }

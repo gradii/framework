@@ -77,7 +77,7 @@ func (ebtUser) Relations() map[string]contractsorm.Relation {
 // --- schema & seeding --------------------------------------------------------
 
 // ebtSetup mirrors EloquentBelongsToTest::afterRefreshingDatabase().
-func ebtSetup(t *testing.T) contractsorm.Query {
+func ebtSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	query := newRelationQuery(t)
@@ -87,10 +87,10 @@ func ebtSetup(t *testing.T) contractsorm.Query {
 
 	slug := str.Random(16)
 	user := ebtUser{Slug: &slug}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ebtUser]().Create(&user))
 
 	child := ebtUser{ParentID: &user.ID, ParentSlug: user.Slug}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&child))
+	require.NoError(t, query.Query[ebtUser]().Create(&child))
 
 	return query
 }
@@ -100,8 +100,8 @@ func ebtSetup(t *testing.T) contractsorm.Query {
 func TestEloquentBelongsTo_HasSelf(t *testing.T) {
 	query := ebtSetup(t)
 
-	var users []ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").Get(&users))
+	users, err := query.Query[ebtUser]().Has("Parent").Get()
+	require.NoError(t, err)
 
 	assert.Len(t, users, 1)
 }
@@ -109,8 +109,8 @@ func TestEloquentBelongsTo_HasSelf(t *testing.T) {
 func TestEloquentBelongsTo_HasSelfCustomOwnerKey(t *testing.T) {
 	query := ebtSetup(t)
 
-	var users []ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("ParentBySlug").Get(&users))
+	users, err := query.Query[ebtUser]().Has("ParentBySlug").Get()
+	require.NoError(t, err)
 
 	assert.Len(t, users, 1)
 }
@@ -118,19 +118,19 @@ func TestEloquentBelongsTo_HasSelfCustomOwnerKey(t *testing.T) {
 func TestEloquentBelongsTo_AssociateWithModel(t *testing.T) {
 	query := ebtSetup(t)
 
-	var parent ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).DoesntHave("Parent").First(&parent))
-	var child ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").First(&child))
+	parent, err := query.Query[ebtUser]().DoesntHave("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
+	child, err := query.Query[ebtUser]().Has("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 
-	rel, ok := cloneRelationQuery(t, query).Related(&parent, "Parent").(contractsorm.BelongsToRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.Associate(&child))
+	require.NoError(t, query.BelongsTo[ebtUser](parent, "Parent").Associate(child))
 
 	require.NotNil(t, parent.ParentID)
 	assert.Equal(t, child.ID, *parent.ParentID)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&parent, "Parent"))
+	require.NoError(t, query.Query[ebtUser]().Load(parent, "Parent"))
 	require.NotNil(t, parent.Parent)
 	assert.Equal(t, child.ID, parent.Parent.ID)
 }
@@ -138,75 +138,83 @@ func TestEloquentBelongsTo_AssociateWithModel(t *testing.T) {
 func TestEloquentBelongsTo_ParentIsNotNull(t *testing.T) {
 	query := ebtSetup(t)
 
-	var child ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").First(&child))
+	child, err := query.Query[ebtUser]().Has("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	var parent *ebtUser
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Parent").Is(parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Parent").IsNot(parent))
+	assert.False(t, query.BelongsTo[ebtUser](child, "Parent").Is(parent))
+	assert.True(t, query.BelongsTo[ebtUser](child, "Parent").IsNot(parent))
 }
 
 func TestEloquentBelongsTo_ParentIsModel(t *testing.T) {
 	query := ebtSetup(t)
 
-	var child ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").First(&child))
-	var parent ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).DoesntHave("Parent").First(&parent))
+	child, err := query.Query[ebtUser]().Has("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	parent, err := query.Query[ebtUser]().DoesntHave("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Parent").Is(&parent))
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Parent").IsNot(&parent))
+	assert.True(t, query.BelongsTo[ebtUser](child, "Parent").Is(parent))
+	assert.False(t, query.BelongsTo[ebtUser](child, "Parent").IsNot(parent))
 }
 
 func TestEloquentBelongsTo_ParentIsNotAnotherModel(t *testing.T) {
 	query := ebtSetup(t)
 
-	var child ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").First(&child))
+	child, err := query.Query[ebtUser]().Has("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	parent := ebtUser{ID: 3}
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Parent").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Parent").IsNot(&parent))
+	assert.False(t, query.BelongsTo[ebtUser](child, "Parent").Is(&parent))
+	assert.True(t, query.BelongsTo[ebtUser](child, "Parent").IsNot(&parent))
 }
 
 func TestEloquentBelongsTo_NullParentIsNotModel(t *testing.T) {
 	query := ebtSetup(t)
 
-	var child ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").First(&child))
-	rel, ok := cloneRelationQuery(t, query).Related(&child, "Parent").(contractsorm.BelongsToRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.Dissociate())
+	child, err := query.Query[ebtUser]().Has("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	require.NoError(t, query.BelongsTo[ebtUser](child, "Parent").Dissociate())
 
-	var parent ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).DoesntHave("Parent").First(&parent))
+	parent, err := query.Query[ebtUser]().DoesntHave("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Parent").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Parent").IsNot(&parent))
+	assert.False(t, query.BelongsTo[ebtUser](child, "Parent").Is(parent))
+	assert.True(t, query.BelongsTo[ebtUser](child, "Parent").IsNot(parent))
 }
 
 func TestEloquentBelongsTo_ParentIsNotModelWithAnotherTable(t *testing.T) {
 	query := ebtSetup(t)
 
-	var child ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").First(&child))
-	var parent ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).DoesntHave("Parent").First(&parent))
+	child, err := query.Query[ebtUser]().Has("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	parent, err := query.Query[ebtUser]().DoesntHave("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	parent.setTable("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Parent").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Parent").IsNot(&parent))
+	assert.False(t, query.BelongsTo[ebtUser](child, "Parent").Is(parent))
+	assert.True(t, query.BelongsTo[ebtUser](child, "Parent").IsNot(parent))
 }
 
 func TestEloquentBelongsTo_ParentIsNotModelWithAnotherConnection(t *testing.T) {
 	query := ebtSetup(t)
 
-	var child ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).Has("Parent").First(&child))
-	var parent ebtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ebtUser{}).DoesntHave("Parent").First(&parent))
+	child, err := query.Query[ebtUser]().Has("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	parent, err := query.Query[ebtUser]().DoesntHave("Parent").First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	parent.setConnection("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Parent").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Parent").IsNot(&parent))
+	assert.False(t, query.BelongsTo[ebtUser](child, "Parent").Is(parent))
+	assert.True(t, query.BelongsTo[ebtUser](child, "Parent").IsNot(parent))
 }

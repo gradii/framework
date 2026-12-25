@@ -168,19 +168,19 @@ func TestEagerRelatedSoftDeleteTrashedFamily(t *testing.T) {
 		},
 		{
 			name:     "withTrashed",
-			callback: func(query contractsorm.Query) contractsorm.Query { return query.WithTrashed() },
+			callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery { return query.WithTrashed() },
 			sql:      `select * from "esd_posts" where "esd_posts"."user_id" in (?)`,
 		},
 		{
 			name:     "onlyTrashed",
-			callback: func(query contractsorm.Query) contractsorm.Query { return query.OnlyTrashed() },
+			callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery { return query.OnlyTrashed() },
 			sql:      `select * from "esd_posts" where "esd_posts"."user_id" in (?) and "esd_posts"."deleted_at" is not null`,
 		},
 		{
 			// A named removal that is not the soft-delete scope leaves the predicate: the eager
 			// child keeps Laravel's SoftDeletingScope.
 			name:     "RemoveScope(named user scope)",
-			callback: func(query contractsorm.Query) contractsorm.Query { return query.RemoveScope("esd_scope") },
+			callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery { return query.RemoveScope("esd_scope") },
 			sql:      `select * from "esd_posts" where "esd_posts"."user_id" in (?) and "esd_posts"."deleted_at" is null`,
 		},
 		{
@@ -188,7 +188,7 @@ func TestEagerRelatedSoftDeleteTrashedFamily(t *testing.T) {
 			// withoutGlobalScope(SoftDeletingScope::class); the binding stays so user scopes still
 			// queue (oracle, illuminate/database v12.55.1, /tmp/r12/scope_removal_probe2.php §F9).
 			name: "RemoveScope(SoftDeletingScope)",
-			callback: func(query contractsorm.Query) contractsorm.Query {
+			callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return query.RemoveScope(contractsorm.SoftDeletingScope)
 			},
 			sql: `select * from "esd_posts" where "esd_posts"."user_id" in (?)`,

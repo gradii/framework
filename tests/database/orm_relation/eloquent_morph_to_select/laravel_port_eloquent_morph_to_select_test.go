@@ -46,7 +46,7 @@ func (emtsPost) TableName() string { return "posts" }
 
 // --- schema & seeding --------------------------------------------------------
 
-func emtsSetup(t *testing.T) contractsorm.Query {
+func emtsSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	morphmap.Reset()
@@ -55,21 +55,21 @@ func emtsSetup(t *testing.T) contractsorm.Query {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
 		`create table comments (id integer primary key autoincrement, commentable_type varchar not null, commentable_id integer not null)`,
 	)
 
 	post := emtsPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emtsPost]().Create(&post))
 	require.NotNil(t, post.CreatedAt)
 	require.NotNil(t, post.UpdatedAt)
 
 	comment := emtsComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment, "Commentable").(contractsorm.MorphToRelation).Associate(&post))
+	require.NoError(t, tx.MorphTo[emtsPost](&comment, "Commentable").Associate(&post))
 
-	return query
+	return tx
 }
 
 func emtsAssertOnlyID1Selected(t *testing.T, target any) {
@@ -86,75 +86,76 @@ func emtsAssertOnlyID1Selected(t *testing.T, target any) {
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentMorphToSelect_Select(t *testing.T) {
-	query := emtsSetup(t)
+	tx := emtsSetup(t)
 
-	var comments []emtsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtsComment{}).
+	comments, err := tx.Query[emtsComment]().
 		With("Commentable:id").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 1)
 	emtsAssertOnlyID1Selected(t, comments[0].Commentable)
 }
 
 func TestEloquentMorphToSelect_SelectRaw(t *testing.T) {
-	query := emtsSetup(t)
+	tx := emtsSetup(t)
 
-	var comments []emtsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtsComment{}).
-		With("Commentable", func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[emtsComment]().
+		With("Commentable", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.SelectRaw("id")
 		}).
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 1)
 	emtsAssertOnlyID1Selected(t, comments[0].Commentable)
 }
 
 func TestEloquentMorphToSelect_SelectSub(t *testing.T) {
-	query := emtsSetup(t)
+	tx := emtsSetup(t)
 
-	var comments []emtsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtsComment{}).
-		With("Commentable", func(q contractsorm.Query) contractsorm.Query {
-			return q.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[emtsComment]().
+		With("Commentable", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Select("id")
 			}, "id")
 		}).
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 1)
 	emtsAssertOnlyID1Selected(t, comments[0].Commentable)
 }
 
 func TestEloquentMorphToSelect_AddSelect(t *testing.T) {
-	query := emtsSetup(t)
+	tx := emtsSetup(t)
 
-	var comments []emtsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtsComment{}).
-		With("Commentable", func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[emtsComment]().
+		With("Commentable", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			ob, ok := q.(*databasegorm.OrmBuilder)
 			require.True(t, ok)
 			ob.GetQuery().AddSelect("id")
 			return ob
 		}).
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 1)
 	emtsAssertOnlyID1Selected(t, comments[0].Commentable)
 }
 
 func TestEloquentMorphToSelect_LazyLoading(t *testing.T) {
-	query := emtsSetup(t)
+	tx := emtsSetup(t)
 
-	var comment emtsComment
-	require.NoError(t, cloneRelationQuery(t, query).OrderBy("id").First(&comment))
+	comment, err := tx.Query[emtsComment]().OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, comment)
 
-	var post emtsPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment, "Commentable").Select("id").First(&post))
-	emtsAssertOnlyID1Selected(t, &post)
+	post, err := tx.MorphTo[emtsPost](comment, "Commentable").Select("id").First()
+	require.NoError(t, err)
+	emtsAssertOnlyID1Selected(t, post)
 }

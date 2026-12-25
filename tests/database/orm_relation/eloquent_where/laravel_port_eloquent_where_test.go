@@ -27,11 +27,11 @@ import (
 //   - Eloquent convenience composites whose Go contract form is the underlying two-call builder
 //     chain follow the builder port's convention (see TestBuilder_FindSoleMethod in
 //     tests/database/orm_relation/builder/laravel_port_builder_test.go):
-//       * firstWhere(...)            -> Where(...).First(&dest) / OrWhere(...).First(&dest)
-//       * soleValue('name')          -> Select("name").Sole(&dest)
-//       * chunkMap(cb, 1)            -> Chunk(1, &page, ...) collecting the mapped slice
+//       * firstWhere(...)            -> Where(...).First() / OrWhere(...).First()
+//       * soleValue('name')          -> Select("name").Sole()
+//       * chunkMap(cb, 1)            -> Chunk(1, ...) collecting the mapped slice
 //       * whereIntegerInRaw / NotIn  -> ob.GetQuery().WhereIntegerInRaw / WhereIntegerNotInRaw
-//                                       followed by ob.Get(&users) (mirroring Eloquent\Builder's
+//                                       followed by q.Get() (mirroring Eloquent\Builder's
 //                                       __call passthru onto its inner Query\Builder)
 
 // --- model & schema ----------------------------------------------------------
@@ -47,15 +47,15 @@ type eloquentWhereUser struct {
 func (eloquentWhereUser) TableName() string { return "users" }
 
 // eloquentWhereSchema mirrors EloquentWhereTest::afterRefreshingDatabase().
-func eloquentWhereSchema(t *testing.T, query contractsorm.Query) {
+func eloquentWhereSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, name varchar not null, email varchar not null, address varchar not null)`,
 	)
 }
 
-func eloquentWhereCreateUser(t *testing.T, query contractsorm.Query, name, email, address string) eloquentWhereUser {
+func eloquentWhereCreateUser(t *testing.T, tx *contractsorm.Tx, name, email, address string) eloquentWhereUser {
 	t.Helper()
 
 	user := eloquentWhereUser{
@@ -63,7 +63,7 @@ func eloquentWhereCreateUser(t *testing.T, query contractsorm.Query, name, email
 		Email:   email,
 		Address: address,
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[eloquentWhereUser]().Create(&user))
 	require.NotZero(t, user.ID)
 
 	return user
@@ -72,330 +72,343 @@ func eloquentWhereCreateUser(t *testing.T, query contractsorm.Query, name, email
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentWhere_WhereAndWhereOrBehavior(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	firstUser := eloquentWhereCreateUser(t, query, "test-name", "test-email", "test-address")
-	secondUser := eloquentWhereCreateUser(t, query, "test-name1", "test-email1", "test-address1")
+	firstUser := eloquentWhereCreateUser(t, tx, "test-name", "test-email", "test-address")
+	secondUser := eloquentWhereCreateUser(t, tx, "test-name1", "test-email1", "test-address1")
 
-	var got eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", "=", firstUser.Name).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err := tx.Query[eloquentWhereUser]().
+		Where("name", "=", firstUser.Name).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", firstUser.Name).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where("name", firstUser.Name).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", firstUser.Name).Where("email", firstUser.Email).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where("name", firstUser.Name).Where("email", firstUser.Email).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", firstUser.Name).Where("email", secondUser.Email).First(&got))
-	assert.Zero(t, got.ID)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where("name", firstUser.Name).Where("email", secondUser.Email).First()
+	require.NoError(t, err)
+	assert.Nil(t, got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", "wrong-name").OrWhere("email", secondUser.Email).First(&got))
-	assert.Equal(t, secondUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where("name", "wrong-name").OrWhere("email", secondUser.Email).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, secondUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where(map[string]any{"name": "test-name", "email": "test-email"}).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where(map[string]any{"name": "test-name", "email": "test-email"}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where(map[string]any{"name": "test-name", "email": "test-email1"}).First(&got))
-	assert.Zero(t, got.ID)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where(map[string]any{"name": "test-name", "email": "test-email1"}).First()
+	require.NoError(t, err)
+	assert.Nil(t, got)
 
 	// Laravel: UserWhereTest::where(['name' => 'wrong-name', 'email' => 'test-email1'], null, null, 'or')->first()
 	// passes boolean 'or' into addArrayOfWheres, which is OrWhere(map[string]any{...}).
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		OrWhere(map[string]any{"name": "wrong-name", "email": "test-email1"}).First(&got))
-	assert.Equal(t, secondUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		OrWhere(map[string]any{"name": "wrong-name", "email": "test-email1"}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, secondUser, *got)
 
-	count, err := cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
+	count, err := tx.Query[eloquentWhereUser]().
 		Where(map[string]any{"name": "test-name", "email": "test-email1"}).
 		OrWhere(map[string]any{"name": "test-name1", "address": "wrong-address"}).
 		Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
+	got, err = tx.Query[eloquentWhereUser]().
 		Where(map[string]any{"name": "test-name", "email": "test-email1"}).
 		OrWhere(map[string]any{"name": "test-name1", "address": "wrong-address"}).
-		First(&got))
-	assert.Equal(t, secondUser, got)
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, secondUser, *got)
 }
 
 func TestEloquentWhere_WhereNot(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	firstUser := eloquentWhereCreateUser(t, query, "test-name", "test-email", "test-address")
-	secondUser := eloquentWhereCreateUser(t, query, "test-name1", "test-email1", "test-address1")
+	firstUser := eloquentWhereCreateUser(t, tx, "test-name", "test-email", "test-address")
+	secondUser := eloquentWhereCreateUser(t, tx, "test-name1", "test-email1", "test-address1")
 
-	var got eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		WhereNot(func(q contractsorm.Query) contractsorm.Query {
+	got, err := tx.Query[eloquentWhereUser]().
+		WhereNot(func(q contractsorm.Query[eloquentWhereUser]) contractsorm.Query[eloquentWhereUser] {
 			return q.Where("name", "=", firstUser.Name)
-		}).First(&got))
-	assert.Equal(t, secondUser, got)
+		}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, secondUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
+	got, err = tx.Query[eloquentWhereUser]().
 		Where("name", firstUser.Name).
-		WhereNot(func(q contractsorm.Query) contractsorm.Query {
+		WhereNot(func(q contractsorm.Query[eloquentWhereUser]) contractsorm.Query[eloquentWhereUser] {
 			return q.Where("email", secondUser.Email)
-		}).First(&got))
-	assert.Equal(t, firstUser, got)
+		}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
+	got, err = tx.Query[eloquentWhereUser]().
 		Where("name", "wrong-name").
-		OrWhereNot(func(q contractsorm.Query) contractsorm.Query {
+		OrWhereNot(func(q contractsorm.Query[eloquentWhereUser]) contractsorm.Query[eloquentWhereUser] {
 			return q.Where("email", firstUser.Email)
-		}).First(&got))
-	assert.Equal(t, secondUser, got)
+		}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, secondUser, *got)
 }
 
 func TestEloquentWhere_WhereIn(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	user1 := eloquentWhereCreateUser(t, query, "test-name1", "test-email1", "test-address1")
-	user2 := eloquentWhereCreateUser(t, query, "test-name2", "test-email2", "test-address2")
-	_ = eloquentWhereCreateUser(t, query, "test-name2", "test-email3", "test-address3")
+	user1 := eloquentWhereCreateUser(t, tx, "test-name1", "test-email1", "test-address1")
+	user2 := eloquentWhereCreateUser(t, tx, "test-name2", "test-email2", "test-address2")
+	_ = eloquentWhereCreateUser(t, tx, "test-name2", "test-email3", "test-address3")
 
-	var got eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		WhereIn("id", []int{2}).First(&got))
-	assert.Equal(t, user2, got)
+	got, err := tx.Query[eloquentWhereUser]().
+		WhereIn("id", []int{2}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, user2, *got)
 
-	var users []eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		WhereIn("id", []int{1, 2, 22}).Get(&users))
+	users, err := tx.Query[eloquentWhereUser]().
+		WhereIn("id", []int{1, 2, 22}).Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user1, users[0])
 	assert.Equal(t, user2, users[1])
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		WhereIn("email", []string{"test-email1", "test-email2"}).Get(&users))
+	users, err = tx.Query[eloquentWhereUser]().
+		WhereIn("email", []string{"test-email1", "test-email2"}).Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user1, users[0])
 	assert.Equal(t, user2, users[1])
 
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
+	users, err = tx.Query[eloquentWhereUser]().
 		WhereIn("id", []int{1}).
 		OrWhereIn("email", []string{"test-email1", "test-email2"}).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user1, users[0])
 	assert.Equal(t, user2, users[1])
 }
 
 func TestEloquentWhere_WhereInCanAcceptQueryable(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	_ = eloquentWhereCreateUser(t, query, "test-name1", "test-email1", "test-address1")
-	user2 := eloquentWhereCreateUser(t, query, "test-name2", "test-email2", "test-address2")
-	user3 := eloquentWhereCreateUser(t, query, "test-name2", "test-email3", "test-address3")
+	_ = eloquentWhereCreateUser(t, tx, "test-name1", "test-email1", "test-address1")
+	user2 := eloquentWhereCreateUser(t, tx, "test-name2", "test-email2", "test-address2")
+	user3 := eloquentWhereCreateUser(t, tx, "test-name2", "test-email3", "test-address3")
 
 	// 1. Eloquent\Builder subquery instance.
-	subEloquent := cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).Select("name").Where("id", ">", 1)
-	var users []eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		WhereIn("name", subEloquent).Get(&users))
+	subEloquent := tx.Query[eloquentWhereUser]().Select("name").Where("id", ">", 1)
+	users, err := tx.Query[eloquentWhereUser]().
+		WhereIn("name", subEloquent).Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user2, users[0])
 	assert.Equal(t, user3, users[1])
 
 	// 2. Query\Builder closure (`function (Builder $query) { $query->select('name')->where('id', '>', 1); }`).
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
+	users, err = tx.Query[eloquentWhereUser]().
 		WhereIn("name", func(sub *databasequery.Builder) *databasequery.Builder {
 			return sub.Select("name").Where("id", ">", 1)
-		}).Get(&users))
+		}).Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user2, users[0])
 	assert.Equal(t, user3, users[1])
 
 	// 3. DB::table('users')->select('name')->where('id', '=', 1) passed to whereNotIn.
-	ob := cloneRelationQuery(t, query).(*databasegorm.OrmBuilder)
+	ob := tx.EngineQuery().(*databasegorm.OrmBuilder)
 	subTable := databasequery.NewBuilder(ob.GetQuery().Grammar()).From("users", "").Select("name").Where("id", "=", 1)
-	users = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		WhereNotIn("name", subTable).Get(&users))
+	users, err = tx.Query[eloquentWhereUser]().
+		WhereNotIn("name", subTable).Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user2, users[0])
 	assert.Equal(t, user3, users[1])
 }
 
 func TestEloquentWhere_WhereIntegerInRaw(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	user1 := eloquentWhereCreateUser(t, query, "test-name1", "test-email1", "test-address1")
-	user2 := eloquentWhereCreateUser(t, query, "test-name2", "test-email2", "test-address2")
-	user3 := eloquentWhereCreateUser(t, query, "test-name2", "test-email3", "test-address3")
+	user1 := eloquentWhereCreateUser(t, tx, "test-name1", "test-email1", "test-address1")
+	user2 := eloquentWhereCreateUser(t, tx, "test-name2", "test-email2", "test-address2")
+	user3 := eloquentWhereCreateUser(t, tx, "test-name2", "test-email3", "test-address3")
 
 	// Eloquent forwards whereIntegerInRaw / whereIntegerNotInRaw onto its underlying Query\Builder
 	// via __call; in Go that inner builder is accessed explicitly via GetQuery().
-	q1 := cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).(*databasegorm.OrmBuilder)
-	q1.GetQuery().WhereIntegerInRaw("id", []any{1, 2, 5}, core.BooleanAnd, false)
-	var users []eloquentWhereUser
-	assert.Equal(t, `select * from "users" where "id" in (1, 2, 5)`, q1.ToSql().Get(&users))
-	require.NoError(t, q1.Get(&users))
+	q1 := tx.Query[eloquentWhereUser]()
+	q1.Unwrap().(*databasegorm.OrmBuilder).GetQuery().WhereIntegerInRaw("id", []any{1, 2, 5}, core.BooleanAnd, false)
+	assert.Equal(t, `select * from "users" where "id" in (1, 2, 5)`, q1.ToSql().Get())
+	users, err := q1.Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user1, users[0])
 	assert.Equal(t, user2, users[1])
 
-	q2 := cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).(*databasegorm.OrmBuilder)
-	q2.GetQuery().WhereIntegerNotInRaw("id", []any{2}, core.BooleanAnd)
-	users = nil
-	assert.Equal(t, `select * from "users" where "id" not in (2)`, q2.ToSql().Get(&users))
-	require.NoError(t, q2.Get(&users))
+	q2 := tx.Query[eloquentWhereUser]()
+	q2.Unwrap().(*databasegorm.OrmBuilder).GetQuery().WhereIntegerNotInRaw("id", []any{2}, core.BooleanAnd)
+	assert.Equal(t, `select * from "users" where "id" not in (2)`, q2.ToSql().Get())
+	users, err = q2.Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user1, users[0])
 	assert.Equal(t, user3, users[1])
 
-	q3 := cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).(*databasegorm.OrmBuilder)
-	q3.GetQuery().WhereIntegerInRaw("id", []any{"1", "2"}, core.BooleanAnd, false)
-	users = nil
-	assert.Equal(t, `select * from "users" where "id" in (1, 2)`, q3.ToSql().Get(&users))
-	require.NoError(t, q3.Get(&users))
+	q3 := tx.Query[eloquentWhereUser]()
+	q3.Unwrap().(*databasegorm.OrmBuilder).GetQuery().WhereIntegerInRaw("id", []any{"1", "2"}, core.BooleanAnd, false)
+	assert.Equal(t, `select * from "users" where "id" in (1, 2)`, q3.ToSql().Get())
+	users, err = q3.Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, user1, users[0])
 	assert.Equal(t, user2, users[1])
 }
 
 func TestEloquentWhere_FirstWhere(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	firstUser := eloquentWhereCreateUser(t, query, "test-name", "test-email", "test-address")
-	secondUser := eloquentWhereCreateUser(t, query, "test-name1", "test-email1", "test-address1")
+	firstUser := eloquentWhereCreateUser(t, tx, "test-name", "test-email", "test-address")
+	secondUser := eloquentWhereCreateUser(t, tx, "test-name1", "test-email1", "test-address1")
 
 	// Laravel's Builder::firstWhere(...) is `$this->where(...)->first()`; the Go contract expresses
 	// it as the two-call Where/OrWhere + First chain.
-	var got eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", "=", firstUser.Name).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err := tx.Query[eloquentWhereUser]().
+		Where("name", "=", firstUser.Name).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", firstUser.Name).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where("name", firstUser.Name).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", firstUser.Name).Where("email", firstUser.Email).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where("name", firstUser.Name).Where("email", firstUser.Email).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", firstUser.Name).Where("email", secondUser.Email).First(&got))
-	assert.Zero(t, got.ID)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where("name", firstUser.Name).Where("email", secondUser.Email).First()
+	require.NoError(t, err)
+	assert.Nil(t, got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where(map[string]any{"name": "test-name", "email": "test-email"}).First(&got))
-	assert.Equal(t, firstUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where(map[string]any{"name": "test-name", "email": "test-email"}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, firstUser, *got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where(map[string]any{"name": "test-name", "email": "test-email1"}).First(&got))
-	assert.Zero(t, got.ID)
+	got, err = tx.Query[eloquentWhereUser]().
+		Where(map[string]any{"name": "test-name", "email": "test-email1"}).First()
+	require.NoError(t, err)
+	assert.Nil(t, got)
 
-	got = eloquentWhereUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		OrWhere(map[string]any{"name": "wrong-name", "email": "test-email1"}).First(&got))
-	assert.Equal(t, secondUser, got)
+	got, err = tx.Query[eloquentWhereUser]().
+		OrWhere(map[string]any{"name": "wrong-name", "email": "test-email1"}).First()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, secondUser, *got)
 }
 
 func TestEloquentWhere_Sole(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	expected := eloquentWhereCreateUser(t, query, "test-name", "test-email", "test-address")
+	expected := eloquentWhereCreateUser(t, tx, "test-name", "test-email", "test-address")
 
-	var got eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", "test-name").Sole(&got))
-	assert.Equal(t, expected, got)
+	got, err := tx.Query[eloquentWhereUser]().
+		Where("name", "test-name").Sole()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, expected, *got)
 }
 
 func TestEloquentWhere_SoleFailsForMultipleRecords(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	_ = eloquentWhereCreateUser(t, query, "test-name", "test-email", "test-address")
-	_ = eloquentWhereCreateUser(t, query, "test-name", "other-email", "other-address")
+	_ = eloquentWhereCreateUser(t, tx, "test-name", "test-email", "test-address")
+	_ = eloquentWhereCreateUser(t, tx, "test-name", "other-email", "other-address")
 
-	var got eloquentWhereUser
-	err := cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", "test-name").Sole(&got)
+	_, err := tx.Query[eloquentWhereUser]().
+		Where("name", "test-name").Sole()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmMultipleRecordsFound)
 	assert.EqualError(t, err, errors.OrmMultipleRecordsFound.Args(2).Error())
 }
 
 func TestEloquentWhere_SoleFailsIfNoRecords(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
 	// Laravel catches ModelNotFoundException and inspects getModel(); in Go Sole reports the
 	// errors.OrmRecordNotFound sentinel when zero rows match (matching TestBuilder_FindSoleMethod).
-	var got eloquentWhereUser
-	err := cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", "test-name").Sole(&got)
+	_, err := tx.Query[eloquentWhereUser]().
+		Where("name", "test-name").Sole()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
 }
 
 func TestEloquentWhere_SoleValue(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	_ = eloquentWhereCreateUser(t, query, "test-name", "test-email", "test-address")
+	_ = eloquentWhereCreateUser(t, tx, "test-name", "test-email", "test-address")
 
 	// Laravel's Builder::soleValue('name') is `$this->sole(['name'])->name`; the Go chain is
-	// Select("name").Sole(&got).
-	var got eloquentWhereUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eloquentWhereUser{}).
-		Where("name", "test-name").Select("name").Sole(&got))
+	// Select("name").Sole().
+	got, err := tx.Query[eloquentWhereUser]().
+		Where("name", "test-name").Select("name").Sole()
+	require.NoError(t, err)
+	require.NotNil(t, got)
 	assert.Equal(t, "test-name", got.Name)
 }
 
 func TestEloquentWhere_ChunkMap(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentWhereSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentWhereSchema(t, tx)
 
-	_ = eloquentWhereCreateUser(t, query, "first-name", "first-email", "first-address")
-	_ = eloquentWhereCreateUser(t, query, "second-name", "second-email", "second-address")
+	_ = eloquentWhereCreateUser(t, tx, "first-name", "first-email", "first-address")
+	_ = eloquentWhereCreateUser(t, tx, "second-name", "second-email", "second-address")
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	// Laravel's BuildsQueries::chunkMap($cb, 1) walks $this->chunk(1, ...) and pushes $cb($user)
 	// onto the result list, issuing 3 offset/limit page queries (2 rows + 1 empty terminator page).
 	var results []string
-	var page []eloquentWhereUser
-	require.NoError(t, withContext.WithContext(ctx).Model(&eloquentWhereUser{}).
+	require.NoError(t, tx.WithContext(ctx).Query[eloquentWhereUser]().
 		OrderBy("id").
-		Chunk(1, &page, func(_ int) error {
+		Chunk(1, func(page []eloquentWhereUser, _ int) error {
 			for _, user := range page {
 				results = append(results, user.Name)
 			}

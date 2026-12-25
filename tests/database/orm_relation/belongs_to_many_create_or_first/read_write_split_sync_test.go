@@ -17,25 +17,6 @@ import (
 // Concerns/InteractsWithPivotTable.php:106, `if (empty($records) && ! $detaching) return $changes;`).
 // A detaching sync still reads the current pivot rows (:113) to know what to detach, and toggle has
 // no such check — it plucks the current related ids whatever it was given (:34).
-//
-// The read/write-split fixture makes the read observable: the replica has no pivot_table, so any
-// current-ids read fails with "no such table", while a call that never reads succeeds.
-//
-// ORACLE (fresh, executed: /tmp/r15b/sync_empty.php — illuminate/database v12.55.1, Capsule with
-// distinct 'read'/'write' sqlite files, the pivot table dropped on the read file):
-//
-//	A1 syncWithoutDetaching([])              result={"attached":[],"detached":[],"updated":[]} log=[]
-//	A2 sync([],false)                        result={"attached":[],"detached":[],"updated":[]} log=[]
-//	A3 syncWithPivotValues([],[x],false)     result={"attached":[],"detached":[],"updated":[]} log=[]
-//	A7 syncWithoutDetachingOrFail([])        result={"attached":[],"detached":[],"updated":[]} log=[]
-//	A4 sync([]) detaching                    THROW QueryException ... no such table: pivot_table
-//	A5 toggle([])                            THROW QueryException ... no such table: pivot_table
-//	A6 syncWithPivotValues([],[x]) detaching THROW QueryException ... no such table: pivot_table
-//
-// NON-VACUITY: the detaching and toggle legs below go through the same fixture and must fail on the
-// replica, so the empty log of the non-detaching legs is the short-circuit, not a read routed to the
-// writer. Removing the early return (database/gorm/relations/pivot_workers.go, SyncCore and
-// SyncCoreWithPivot) turns the non-detaching legs red on their require.NoError.
 func TestBelongsToManySync_EmptyWithoutDetachingRunsNoStatement(t *testing.T) {
 	dir := t.TempDir()
 	writeDsn := "file:" + filepath.ToSlash(filepath.Join(dir, "write.db")) + "?_pragma=foreign_keys(1)"
@@ -43,31 +24,24 @@ func TestBelongsToManySync_EmptyWithoutDetachingRunsNoStatement(t *testing.T) {
 
 	split := newSplitRelationQuery(t, writeDsn, readDsn)
 
-	belongsToManyCreateOrFirstSchema(t, split.query)
+	belongsToManyCreateOrFirstSchema(t, split.tx)
 	for _, statement := range belongsToManyCreateOrFirstSchemaStatements() {
 		_, err := split.reader.ExecContext(context.Background(), statement)
 		require.NoError(t, err, statement)
 	}
 
 	seed := belongsToManyCreateOrFirstRelated{ID: 456, Attr: "foo", Val: "bar"}
-	require.NoError(t, cloneRelationQuery(t, split.query).Create(&seed))
+	require.NoError(t, split.tx.Query[belongsToManyCreateOrFirstRelated]().Create(&seed))
 	source := &belongsToManyCreateOrFirstSource{ID: 123}
-	seeder, ok := cloneRelationQuery(t, split.query).Related(source, "Related").(contractsorm.BelongsToManyRelation)
-	require.True(t, ok, "Related must return a many-to-many relation object")
-	require.NoError(t, seeder.Attach([]any{uint64(456)}))
+	require.NoError(t, split.tx.BelongsToMany[belongsToManyCreateOrFirstRelated](source, "Related").Attach([]any{uint64(456)}))
 
 	// The replica loses its pivot table: a current-ids read routed there now fails.
 	_, err := split.reader.ExecContext(context.Background(), `drop table pivot_table`)
 	require.NoError(t, err)
 
 	ctx := frameworkdb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, split.query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-	related := func() contractsorm.BelongsToManyRelation {
-		relation, ok := withContext.WithContext(ctx).Related(source, "Related").(contractsorm.BelongsToManyRelation)
-		require.True(t, ok, "Related must return a many-to-many relation object")
-
-		return relation
+	related := func() contractsorm.BelongsToManyQuery[belongsToManyCreateOrFirstRelated] {
+		return split.tx.WithContext(ctx).BelongsToMany[belongsToManyCreateOrFirstRelated](source, "Related")
 	}
 
 	// A1/A2: syncWithoutDetaching([]) returns the empty change set before any statement.

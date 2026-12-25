@@ -18,10 +18,10 @@ import (
 // # Mapping notes
 //
 //   - Laravel's `Post::paginate(15, ['id', 'title'])` passes a per-call column projection; in Go
-//     `contractsorm.Query.Paginate(page, limit, dest, &total)` draws its columns from the builder's
-//     Select("id", "title") clause and writes the paginator's total into `&total`.
+//     `contractsorm.Query[T].Paginate(page, limit)` draws its columns from the builder's
+//     Select("id", "title") clause and returns `(rows, total, err)`.
 //   - Laravel's default `paginate()` uses page 1 and perPage 15 (`Model::$perPage = 15`), expressed
-//     explicitly as `Paginate(1, 15, &dest, &total)`.
+//     explicitly as `Paginate(1, 15)`.
 
 // --- models & schema ---------------------------------------------------------
 
@@ -41,10 +41,10 @@ type epUser struct {
 
 func (epUser) TableName() string { return "users" }
 
-func eloquentPaginateSchema(t *testing.T, query contractsorm.Query) {
+func eloquentPaginateSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, title varchar null, user_id integer null, created_at datetime null, updated_at datetime null)`,
 		`create table users (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
 	)
@@ -55,20 +55,19 @@ func epStrPtr(s string) *string { return &s }
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentPaginate_PaginationOnTopOfColumns(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	for i := 1; i <= 50; i++ {
 		post := epPost{Title: epStrPtr(fmt.Sprintf("Title %d", i))}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+		require.NoError(t, tx.Query[epPost]().Create(&post))
 	}
 
-	var page1 []epPost
-	var total int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&epPost{}).
+	page1, total, err := tx.Query[epPost]().
 		Select("id", "title").
 		OrderBy("id").
-		Paginate(1, 15, &page1, &total))
+		Paginate(1, 15)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(50), total)
 	require.Len(t, page1, 15)
@@ -81,12 +80,11 @@ func TestEloquentPaginate_PaginationOnTopOfColumns(t *testing.T) {
 		assert.Nil(t, page1[i].UpdatedAt)
 	}
 
-	var page4 []epPost
-	var total4 int64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&epPost{}).
+	page4, total4, err := tx.Query[epPost]().
 		Select("id", "title").
 		OrderBy("id").
-		Paginate(4, 15, &page4, &total4))
+		Paginate(4, 15)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(50), total4)
 	require.Len(t, page4, 5)
@@ -99,29 +97,28 @@ func TestEloquentPaginate_PaginationOnTopOfColumns(t *testing.T) {
 }
 
 func TestEloquentPaginate_PaginationWithDistinct(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	for i := 1; i <= 3; i++ {
 		hello := epPost{Title: epStrPtr("Hello world")}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&hello))
+		require.NoError(t, tx.Query[epPost]().Create(&hello))
 		goodbye := epPost{Title: epStrPtr("Goodbye world")}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&goodbye))
+		require.NoError(t, tx.Query[epPost]().Create(&goodbye))
 	}
 
-	base := cloneRelationQuery(t, query).Model(&epPost{}).Distinct()
+	base := tx.Query[epPost]().Distinct()
 
-	var all []epPost
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 6)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), count)
 
-	var page []epPost
-	var total int64
-	require.NoError(t, cloneRelationQuery(t, base).Paginate(1, 15, &page, &total))
+	page, total, err := base.Clone().Paginate(1, 15)
+	require.NoError(t, err)
 	assert.Equal(t, int64(6), total)
 	assert.Len(t, page, 6)
 }
@@ -132,72 +129,70 @@ func TestEloquentPaginate_PaginationWithDistinctAndSelect(t *testing.T) {
 	// In PHP, Builder::count($columns = '*') defaults $columns to '*', ignoring select('title') when
 	// distinct() has no explicit column list, whereas paginate() calls getCountForPagination(['*']) -> 6.
 	//
-	// In Goravel, contractsorm.Query.Count() takes 0 arguments, so Select("title").Count() is the
+	// In Goravel, contractsorm.Query[T].Count() takes 0 arguments, so Select("title").Count() is the
 	// documented contract for specifying the counted column (pinned by TestToSql_CountFollowsTheSelection:
 	// Select("name").Distinct().Count() compiles `count(distinct "name")`, yielding 2). Get() (2 rows)
 	// and Paginate() (total = 6, 2 rows) match Laravel 1:1.
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	for i := 1; i <= 3; i++ {
 		hello := epPost{Title: epStrPtr("Hello world")}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&hello))
+		require.NoError(t, tx.Query[epPost]().Create(&hello))
 		goodbye := epPost{Title: epStrPtr("Goodbye world")}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&goodbye))
+		require.NoError(t, tx.Query[epPost]().Create(&goodbye))
 	}
 
-	base := cloneRelationQuery(t, query).Model(&epPost{}).Distinct().Select("title")
+	base := tx.Query[epPost]().Distinct().Select("title")
 
-	var all []epPost
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
-	var page []epPost
-	var total int64
-	require.NoError(t, cloneRelationQuery(t, base).Paginate(1, 15, &page, &total))
+	page, total, err := base.Clone().Paginate(1, 15)
+	require.NoError(t, err)
 	assert.Equal(t, int64(6), total)
 	assert.Len(t, page, 2)
 }
 
 func TestEloquentPaginate_PaginationWithDistinctColumnsAndSelect(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	for i := 1; i <= 3; i++ {
 		hello := epPost{Title: epStrPtr("Hello world")}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&hello))
+		require.NoError(t, tx.Query[epPost]().Create(&hello))
 		goodbye := epPost{Title: epStrPtr("Goodbye world")}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&goodbye))
+		require.NoError(t, tx.Query[epPost]().Create(&goodbye))
 	}
 
-	base := cloneRelationQuery(t, query).Model(&epPost{}).Distinct("title").Select("title")
+	base := tx.Query[epPost]().Distinct("title").Select("title")
 
-	var all []epPost
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 2)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), count)
 
-	var page []epPost
-	var total int64
-	require.NoError(t, cloneRelationQuery(t, base).Paginate(1, 15, &page, &total))
+	page, total, err := base.Clone().Paginate(1, 15)
+	require.NoError(t, err)
 	assert.Equal(t, int64(2), total)
 	assert.Len(t, page, 2)
 }
 
 func TestEloquentPaginate_PaginationWithDistinctColumnsAndSelectAndJoin(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	for i := 1; i <= 5; i++ {
 		user := epUser{}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+		require.NoError(t, tx.Query[epUser]().Create(&user))
 		require.NotZero(t, user.ID)
 
 		uid := user.ID
@@ -206,26 +201,25 @@ func TestEloquentPaginate_PaginationWithDistinctColumnsAndSelectAndJoin(t *testi
 				Title:  epStrPtr(fmt.Sprintf("Title %d", i)),
 				UserID: &uid,
 			}
-			require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+			require.NoError(t, tx.Query[epPost]().Create(&post))
 		}
 	}
 
-	base := cloneRelationQuery(t, query).Model(&epUser{}).
+	base := tx.Query[epUser]().
 		Join("posts", "posts.user_id", "=", "users.id").
 		Distinct("users.id").
 		Select("users.*")
 
-	var all []epUser
-	require.NoError(t, cloneRelationQuery(t, base).Get(&all))
+	all, err := base.Clone().Get()
+	require.NoError(t, err)
 	assert.Len(t, all, 5)
 
-	count, err := cloneRelationQuery(t, base).Count()
+	count, err := base.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), count)
 
-	var page []epUser
-	var total int64
-	require.NoError(t, cloneRelationQuery(t, base).OrderBy("users.id").Paginate(1, 15, &page, &total))
+	page, total, err := base.Clone().OrderBy("users.id").Paginate(1, 15)
+	require.NoError(t, err)
 	assert.Equal(t, int64(5), total)
 	require.Len(t, page, 5)
 	for i := 0; i < 5; i++ {

@@ -68,7 +68,7 @@ func ehmPostIs(a, b *ehmPost) bool {
 // --- schema ------------------------------------------------------------------
 
 // ehmSetup mirrors EloquentHasManyTest::afterRefreshingDatabase().
-func ehmSetup(t *testing.T) contractsorm.Query {
+func ehmSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	query := newRelationQuery(t)
@@ -87,16 +87,14 @@ func TestEloquentHasMany_CanGetHasOneFromHasManyRelationship(t *testing.T) {
 	query := ehmSetup(t)
 
 	user := ehmUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehmUser]().Create(&user))
 
 	login := ehmLogin{LoginTime: carbon.NewDateTime(carbon.Now())}
-	loginsRel, ok := cloneRelationQuery(t, query).Related(&user, "Logins").(contractsorm.HasManyRelation)
-	require.True(t, ok)
-	require.NoError(t, loginsRel.Create(&login))
+	require.NoError(t, query.HasMany[ehmLogin](&user, "Logins").Create(&login))
 
-	oneRel := cloneRelationQuery(t, query).Related(&user, "Logins").(contractsorm.HasManyRelation).One()
-	require.NotNil(t, oneRel)
-	_, isHasOne := any(oneRel).(contractsorm.HasOneRelation)
+	oneRel := query.HasMany[ehmLogin](&user, "Logins").One()
+	assert.IsType(t, contractsorm.HasOneQuery[ehmLogin]{}, oneRel)
+	_, isHasOne := any(oneRel.Unwrap()).(contractsorm.HasOneRelation)
 	assert.True(t, isHasOne)
 }
 
@@ -104,37 +102,35 @@ func TestEloquentHasMany_HasOneRelationshipFromHasMany(t *testing.T) {
 	query := ehmSetup(t)
 
 	user := ehmUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehmUser]().Create(&user))
 
 	middleLogin := ehmLogin{
 		EloquentHasManyTestUserID: user.ID,
 		LoginTime:                 carbon.NewDateTime(carbon.Parse("2020-09-29")),
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&middleLogin))
+	require.NoError(t, query.Query[ehmLogin]().Create(&middleLogin))
 
 	latestLogin := ehmLogin{
 		EloquentHasManyTestUserID: user.ID,
 		LoginTime:                 carbon.NewDateTime(carbon.Parse("2023-03-14")),
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&latestLogin))
+	require.NoError(t, query.Query[ehmLogin]().Create(&latestLogin))
 
 	oldestLogin := ehmLogin{
 		EloquentHasManyTestUserID: user.ID,
 		LoginTime:                 carbon.NewDateTime(carbon.Parse("2010-01-01")),
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&oldestLogin))
+	require.NoError(t, query.Query[ehmLogin]().Create(&oldestLogin))
 
 	// Mirrors `$this->logins()->one()->oldestOfMany('login_time')` and
 	// `$this->logins()->one()->latestOfMany('login_time')` on EloquentHasManyTestUser.
-	oldestOne := cloneRelationQuery(t, query).Related(&user, "Logins").(contractsorm.HasManyRelation).One()
-	oldestOne.OldestOfMany("login_time")
-	var gotOldest ehmLogin
-	require.NoError(t, oldestOne.GetResults(&gotOldest))
+	gotOldest, err := query.HasMany[ehmLogin](&user, "Logins").One().OldestOfMany("login_time").GetResults()
+	require.NoError(t, err)
+	require.NotNil(t, gotOldest)
 
-	latestOne := cloneRelationQuery(t, query).Related(&user, "Logins").(contractsorm.HasManyRelation).One()
-	latestOne.LatestOfMany("login_time")
-	var gotLatest ehmLogin
-	require.NoError(t, latestOne.GetResults(&gotLatest))
+	gotLatest, err := query.HasMany[ehmLogin](&user, "Logins").One().LatestOfMany("login_time").GetResults()
+	require.NoError(t, err)
+	require.NotNil(t, gotLatest)
 
 	assert.Equal(t, oldestLogin.ID, gotOldest.ID)
 	assert.Equal(t, latestLogin.ID, gotLatest.ID)
@@ -144,21 +140,21 @@ func TestEloquentHasMany_FirstOrCreate(t *testing.T) {
 	query := ehmSetup(t)
 
 	user := ehmUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehmUser]().Create(&user))
 
 	post1 := ehmPost{Title: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).Create(&post1))
+	require.NoError(t, query.HasMany[ehmPost](&user, "Posts").Create(&post1))
 
-	var post2 ehmPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).FirstOrCreate(
-		&post2,
+	post2, err := query.HasMany[ehmPost](&user, "Posts").FirstOrCreate(
 		map[string]any{"title": post1.Title},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, post2)
 
-	assert.True(t, ehmPostIs(&post1, &post2))
+	assert.True(t, ehmPostIs(&post1, post2))
 
-	var posts []ehmPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").Get(&posts))
+	posts, err := query.HasMany[ehmPost](&user, "Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, posts, 1)
 }
 
@@ -166,25 +162,25 @@ func TestEloquentHasMany_FirstOrCreateWithinTransaction(t *testing.T) {
 	query := ehmSetup(t)
 
 	user := ehmUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehmUser]().Create(&user))
 
 	post1 := ehmPost{Title: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).Create(&post1))
+	require.NoError(t, query.HasMany[ehmPost](&user, "Posts").Create(&post1))
 
-	tx, err := cloneRelationQuery(t, query).BeginTransaction()
+	tx, err := query.BeginTransaction()
 	require.NoError(t, err)
 
-	var post2 ehmPost
-	require.NoError(t, tx.Related(&user, "Posts").(contractsorm.HasManyRelation).FirstOrCreate(
-		&post2,
+	post2, err := tx.HasMany[ehmPost](&user, "Posts").FirstOrCreate(
 		map[string]any{"title": post1.Title},
-	))
-	assert.True(t, ehmPostIs(&post1, &post2))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, post2)
+	assert.True(t, ehmPostIs(&post1, post2))
 
 	require.NoError(t, tx.Commit())
 
-	var posts []ehmPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").Get(&posts))
+	posts, err := query.HasMany[ehmPost](&user, "Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, posts, 1)
 }
 
@@ -192,24 +188,24 @@ func TestEloquentHasMany_CreateOrFirst(t *testing.T) {
 	query := ehmSetup(t)
 
 	user := ehmUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehmUser]().Create(&user))
 
-	var post1 ehmPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).CreateOrFirst(
-		&post1,
+	post1, err := query.HasMany[ehmPost](&user, "Posts").CreateOrFirst(
 		map[string]any{"title": str.Random(16)},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, post1)
 
-	var post2 ehmPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).CreateOrFirst(
-		&post2,
+	post2, err := query.HasMany[ehmPost](&user, "Posts").CreateOrFirst(
 		map[string]any{"title": post1.Title},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, post2)
 
-	assert.True(t, ehmPostIs(&post1, &post2))
+	assert.True(t, ehmPostIs(post1, post2))
 
-	var posts []ehmPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").Get(&posts))
+	posts, err := query.HasMany[ehmPost](&user, "Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, posts, 1)
 }
 
@@ -217,24 +213,24 @@ func TestEloquentHasMany_CreateOrFirstWithinTransaction(t *testing.T) {
 	query := ehmSetup(t)
 
 	user := ehmUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehmUser]().Create(&user))
 
 	post1 := ehmPost{Title: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).Create(&post1))
+	require.NoError(t, query.HasMany[ehmPost](&user, "Posts").Create(&post1))
 
-	tx, err := cloneRelationQuery(t, query).BeginTransaction()
+	tx, err := query.BeginTransaction()
 	require.NoError(t, err)
 
-	var post2 ehmPost
-	require.NoError(t, tx.Related(&user, "Posts").(contractsorm.HasManyRelation).CreateOrFirst(
-		&post2,
+	post2, err := tx.HasMany[ehmPost](&user, "Posts").CreateOrFirst(
 		map[string]any{"title": post1.Title},
-	))
-	assert.True(t, ehmPostIs(&post1, &post2))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, post2)
+	assert.True(t, ehmPostIs(&post1, post2))
 
 	require.NoError(t, tx.Commit())
 
-	var posts []ehmPost
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").Get(&posts))
+	posts, err := query.HasMany[ehmPost](&user, "Posts").Get()
+	require.NoError(t, err)
 	assert.Len(t, posts, 1)
 }

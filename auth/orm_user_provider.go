@@ -12,7 +12,7 @@ var _ contractsauth.UserProviderFunc = NewOrmUserProvider
 
 type OrmUserProvider struct {
 	ctx http.Context
-	orm orm.Orm
+	orm orm.Engine
 }
 
 // NewOrmUserProvider keeps the ORM facade it resolves for the provider's own
@@ -41,5 +41,5 @@ func (r *OrmUserProvider) GetID(user any) (any, error) {
 func (r *OrmUserProvider) RetriveByID(user any, id any) error {
 	// The HTTP context may be pooled and reused after the request, while database/sql
 	// can still be reading it, so hand over the context it wraps instead.
-	return r.orm.WithContext(r.ctx.Context()).Query().FindOrFail(user, id)
+	return r.orm.WithContext(r.ctx.Context()).NewQuery().FindOrFail(user, id)
 }

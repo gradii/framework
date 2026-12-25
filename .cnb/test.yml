@@ -102,25 +102,15 @@
 
 main:
   push:
-    - name: Test (go 1.26)
-      <<: *test
-      docker:
-        image: golang:1.26
-        volumes: *go-cache
     - name: Test (go 1.27)
       <<: *test
       docker:
         image: golang:1.27
         volumes: *go-cache
-    - name: Test Database (go 1.26)
+    - name: Test Database (go 1.27)
       <<: *test-database
       docker:
-        image: golang:1.26
-        volumes: *go-cache
-    - name: Test External (go 1.26)
-      <<: *test-external
-      docker:
-        image: golang:1.26
+        image: golang:1.27
         volumes: *go-cache
     - name: Test External (go 1.27)
       <<: *test-external
@@ -140,25 +130,15 @@ main:
       docker:
         image: golang:1.27
         volumes: *go-cache-read-only
-    - name: Test (go 1.26)
-      <<: *test
-      docker:
-        image: golang:1.26
-        volumes: *go-cache-read-only
     - name: Test (go 1.27)
       <<: *test
       docker:
         image: golang:1.27
         volumes: *go-cache-read-only
-    - name: Test Database (go 1.26)
+    - name: Test Database (go 1.27)
       <<: *test-database
       docker:
-        image: golang:1.26
-        volumes: *go-cache-read-only
-    - name: Test External (go 1.26)
-      <<: *test-external
-      docker:
-        image: golang:1.26
+        image: golang:1.27
         volumes: *go-cache-read-only
     - name: Test External (go 1.27)
       <<: *test-external

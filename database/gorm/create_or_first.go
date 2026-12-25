@@ -298,6 +298,10 @@ func (r *OrmBuilder) incrementModel(dest any, column string, step any, extra map
 // with the soft-delete predicate lifted the way a fresh read lifts it.
 func (r *OrmBuilder) modelIncrementQuery(dest any) *OrmBuilder {
 	query := r.fresh()
+	query.explicitConnection = r.explicitConnection
+	if declared := r.declaredTable(); declared != "" {
+		query.Table(declared)
+	}
 	if built, ok := query.Model(dest).(*OrmBuilder); ok {
 		query = built
 	}
@@ -313,7 +317,7 @@ func (r *OrmBuilder) modelIncrementQuery(dest any) *OrmBuilder {
 // reads as the step alone: there is no field to hold the new value, and only the statement carries
 // it.
 func (r *OrmBuilder) incrementModelAmount(dest any, column string, step any) (any, error) {
-	schema, err := parseSchema(dest)
+	schema, err := parseSchemaWithTable(dest, r.declaredTable())
 	if err != nil {
 		return nil, err
 	}

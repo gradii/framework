@@ -284,10 +284,10 @@ func (o *modelEventCounter) Updated(contractsorm.Event) error { o.updated++; ret
 
 // modelSchema creates the tables the ports use. Each test opens its own database, so one schema
 // covering the corpus's columns is enough.
-func modelSchema(t *testing.T, query contractsorm.Query) {
+func modelSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, name text, created_at text, updated_at text, meta text, foo integer not null default 0, category integer)`,
 		`create table posts (id integer primary key autoincrement, user_id integer not null, title text, body text)`,
 		`create table comments (id integer primary key autoincrement, user_id integer not null, body text)`,
@@ -296,36 +296,34 @@ func modelSchema(t *testing.T, query contractsorm.Query) {
 }
 
 // modelSeedSimpleUsers inserts users rows, assigning 1..n keys.
-func modelSeedSimpleUsers(t *testing.T, query contractsorm.Query, names ...string) {
+func modelSeedSimpleUsers(t *testing.T, tx *contractsorm.Tx, names ...string) {
 	t.Helper()
 
 	for _, name := range names {
 		user := modelSimpleUser{Name: name}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+		require.NoError(t, tx.Query[modelSimpleUser]().Create(&user))
 	}
 }
 
 // modelSeedRelationUser inserts one user with one post and one comment.
-func modelSeedRelationUser(t *testing.T, query contractsorm.Query) modelRelationUser {
+func modelSeedRelationUser(t *testing.T, tx *contractsorm.Tx) modelRelationUser {
 	t.Helper()
 
 	user := modelRelationUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelPost{}).Create(map[string]any{
-		"user_id": user.ID, "title": "First post", "body": "Post body",
-	}))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelComment{}).Create(map[string]any{
-		"user_id": user.ID, "body": "First comment",
-	}))
+	require.NoError(t, tx.Query[modelRelationUser]().Create(&user))
+	post := modelPost{UserID: user.ID, Title: "First post", Body: "Post body"}
+	require.NoError(t, tx.Query[modelPost]().Create(&post))
+	comment := modelComment{UserID: user.ID, Body: "First comment"}
+	require.NoError(t, tx.Query[modelComment]().Create(&comment))
 
 	return user
 }
 
-// modelObserver registers an event counter for the model type on the test's query.
-func modelObserver(t *testing.T, query contractsorm.Query, observer *modelEventCounter) {
+// modelObserver registers an event counter for the model type on the test's session handle.
+func modelObserver(t *testing.T, tx *contractsorm.Tx, observer *modelEventCounter) {
 	t.Helper()
 
-	observable, ok := query.(contractsorm.QueryWithObserver)
+	observable, ok := tx.EngineQuery().(contractsorm.QueryWithObserver)
 	require.True(t, ok, "the ORM query must support observers")
 
 	observable.Observe(&modelSimpleUser{}, observer)
@@ -334,81 +332,83 @@ func modelObserver(t *testing.T, query contractsorm.Query, observer *modelEventC
 // --- ports of the corpus -----------------------------------------------------
 
 func TestModel_CreateMethodSavesNewModel(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: EloquentModelSaveStub::create(['name' => 'taylor']) — the overridden save() records
 	// that it ran, and the saved row is the observable. The pinned insert was measured with the
 	// oracle: Laravel compiles the same statement for the same attributes.
 	require.Equal(t,
 		`insert into "users" ("name") values (?)`,
-		cloneRelationQuery(t, query).ToSql().Create(&modelSimpleUser{Name: "taylor"}))
+		tx.Query[modelSimpleUser]().ToSql().Create(&modelSimpleUser{Name: "taylor"}))
 
 	user := modelSimpleUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&user))
 	require.NotZero(t, user.ID, "Create reads the generated key back")
 
-	var reloaded modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelSimpleUser]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "taylor", reloaded.Name)
 }
 
 func TestModel_FindMethodUseWritePdo(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	user := modelSimpleUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&user))
 
 	// Laravel: EloquentModelFindWithWritePdoStub::onWriteConnection()->find(1) — the mock asserts
 	// useWritePdo() precedes find. The port asserts the observable: the row is found through a
 	// write-PDO read.
-	var found modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelSimpleUser{}).UseWritePdo().Find(&found, user.ID))
+	found, err := tx.Query[modelSimpleUser]().UseWritePdo().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	require.Equal(t, "taylor", found.Name)
 }
 
 func TestModel_DestroyMethodCallsQueryBuilderCorrectly(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a", "b", "c", "d")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a", "b", "c", "d")
 
 	// Laravel: EloquentModelDestroyStub::destroy(1, 2, 3) deletes those rows by key. The pinned
 	// statement was measured with the oracle.
 	require.Equal(t,
 		`delete from "users" where "id" in (?, ?, ?)`,
-		cloneRelationQuery(t, query).Model(&modelSimpleUser{}).WhereIn("id", []any{1, 2, 3}).ToSql().Delete())
+		tx.Query[modelSimpleUser]().WhereIn("id", []any{1, 2, 3}).ToSql().Delete())
 
-	res, err := cloneRelationQuery(t, query).Model(&modelSimpleUser{}).WhereIn("id", []any{1, 2, 3}).Delete()
+	res, err := tx.Query[modelSimpleUser]().WhereIn("id", []any{1, 2, 3}).Delete()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, res.RowsAffected)
 
-	var rest []modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Get(&rest))
+	rest, err := tx.Query[modelSimpleUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, rest, 1)
 	require.Equal(t, uint64(4), rest[0].ID)
 }
 
 func TestModel_DestroyMethodCallsQueryBuilderCorrectlyWithCollection(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a", "b", "c", "d")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a", "b", "c", "d")
 
 	// Laravel: destroy(new BaseCollection([1, 2, 3])) — the collection of scalar ids lands in the
 	// same whereIn. The port passes the ids as the slice WhereIn takes.
-	res, err := cloneRelationQuery(t, query).Model(&modelSimpleUser{}).WhereIn("id", []any{1, 2, 3}).Delete()
+	res, err := tx.Query[modelSimpleUser]().WhereIn("id", []any{1, 2, 3}).Delete()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, res.RowsAffected)
 
-	var rest []modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Get(&rest))
+	rest, err := tx.Query[modelSimpleUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, rest, 1)
 }
 
 func TestModel_DestroyMethodCallsQueryBuilderCorrectlyWithEloquentCollection(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a", "b", "c", "d")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a", "b", "c", "d")
 
 	// Laravel: destroy(new Collection([...models...])) — the keys are read off the models. The
 	// port reads the keys off its model structs and deletes by them.
@@ -418,117 +418,117 @@ func TestModel_DestroyMethodCallsQueryBuilderCorrectlyWithEloquentCollection(t *
 		ids = append(ids, model.ID)
 	}
 
-	res, err := cloneRelationQuery(t, query).Model(&modelSimpleUser{}).WhereIn("id", ids).Delete()
+	res, err := tx.Query[modelSimpleUser]().WhereIn("id", ids).Delete()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, res.RowsAffected)
 
-	var rest []modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Get(&rest))
+	rest, err := tx.Query[modelSimpleUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, rest, 1)
 }
 
 func TestModel_DestroyMethodCallsQueryBuilderCorrectlyWithMultipleArgs(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a", "b", "c", "d")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a", "b", "c", "d")
 
 	// Laravel: destroy(1, 2, 3) — the variadic form of the first destroy test.
-	res, err := cloneRelationQuery(t, query).Model(&modelSimpleUser{}).WhereIn("id", []any{1, 2, 3}).Delete()
+	res, err := tx.Query[modelSimpleUser]().WhereIn("id", []any{1, 2, 3}).Delete()
 	require.NoError(t, err)
 	require.EqualValues(t, 3, res.RowsAffected)
 }
 
 func TestModel_DestroyMethodCallsQueryBuilderCorrectlyWithEmptyIds(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a")
 
 	// Laravel: destroy([]) returns 0 without touching the database. The empty-IN predicate's
 	// statement was measured with the oracle: Laravel compiles `where 0 = 1`.
 	require.Equal(t,
 		`delete from "users" where 0 = 1`,
-		cloneRelationQuery(t, query).Model(&modelSimpleUser{}).WhereIn("id", []any{}).ToSql().Delete())
+		tx.Query[modelSimpleUser]().WhereIn("id", []any{}).ToSql().Delete())
 
-	res, err := cloneRelationQuery(t, query).Model(&modelSimpleUser{}).WhereIn("id", []any{}).Delete()
+	res, err := tx.Query[modelSimpleUser]().WhereIn("id", []any{}).Delete()
 	require.NoError(t, err)
 	require.EqualValues(t, 0, res.RowsAffected)
 
-	var rest []modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Get(&rest))
+	rest, err := tx.Query[modelSimpleUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, rest, 1, "the seeded row must survive an empty destroy")
 }
 
 func TestModel_WithMethodCallsQueryBuilderCorrectly(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedRelationUser(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedRelationUser(t, tx)
 
 	// Laravel: EloquentModelWithStub::with('foo', 'bar') — the mock observes the with() call. The
 	// port asserts the behaviour: both relations are eager loaded.
-	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts", "Comments").Get(&found))
+	found, err := tx.Query[modelRelationUser]().With("Posts", "Comments").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 1)
 	require.Len(t, found[0].Comments, 1)
 }
 
 func TestModel_WithoutMethodRemovesEagerLoadedRelationshipCorrectly(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedRelationUser(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedRelationUser(t, tx)
 
 	// Laravel's stub carries a default eager load (protected $with = ['foo']); Go has no default
 	// eager loads, so the port proves Without() drops a relation queued by With — the result must
 	// not carry posts, while the other queued relation still loads.
-	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts", "Comments").Without("Posts").Get(&found))
+	found, err := tx.Query[modelRelationUser]().With("Posts", "Comments").Without("Posts").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 0)
 	require.Len(t, found[0].Comments, 1)
 }
 
 func TestModel_WithOnlyMethodLoadsRelationshipCorrectly(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedRelationUser(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedRelationUser(t, tx)
 
 	// Laravel: withOnly('taylor') clears the stub's default eager load and loads only the named
 	// relation. The port asserts WithOnly clears a queued With and loads the named relation.
-	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts").WithOnly("Comments").Get(&found))
+	found, err := tx.Query[modelRelationUser]().With("Posts").WithOnly("Comments").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 0)
 	require.Len(t, found[0].Comments, 1)
 }
 
 func TestModel_EagerLoadingWithColumns(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedRelationUser(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedRelationUser(t, tx)
 
 	// Laravel's createSelectWithConstraint selects the exact columns listed in `with('foo:bar,baz')`
 	// without injecting extra columns: including `user_id` hydrates the relation with `body` pruned,
 	// whereas omitting `user_id` selects only `title` and leaves `Posts` unmatched.
-	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts:user_id,title").Get(&found))
+	found, err := tx.Query[modelRelationUser]().With("Posts:user_id,title").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 1)
 	require.Equal(t, "First post", found[0].Posts[0].Title)
 	require.Empty(t, found[0].Posts[0].Body, "the pruned column must not be selected")
 
-	withoutFK := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With("Posts:title").Get(&withoutFK))
+	withoutFK, err := tx.Query[modelRelationUser]().With("Posts:title").Get()
+	require.NoError(t, err)
 	require.Len(t, withoutFK, 1)
 	require.Empty(t, withoutFK[0].Posts)
 }
 
 func TestModel_WithWhereHasWithSpecificColumns(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedRelationUser(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedRelationUser(t, tx)
 
-	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).WithWhereHas("Posts:user_id,title").Get(&found))
+	found, err := tx.Query[modelRelationUser]().WithWhereHas("Posts:user_id,title").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 1)
 	require.Equal(t, "First post", found[0].Posts[0].Title)
@@ -536,14 +536,14 @@ func TestModel_WithWhereHasWithSpecificColumns(t *testing.T) {
 }
 
 func TestModel_WithWhereHasWorksInNestedQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedRelationUser(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedRelationUser(t, tx)
 
-	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).Where(func(q contractsorm.Query) contractsorm.Query {
+	found, err := tx.Query[modelRelationUser]().Model(&modelRelationUser{}).Where(func(q contractsorm.Query[modelRelationUser]) contractsorm.Query[modelRelationUser] {
 		return q.WithWhereHas("Posts:user_id,title")
-	}).Get(&found))
+	}).Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 1)
 	require.Equal(t, "First post", found[0].Posts[0].Title)
@@ -551,14 +551,14 @@ func TestModel_WithWhereHasWorksInNestedQuery(t *testing.T) {
 }
 
 func TestModel_WithMethodCallsQueryBuilderCorrectlyWithArray(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedRelationUser(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedRelationUser(t, tx)
 
 	// Laravel: EloquentModelWithStub::with(['foo', 'bar']) — the array form of
 	// TestModel_WithMethodCallsQueryBuilderCorrectly.
-	found := []modelRelationUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelRelationUser{}).With([]any{"Posts", "Comments"}).Get(&found))
+	found, err := tx.Query[modelRelationUser]().With([]any{"Posts", "Comments"}).Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.Len(t, found[0].Posts, 1)
 	require.Len(t, found[0].Comments, 1)
@@ -577,26 +577,24 @@ type modelDirtyProcessUser struct {
 func (modelDirtyProcessUser) TableName() string { return "users" }
 
 func TestModel_UpdateProcess(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	seeded := modelDirtyProcessUser{Name: "old", Foo: 7}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seeded))
+	require.NoError(t, tx.Query[modelDirtyProcessUser]().Create(&seeded))
 
 	// Laravel syncs the model, dirties name alone and asserts the update carries exactly
 	// ['name' => 'taylor'] where id = 1: the loaded, unchanged foo stays out of the statement. The
 	// Go port keeps no original bag (user decision, 2026-11-06), so it cannot tell the loaded foo
 	// from an assigned one and writes every non-zero field.
-	var loaded modelDirtyProcessUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&loaded))
+	loaded, err := tx.Query[modelDirtyProcessUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
 	require.Equal(t, 7, loaded.Foo)
 	loaded.Name = "taylor"
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	require.NoError(t, withContext.WithContext(ctx).Model(&loaded).Save(&loaded))
+	require.NoError(t, tx.WithContext(ctx).Query[modelDirtyProcessUser]().Model(loaded).Save(loaded))
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 1, "the update is one statement")
@@ -607,18 +605,19 @@ func TestModel_UpdateProcess(t *testing.T) {
 	// original tracking was removed), so Save writes every non-zero field; it cannot tell a clean model from a changed one.
 	assert.Equal(t, `update "users" set "foo" = 7, "name" = 'taylor' where "id" = 1`, logs[0].Query)
 
-	var reloaded modelDirtyProcessUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&reloaded))
+	reloaded, err := tx.Query[modelDirtyProcessUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, "taylor", reloaded.Name)
 	assert.Equal(t, 7, reloaded.Foo)
 }
 
 func TestModel_UpdateProcessDoesntOverrideTimestamps(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	seed := modelSimpleUser{Name: "seed"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seed))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&seed))
 
 	// Laravel: the model's manually set created_at/updated_at are the dirty attributes, so save()
 	// runs the update with exactly those two values. For a model whose only non-key columns are
@@ -626,67 +625,70 @@ func TestModel_UpdateProcessDoesntOverrideTimestamps(t *testing.T) {
 	// with the oracle.
 	require.Equal(t,
 		`update "users" set "created_at" = ?, "updated_at" = ? where "id" = ?`,
-		cloneRelationQuery(t, query).ToSql().Save(&modelTimedUser{ID: seed.ID, CreatedAt: "foo", UpdatedAt: "bar"}))
+		tx.Query[modelTimedUser]().ToSql().Save(&modelTimedUser{ID: seed.ID, CreatedAt: "foo", UpdatedAt: "bar"}))
 
 	model := modelTimedUser{ID: seed.ID, CreatedAt: "foo", UpdatedAt: "bar"}
-	require.NoError(t, cloneRelationQuery(t, query).Save(&model))
+	require.NoError(t, tx.Query[modelTimedUser]().Save(&model))
 
-	var reloaded modelTimedUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", seed.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelTimedUser]().Where("id", seed.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "foo", reloaded.CreatedAt)
 	require.Equal(t, "bar", reloaded.UpdatedAt)
 }
 
 func TestModel_SaveIsCanceledIfSavingEventReturnsFalse(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a")
 
 	// Laravel: the saving event returning false cancels save(). In Go an observer's Saving hook
 	// cancels by returning an error; the observable is that no write happens.
 	observer := &modelEventCounter{savingErr: errModelCanceled}
-	modelObserver(t, query, observer)
+	modelObserver(t, tx, observer)
 
 	model := modelSimpleUser{ID: 1, Name: "renamed"}
-	require.ErrorIs(t, cloneRelationQuery(t, query).Model(&model).Save(&model), errModelCanceled)
+	require.ErrorIs(t, tx.Query[modelSimpleUser]().Model(&model).Save(&model), errModelCanceled)
 	require.Equal(t, 1, observer.saving)
 
-	var reloaded modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&reloaded))
+	reloaded, err := tx.Query[modelSimpleUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "a", reloaded.Name, "the canceled save must not write")
 }
 
 func TestModel_UpdateIsCanceledIfUpdatingEventReturnsFalse(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a")
 
 	// Laravel: saving passes, updating returns false, save() aborts. The Go observer's Updating
 	// hook returns the canceling error instead.
 	observer := &modelEventCounter{updatingErr: errModelCanceled}
-	modelObserver(t, query, observer)
+	modelObserver(t, tx, observer)
 
 	model := modelSimpleUser{ID: 1, Name: "renamed"}
-	require.ErrorIs(t, cloneRelationQuery(t, query).Model(&model).Save(&model), errModelCanceled)
+	require.ErrorIs(t, tx.Query[modelSimpleUser]().Model(&model).Save(&model), errModelCanceled)
 	require.Equal(t, 1, observer.saving)
 	require.Equal(t, 1, observer.updating)
 
-	var reloaded modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&reloaded))
+	reloaded, err := tx.Query[modelSimpleUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "a", reloaded.Name, "the canceled update must not write")
 }
 
 func TestModel_EventsCanBeFiredWithCustomEventObjects(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel maps 'saving' to a custom event class through $dispatchesEvents and the test's
 	// dispatcher rejects it, canceling the save. The Go DispatchesEvents contract carries the
 	// handler that cancels by error.
 	user := modelDispatchesUser{Name: "taylor"}
-	require.ErrorIs(t, cloneRelationQuery(t, query).Create(&user), errModelCanceled)
+	require.ErrorIs(t, tx.Query[modelDispatchesUser]().Create(&user), errModelCanceled)
 
-	count, err := cloneRelationQuery(t, query).Model(&modelDispatchesUser{}).Count()
+	count, err := tx.Query[modelDispatchesUser]().Count()
 	require.NoError(t, err)
 	require.EqualValues(t, 0, count, "the canceled create must not insert")
 }
@@ -704,27 +706,25 @@ type modelTimestampsDisabledUser struct {
 func (modelTimestampsDisabledUser) TableName() string { return "users" }
 
 func TestModel_UpdateProcessWithoutTimestamps(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	seeded := modelTimestampsDisabledUser{Name: "old"}
 	seeded.Disabled = true
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seeded))
+	require.NoError(t, tx.Query[modelTimestampsDisabledUser]().Create(&seeded))
 
 	// Laravel sets $model->timestamps = false and asserts update(['name' => 'taylor']) where id = 1:
 	// the dirty column alone, no updated_at — the save never reaches updateTimestamps. The port's
 	// keyed Save writes the non-zero fields (no original-value tracking, user decision 2026-11-06);
 	// name is the only one here, and no updated_at is stamped.
-	loaded := modelTimestampsDisabledUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&loaded))
+	loaded, err := tx.Query[modelTimestampsDisabledUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
 	loaded.Disabled = true
 	loaded.Name = "taylor"
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	require.NoError(t, withContext.WithContext(ctx).Model(&loaded).Save(&loaded))
+	require.NoError(t, tx.WithContext(ctx).Query[modelTimestampsDisabledUser]().Model(loaded).Save(loaded))
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 1, "the suspended update is one statement without updated_at")
@@ -732,8 +732,9 @@ func TestModel_UpdateProcessWithoutTimestamps(t *testing.T) {
 	// `update "s11_users" set "name" = ? where "id" = ?` — the same single column.
 	assert.Equal(t, `update "users" set "name" = 'taylor' where "id" = 1`, logs[0].Query)
 
-	var reloaded modelTimestampsDisabledUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&reloaded))
+	reloaded, err := tx.Query[modelTimestampsDisabledUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, "taylor", reloaded.Name)
 }
 
@@ -746,22 +747,23 @@ type modelMetaUser struct {
 func (modelMetaUser) TableName() string { return "users" }
 
 func TestModel_InsertProcess(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: a keyless model's save() runs insertGetId(['name' => 'taylor'], 'id') and then the
 	// model carries id = 1 and exists = true. The port asserts the same insert and outcome; the
 	// pinned statement was measured with the oracle.
 	require.Equal(t,
 		`insert into "users" ("name") values (?)`,
-		cloneRelationQuery(t, query).ToSql().Create(&modelSimpleUser{Name: "taylor"}))
+		tx.Query[modelSimpleUser]().ToSql().Create(&modelSimpleUser{Name: "taylor"}))
 
 	model := modelSimpleUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&model))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&model))
 	require.EqualValues(t, 1, model.ID, "the generated key is read back onto the model")
 
-	var reloaded modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", model.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelSimpleUser]().Where("id", model.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "taylor", reloaded.Name)
 
 	// The corpus's second half saves a non-incrementing model and asserts its id stays null after
@@ -771,64 +773,65 @@ func TestModel_InsertProcess(t *testing.T) {
 }
 
 func TestModel_InsertIsCanceledIfCreatingEventReturnsFalse(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: saving passes, creating returns false, save() aborts before the insert. The Go
 	// observer's Creating hook returns the canceling error.
 	observer := &modelEventCounter{creatingErr: errModelCanceled}
-	modelObserver(t, query, observer)
+	modelObserver(t, tx, observer)
 
 	model := modelSimpleUser{Name: "taylor"}
-	require.ErrorIs(t, cloneRelationQuery(t, query).Create(&model), errModelCanceled)
+	require.ErrorIs(t, tx.Query[modelSimpleUser]().Create(&model), errModelCanceled)
 	require.Equal(t, 1, observer.saving, "saving runs before creating")
 	require.Equal(t, 1, observer.creating)
 	require.Zero(t, model.ID, "the canceled insert assigns no key")
 
-	count, err := cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Count()
+	count, err := tx.Query[modelSimpleUser]().Count()
 	require.NoError(t, err)
 	require.EqualValues(t, 0, count, "the canceled insert must not write")
 }
 
 func TestModel_DeleteProperlyDeletesModel(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a")
 
 	// Laravel: delete() on a saved model runs where id = 1 and delete. The pinned statement was
 	// measured with the oracle.
 	require.Equal(t,
 		`delete from "users" where "id" = ?`,
-		cloneRelationQuery(t, query).ToSql().Delete(&modelSimpleUser{ID: 1}))
+		tx.Query[modelSimpleUser]().ToSql().Delete(&modelSimpleUser{ID: 1}))
 
-	res, err := cloneRelationQuery(t, query).Delete(&modelSimpleUser{ID: 1})
+	res, err := tx.Query[modelSimpleUser]().Delete(&modelSimpleUser{ID: 1})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, res.RowsAffected)
 
-	var rest []modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Get(&rest))
+	rest, err := tx.Query[modelSimpleUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, rest, 0)
 }
 
 func TestModel_PushNoRelations(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: push() on a model without relations is its save — insertGetId(['name' => 'taylor'])
 	// — and asserts id = 1 / exists = true. The port asserts the same stored outcome through
 	// Create, which is the ORM's single-model save.
 	model := modelSimpleUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&model))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&model))
 	require.EqualValues(t, 1, model.ID)
 
-	var reloaded modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&reloaded))
+	reloaded, err := tx.Query[modelSimpleUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "taylor", reloaded.Name)
 }
 
 func TestModel_GetAndSetTableOperations(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: the stub's table defaults to 'stub' and setTable('foo')/getTable() round-trips it.
 	// In Go the default table is the TableName() a model declares, and addressing another table is
@@ -837,12 +840,12 @@ func TestModel_GetAndSetTableOperations(t *testing.T) {
 
 	require.Equal(t,
 		`select * from "foo"`,
-		cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Table("foo").ToSql().Get(&modelSimpleUser{}))
+		tx.Query[modelSimpleUser]().Table("foo").ToSql().Get())
 }
 
 func TestModel_GetKeyReturnsValueOfPrimaryKey(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: $model->id round-trips and getKeyName() is 'id'. The port reads the key through the
 	// framework helper and proves the key column is id with the statement a keyed update compiles
@@ -852,15 +855,15 @@ func TestModel_GetKeyReturnsValueOfPrimaryKey(t *testing.T) {
 
 	require.Equal(t,
 		`update "users" set "name" = ? where "id" = ?`,
-		cloneRelationQuery(t, query).Model(&model).ToSql().Update("name", "x"))
+		tx.Query[modelSimpleUser]().Model(&model).ToSql().Update("name", "x"))
 }
 
 func TestModel_QualifyColumn(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: (new EloquentModelStub)->qualifyColumn('column') === 'stub.column', and an
 	// already-qualified column is returned unchanged.
-	q := cloneRelationQuery(t, query).Model(&eloquentModelStub{})
+	q := tx.Query[eloquentModelStub]().Model(&eloquentModelStub{}).Unwrap()
 	ob, ok := q.(*databasegorm.OrmBuilder)
 	require.True(t, ok, "the ORM query must narrow to *databasegorm.OrmBuilder")
 
@@ -869,8 +872,8 @@ func TestModel_QualifyColumn(t *testing.T) {
 }
 
 func TestModel_FillingJSONAttributes(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: fill(['meta->name' => 'foo', 'meta->price' => 'bar', 'meta->size->width' => 'baz'])
 	// writes into the JSON attribute; the observable is the stored JSON document. The ORM's
@@ -878,41 +881,43 @@ func TestModel_FillingJSONAttributes(t *testing.T) {
 	// and json_patch merges into an existing document.
 	require.Equal(t,
 		`update "users" set "meta" = json_patch(ifnull("meta", json('{}')), json(?)) where "id" = ?`,
-		cloneRelationQuery(t, query).Model(&modelMetaUser{ID: 1}).ToSql().Update(map[string]any{
+		tx.Query[modelMetaUser]().Model(&modelMetaUser{ID: 1}).ToSql().Update(map[string]any{
 			"meta->name": "foo", "meta->price": "bar", "meta->size->width": "baz",
 		}))
 
-	seed := modelMetaUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&seed).Create(map[string]any{"id": 1}))
+	_, err := tx.Query[modelMetaUser]().FillAndInsert(map[string]any{"id": 1})
+	require.NoError(t, err)
 
-	_, err := cloneRelationQuery(t, query).Model(&modelMetaUser{ID: 1}).Update(map[string]any{
+	_, err = tx.Query[modelMetaUser]().Model(&modelMetaUser{ID: 1}).Update(map[string]any{
 		"meta->name": "foo", "meta->price": "bar", "meta->size->width": "baz",
 	})
 	require.NoError(t, err)
 
-	var loaded modelMetaUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 1).First(&loaded))
+	loaded, err := tx.Query[modelMetaUser]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, loaded)
 	require.JSONEq(t, `{"name":"foo","price":"bar","size":{"width":"baz"}}`, loaded.Meta)
 
 	// The corpus's second half fills onto a model that already carries meta.
-	seed2 := modelMetaUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&seed2).Create(map[string]any{"id": 2, "meta": `{"name":"Taylor"}`}))
+	_, err = tx.Query[modelMetaUser]().FillAndInsert(map[string]any{"id": 2, "meta": `{"name":"Taylor"}`})
+	require.NoError(t, err)
 
-	_, err = cloneRelationQuery(t, query).Model(&modelMetaUser{ID: 2}).Update(map[string]any{
+	_, err = tx.Query[modelMetaUser]().Model(&modelMetaUser{ID: 2}).Update(map[string]any{
 		"meta->name": "foo", "meta->price": "bar", "meta->size->width": "baz",
 	})
 	require.NoError(t, err)
 
-	var loaded2 modelMetaUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", 2).First(&loaded2))
+	loaded2, err := tx.Query[modelMetaUser]().Where("id", 2).First()
+	require.NoError(t, err)
+	require.NotNil(t, loaded2)
 	require.JSONEq(t, `{"name":"foo","price":"bar","size":{"width":"baz"}}`, loaded2.Meta)
 }
 
 func TestModel_RelationsWithVariedConnections(t *testing.T) {
 	defaultQuery, nonDefaultQuery, differentQuery := newVariedConnectionQueries(t)
 
-	seedConnection := func(query contractsorm.Query, label string) modelVariedParent {
-		runRelationSchema(t, query,
+	seedConnection := func(tx *contractsorm.Tx, label string) modelVariedParent {
+		runRelationSchema(t, tx,
 			`create table varied_parents (id integer primary key autoincrement, related_id integer not null default 0, name text)`,
 			`create table varied_throughs (id integer primary key autoincrement, parent_id integer not null default 0)`,
 			`create table varied_relateds (id integer primary key autoincrement, parent_id integer not null default 0, through_id integer not null default 0, type_type text, type_id integer not null default 0, name text)`,
@@ -920,26 +925,26 @@ func TestModel_RelationsWithVariedConnections(t *testing.T) {
 		)
 
 		belongsToTarget := modelVariedRelatedNoConn{Name: label + "_belongs_to"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&belongsToTarget))
+		require.NoError(t, tx.Query[modelVariedRelatedNoConn]().Create(&belongsToTarget))
 
 		parent := modelVariedParent{RelatedID: belongsToTarget.ID, Name: label + "_parent"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+		require.NoError(t, tx.Query[modelVariedParent]().Create(&parent))
 
 		hasChild := modelVariedRelatedNoConn{ParentID: parent.ID, Name: label + "_has"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&hasChild))
+		require.NoError(t, tx.Query[modelVariedRelatedNoConn]().Create(&hasChild))
 
 		morphChild := modelVariedRelatedNoConn{TypeType: "varied_parents", TypeID: parent.ID, Name: label + "_morph"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&morphChild))
+		require.NoError(t, tx.Query[modelVariedRelatedNoConn]().Create(&morphChild))
 
 		through := modelVariedThrough{ParentID: parent.ID}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&through))
+		require.NoError(t, tx.Query[modelVariedThrough]().Create(&through))
 
 		throughChild := modelVariedRelatedNoConn{ThroughID: through.ID, Name: label + "_through"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&throughChild))
+		require.NoError(t, tx.Query[modelVariedRelatedNoConn]().Create(&throughChild))
 
 		m2mChild := modelVariedRelatedNoConn{Name: label + "_many2many"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&m2mChild))
-		require.NoError(t, cloneRelationQuery(t, query).Create(&modelVariedPivot{
+		require.NoError(t, tx.Query[modelVariedRelatedNoConn]().Create(&m2mChild))
+		require.NoError(t, tx.Query[modelVariedPivot]().Create(&modelVariedPivot{
 			ParentID:  parent.ID,
 			RelatedID: m2mChild.ID,
 		}))
@@ -951,119 +956,127 @@ func TestModel_RelationsWithVariedConnections(t *testing.T) {
 	seedConnection(nonDefaultQuery, "non_default")
 	seedConnection(differentQuery, "different_connection")
 
-	var parent modelVariedParent
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Where("id", 1).First(&parent))
+	parentPtr, err := nonDefaultQuery.Query[modelVariedParent]().Where("id", 1).First()
+	require.NoError(t, err)
+	require.NotNil(t, parentPtr)
+	parent := *parentPtr
 	require.Equal(t, "non_default_parent", parent.Name)
 
 	// HasOne: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
-	var hasOneNoConn modelVariedRelatedNoConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasOneNoConn").First(&hasOneNoConn))
+	hasOneNoConn, err := nonDefaultQuery.HasOne[modelVariedRelatedNoConn](&parent, "HasOneNoConn").First()
+	require.NoError(t, err)
+	require.NotNil(t, hasOneNoConn)
 	assert.Equal(t, "non_default_has", hasOneNoConn.Name)
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "HasOneNoConn"))
+	require.NoError(t, nonDefaultQuery.Query[modelVariedParent]().Load(&parent, "HasOneNoConn"))
 	require.NotNil(t, parent.HasOneNoConn)
 	assert.Equal(t, "non_default_has", parent.HasOneNoConn.Name)
 
-	var hasOneDiffConn modelVariedRelatedDiffConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasOneDiffConn").First(&hasOneDiffConn))
+	hasOneDiffConn, err := nonDefaultQuery.HasOne[modelVariedRelatedDiffConn](&parent, "HasOneDiffConn").First()
+	require.NoError(t, err)
+	require.NotNil(t, hasOneDiffConn)
 	assert.Equal(t, "different_connection_has", hasOneDiffConn.Name)
 
 	// MorphOne: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
-	var morphOneNoConn modelVariedRelatedNoConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "MorphOneNoConn").First(&morphOneNoConn))
+	morphOneNoConn, err := nonDefaultQuery.MorphOne[modelVariedRelatedNoConn](&parent, "MorphOneNoConn").First()
+	require.NoError(t, err)
+	require.NotNil(t, morphOneNoConn)
 	assert.Equal(t, "non_default_morph", morphOneNoConn.Name)
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "MorphOneNoConn"))
+	require.NoError(t, nonDefaultQuery.Query[modelVariedParent]().Load(&parent, "MorphOneNoConn"))
 	require.NotNil(t, parent.MorphOneNoConn)
 	assert.Equal(t, "non_default_morph", parent.MorphOneNoConn.Name)
 
-	var morphOneDiffConn modelVariedRelatedDiffConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "MorphOneDiffConn").First(&morphOneDiffConn))
+	morphOneDiffConn, err := nonDefaultQuery.MorphOne[modelVariedRelatedDiffConn](&parent, "MorphOneDiffConn").First()
+	require.NoError(t, err)
+	require.NotNil(t, morphOneDiffConn)
 	assert.Equal(t, "different_connection_morph", morphOneDiffConn.Name)
 
 	// BelongsTo: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
-	var belongsToNoConn modelVariedRelatedNoConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "BelongsToNoConn").First(&belongsToNoConn))
+	belongsToNoConn, err := nonDefaultQuery.BelongsTo[modelVariedRelatedNoConn](&parent, "BelongsToNoConn").First()
+	require.NoError(t, err)
+	require.NotNil(t, belongsToNoConn)
 	assert.Equal(t, "non_default_belongs_to", belongsToNoConn.Name)
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "BelongsToNoConn"))
+	require.NoError(t, nonDefaultQuery.Query[modelVariedParent]().Load(&parent, "BelongsToNoConn"))
 	require.NotNil(t, parent.BelongsToNoConn)
 	assert.Equal(t, "non_default_belongs_to", parent.BelongsToNoConn.Name)
 
-	var belongsToDiffConn modelVariedRelatedDiffConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "BelongsToDiffConn").First(&belongsToDiffConn))
+	belongsToDiffConn, err := nonDefaultQuery.BelongsTo[modelVariedRelatedDiffConn](&parent, "BelongsToDiffConn").First()
+	require.NoError(t, err)
+	require.NotNil(t, belongsToDiffConn)
 	assert.Equal(t, "different_connection_belongs_to", belongsToDiffConn.Name)
 
 	// HasMany: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
-	var hasManyNoConn []modelVariedRelatedNoConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyNoConn").Get(&hasManyNoConn))
+	hasManyNoConn, err := nonDefaultQuery.HasMany[modelVariedRelatedNoConn](&parent, "HasManyNoConn").Get()
+	require.NoError(t, err)
 	require.Len(t, hasManyNoConn, 1)
 	assert.Equal(t, "non_default_has", hasManyNoConn[0].Name)
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "HasManyNoConn"))
+	require.NoError(t, nonDefaultQuery.Query[modelVariedParent]().Load(&parent, "HasManyNoConn"))
 	require.Len(t, parent.HasManyNoConn, 1)
 	assert.Equal(t, "non_default_has", parent.HasManyNoConn[0].Name)
 
-	var hasManyDiffConn []modelVariedRelatedDiffConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyDiffConn").Get(&hasManyDiffConn))
+	hasManyDiffConn, err := nonDefaultQuery.HasMany[modelVariedRelatedDiffConn](&parent, "HasManyDiffConn").Get()
+	require.NoError(t, err)
 	require.Len(t, hasManyDiffConn, 1)
 	assert.Equal(t, "different_connection_has", hasManyDiffConn[0].Name)
 
 	// HasManyThrough: no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
-	var throughNoConn []modelVariedRelatedNoConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyThroughNoConn").Get(&throughNoConn))
+	throughNoConn, err := nonDefaultQuery.HasManyThrough[modelVariedRelatedNoConn](&parent, "HasManyThroughNoConn").Get()
+	require.NoError(t, err)
 	require.Len(t, throughNoConn, 1)
 	assert.Equal(t, "non_default_through", throughNoConn[0].Name)
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "HasManyThroughNoConn"))
+	require.NoError(t, nonDefaultQuery.Query[modelVariedParent]().Load(&parent, "HasManyThroughNoConn"))
 	require.Len(t, parent.HasManyThroughNoConn, 1)
 	assert.Equal(t, "non_default_through", parent.HasManyThroughNoConn[0].Name)
 
-	var throughDiffConn []modelVariedRelatedDiffConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "HasManyThroughDiffConn").Get(&throughDiffConn))
+	throughDiffConn, err := nonDefaultQuery.HasManyThrough[modelVariedRelatedDiffConn](&parent, "HasManyThroughDiffConn").Get()
+	require.NoError(t, err)
 	require.Len(t, throughDiffConn, 1)
 	assert.Equal(t, "different_connection_through", throughDiffConn[0].Name)
 
 	// Many2Many (belongsToMany): no Connection() inherits "non_default"; explicit Connection() switches to "different_connection".
-	var m2mNoConn []modelVariedRelatedNoConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "Many2ManyNoConn").Get(&m2mNoConn))
+	m2mNoConn, err := nonDefaultQuery.Many2Many[modelVariedRelatedNoConn](&parent, "Many2ManyNoConn").Get()
+	require.NoError(t, err)
 	require.Len(t, m2mNoConn, 1)
 	assert.Equal(t, "non_default_many2many", m2mNoConn[0].Name)
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Load(&parent, "Many2ManyNoConn"))
+	require.NoError(t, nonDefaultQuery.Query[modelVariedParent]().Load(&parent, "Many2ManyNoConn"))
 	require.Len(t, parent.Many2ManyNoConn, 1)
 	assert.Equal(t, "non_default_many2many", parent.Many2ManyNoConn[0].Name)
 
-	var m2mDiffConn []modelVariedRelatedDiffConn
-	require.NoError(t, cloneRelationQuery(t, nonDefaultQuery).Related(&parent, "Many2ManyDiffConn").Get(&m2mDiffConn))
+	m2mDiffConn, err := nonDefaultQuery.Many2Many[modelVariedRelatedDiffConn](&parent, "Many2ManyDiffConn").Get()
+	require.NoError(t, err)
 	require.Len(t, m2mDiffConn, 1)
 	assert.Equal(t, "different_connection_many2many", m2mDiffConn[0].Name)
 }
 
 func TestModel_ModelObserversCanBeAttachedToModels(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel asserts the dispatcher listens for eloquent.creating and eloquent.saved when the
 	// observer is attached. The Go Observe registers the observer on the ORM and the hooks fire
 	// on the write — the observable behaviour behind those listeners.
 	observer := &modelEventCounter{}
-	modelObserver(t, query, observer)
+	modelObserver(t, tx, observer)
 
-	require.NoError(t, cloneRelationQuery(t, query).Create(&modelSimpleUser{Name: "taylor"}))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&modelSimpleUser{Name: "taylor"}))
 	require.Equal(t, 1, observer.creating)
 	require.Equal(t, 1, observer.saved)
 }
 
 func TestModel_WithoutEventDispatcher(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel wraps writes in withoutEvents() and asserts until/dispatch are never called, then
 	// saves outside the closure and asserts they are. The Go equivalent is WithoutEvents().
 	observer := &modelEventCounter{}
-	modelObserver(t, query, observer)
+	modelObserver(t, tx, observer)
 
 	quiet := modelSimpleUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).WithoutEvents().Model(&modelSimpleUser{}).Create(&quiet))
+	require.NoError(t, tx.Query[modelSimpleUser]().WithoutEvents().Create(&quiet))
 	require.Zero(t, observer.saving+observer.creating+observer.saved, "no events inside WithoutEvents")
 
 	loud := modelSimpleUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&loud))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&loud))
 	require.Equal(t, 1, observer.saving)
 	require.Equal(t, 1, observer.creating)
 	require.Equal(t, 1, observer.saved)
@@ -1073,11 +1086,11 @@ func TestModel_WithoutEventDispatcher(t *testing.T) {
 	// Model::save's isDirty gate — and fires no updating/updated events (oracle, executed: a clean
 	// save logs [saving, saved]).
 	loud.Name = "taylor-quiet"
-	require.NoError(t, cloneRelationQuery(t, query).WithoutEvents().Model(&loud).Save(&loud))
+	require.NoError(t, tx.Query[modelSimpleUser]().WithoutEvents().Model(&loud).Save(&loud))
 	require.Zero(t, observer.updating, "no events inside WithoutEvents")
 
 	loud.Name = "otwell"
-	require.NoError(t, cloneRelationQuery(t, query).Model(&loud).Save(&loud))
+	require.NoError(t, tx.Query[modelSimpleUser]().Model(&loud).Save(&loud))
 	require.Equal(t, 2, observer.saving)
 	require.Equal(t, 1, observer.updating)
 	require.Equal(t, 1, observer.updated)
@@ -1089,7 +1102,7 @@ func TestModel_WithoutEventDispatcher(t *testing.T) {
 	// Since 2026-11-06 the port keeps no record of loaded values (user decision: the implicit
 	// original tracking was removed), so the model's non-zero fields are written again and the
 	// updating/updated pair fires; only a keyed Save with nothing to write skips them.
-	require.NoError(t, cloneRelationQuery(t, query).Model(&loud).Save(&loud))
+	require.NoError(t, tx.Query[modelSimpleUser]().Model(&loud).Save(&loud))
 	require.Equal(t, 3, observer.saving)
 	require.Equal(t, 2, observer.updating)
 	require.Equal(t, 2, observer.updated)
@@ -1097,11 +1110,11 @@ func TestModel_WithoutEventDispatcher(t *testing.T) {
 }
 
 func TestModel_IncrementOnExistingModelCallsQueryAndSetsAttribute(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	seed := modelIncrementUser{Foo: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seed))
+	require.NoError(t, tx.Query[modelIncrementUser]().Create(&seed))
 
 	// Laravel: two increments — the first plain (2 -> 3), the second carrying ['category' => 1]
 	// (3 -> 4, category = 1) — and the model's attributes are synced from the writes. The port
@@ -1109,102 +1122,105 @@ func TestModel_IncrementOnExistingModelCallsQueryAndSetsAttribute(t *testing.T) 
 	// (The increment expression itself is SQL-side and is not synced back; recorded in the port
 	// report.)
 	model := modelIncrementUser{ID: seed.ID}
-	_, err := cloneRelationQuery(t, query).Model(&model).Increment("foo", 1)
+	_, err := tx.Query[modelIncrementUser]().Model(&model).Increment("foo", 1)
 	require.NoError(t, err)
 
 	second := modelIncrementUser{ID: seed.ID}
-	_, err = cloneRelationQuery(t, query).Model(&second).Increment("foo", 1, map[string]any{"category": 1})
+	_, err = tx.Query[modelIncrementUser]().Model(&second).Increment("foo", 1, map[string]any{"category": 1})
 	require.NoError(t, err)
 	require.Equal(t, 1, second.Category, "the extra value is written back onto the model")
 
-	var reloaded modelIncrementUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", seed.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelIncrementUser]().Where("id", seed.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, 4, reloaded.Foo)
 	require.Equal(t, 1, reloaded.Category)
 }
 
 func TestModel_IncrementQuietlyOnExistingModelCallsQueryAndSetsAttributeAndIsQuiet(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	observer := &modelEventCounter{}
-	modelObserver(t, query, observer)
+	modelObserver(t, tx, observer)
 
 	seed := modelIncrementUser{Foo: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seed))
+	require.NoError(t, tx.Query[modelIncrementUser]().Create(&seed))
 
 	// Laravel: incrementQuietly() changes the row while never dispatching saving/updating/updated/
 	// saved. The Go equivalent is WithoutEvents(); the observer's counters must stay zero while
 	// the row still moves.
-	_, err := cloneRelationQuery(t, query).WithoutEvents().Model(&modelIncrementUser{ID: seed.ID}).Increment("foo", 1, map[string]any{"category": 1})
+	_, err := tx.Query[modelIncrementUser]().WithoutEvents().Model(&modelIncrementUser{ID: seed.ID}).Increment("foo", 1, map[string]any{"category": 1})
 	require.NoError(t, err)
 	require.Zero(t, observer.saving+observer.updating+observer.updated+observer.saved)
 
-	var reloaded modelIncrementUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", seed.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelIncrementUser]().Where("id", seed.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, 3, reloaded.Foo)
 	require.Equal(t, 1, reloaded.Category)
 }
 
 func TestModel_DecrementQuietlyOnExistingModelCallsQueryAndSetsAttributeAndIsQuiet(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	observer := &modelEventCounter{}
-	modelObserver(t, query, observer)
+	modelObserver(t, tx, observer)
 
 	seed := modelIncrementUser{Foo: 4}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seed))
+	require.NoError(t, tx.Query[modelIncrementUser]().Create(&seed))
 
 	// The decrement mirror of the increment-quietly port.
-	_, err := cloneRelationQuery(t, query).WithoutEvents().Model(&modelIncrementUser{ID: seed.ID}).Decrement("foo", 1, map[string]any{"category": 1})
+	_, err := tx.Query[modelIncrementUser]().WithoutEvents().Model(&modelIncrementUser{ID: seed.ID}).Decrement("foo", 1, map[string]any{"category": 1})
 	require.NoError(t, err)
 	require.Zero(t, observer.saving+observer.updating+observer.updated+observer.saved)
 
-	var reloaded modelIncrementUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", seed.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelIncrementUser]().Where("id", seed.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, 3, reloaded.Foo)
 	require.Equal(t, 1, reloaded.Category)
 }
 
 func TestModel_UpdatingNonExistentModelFails(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
-	modelSeedSimpleUsers(t, query, "a", "b")
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
+	modelSeedSimpleUsers(t, tx, "a", "b")
 
 	// Laravel: update() on a model without exists returns false. Go models carry no exists flag;
 	// the equivalent guard is the ORM's — an update addressed to a keyless model with no other
 	// condition is refused and writes nothing, so the update fails either way.
-	_, err := cloneRelationQuery(t, query).Model(&modelSimpleUser{}).Update("name", "z")
+	_, err := tx.Query[modelSimpleUser]().Model(&modelSimpleUser{}).Update("name", "z")
 	require.ErrorContains(t, err, "WHERE conditions required")
 
-	var reloaded []modelSimpleUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelSimpleUser{}).OrderBy("id").Get(&reloaded))
+	reloaded, err := tx.Query[modelSimpleUser]().OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, reloaded, 2)
 	require.Equal(t, "a", reloaded[0].Name)
 	require.Equal(t, "b", reloaded[1].Name)
 }
 
 func TestModel_IntKeyTypePreserved(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: a keyless save() runs insertGetId([], 'id') and the model's id is the integer 1.
 	// The pinned statement was measured with the oracle; the corpus's model has no other columns,
 	// so the port's model carries a name to insert and asserts the same integer key.
 	require.Equal(t,
 		`insert into "users" ("name") values (?)`,
-		cloneRelationQuery(t, query).ToSql().Create(&modelSimpleUser{Name: "taylor"}))
+		tx.Query[modelSimpleUser]().ToSql().Create(&modelSimpleUser{Name: "taylor"}))
 
 	model := modelSimpleUser{Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&model))
+	require.NoError(t, tx.Query[modelSimpleUser]().Create(&model))
 	require.EqualValues(t, 1, model.ID)
 	require.IsType(t, uint64(0), model.ID, "the generated key keeps the key field's integer type")
 }
 
 func TestModel_StringKeyTypePreserved(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel: insertGetId returns 'string id' and the string-typed key keeps it. The port creates
 	// a row whose key field already carries the string and asserts it survives the round trip
@@ -1212,14 +1228,15 @@ func TestModel_StringKeyTypePreserved(t *testing.T) {
 	// integer keys only, noted in the port report.
 	require.Equal(t,
 		`insert into "strings" ("id", "name") values (?, ?)`,
-		cloneRelationQuery(t, query).ToSql().Create(&modelStringKeyUser{ID: "string id", Name: "n"}))
+		tx.Query[modelStringKeyUser]().ToSql().Create(&modelStringKeyUser{ID: "string id", Name: "n"}))
 
 	model := modelStringKeyUser{ID: "string id", Name: "n"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&model))
+	require.NoError(t, tx.Query[modelStringKeyUser]().Create(&model))
 	require.Equal(t, "string id", model.ID)
 
-	var reloaded modelStringKeyUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", "string id").First(&reloaded))
+	reloaded, err := tx.Query[modelStringKeyUser]().Where("id", "string id").First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "string id", reloaded.ID)
 	require.Equal(t, "n", reloaded.Name)
 }
@@ -1258,28 +1275,29 @@ func TestModel_WithoutTouchingOnCallback(t *testing.T) {
 }
 
 func TestModel_TouchingModelWithTimestamps(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	seed := modelTouchUser{Name: "a"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seed))
+	require.NoError(t, tx.Query[modelTouchUser]().Create(&seed))
 
 	// Laravel's assertion — Model::isIgnoringTouch() is false for a timestamped model, so touches
 	// run — asserted directly, then the touch it licenses: Query.Touch sets updated_at on the
 	// matching row.
 	assert.False(t, databaseorm.IsIgnoringTouch(&modelTouchUser{}))
-	res, err := cloneRelationQuery(t, query).Model(&modelTouchUser{ID: seed.ID}).Touch()
+	res, err := tx.Query[modelTouchUser]().Model(&modelTouchUser{ID: seed.ID}).Touch()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, res.RowsAffected)
 
-	var reloaded modelTouchUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", seed.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelTouchUser]().Where("id", seed.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.NotNil(t, reloaded.UpdatedAt)
 }
 
 func TestModel_NotTouchingModelWithUpdatedAtNull(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel's assertion: a model whose UPDATED_AT constant is null ignores touches
 	// (isIgnoringTouch() is true). The Go model has no UPDATED_AT constant; the equivalent shape
@@ -1290,12 +1308,12 @@ func TestModel_NotTouchingModelWithUpdatedAtNull(t *testing.T) {
 	// model without UPDATED_AT, and the instance touch writes nothing either (oracle v12.55.1,
 	// executed, /tmp/r15b/touch.php T7 `false`, T5 `true`, both with an empty query log). The Go
 	// signature spells that as a zero-row result and no error.
-	modelAssertTouchRunsNoStatement(t, query, &modelPost{ID: 1})
+	modelAssertTouchRunsNoStatement(t, tx, &modelPost{ID: 1})
 }
 
 func TestModel_NotTouchingModelWithoutTimestamps(t *testing.T) {
-	query := newRelationQuery(t)
-	modelSchema(t, query)
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
 	// Laravel's assertion: $timestamps = false also makes isIgnoringTouch() true. A Go model
 	// without a timestamp field is that shape, reported by IsIgnoringTouch as ignoring.
@@ -1303,18 +1321,16 @@ func TestModel_NotTouchingModelWithoutTimestamps(t *testing.T) {
 
 	// The touch it implies runs no statement (oracle v12.55.1, executed, /tmp/r15b/touch.php T8
 	// builder `false`, T6 instance `false`, both with an empty query log).
-	modelAssertTouchRunsNoStatement(t, query, &modelComment{ID: 1})
+	modelAssertTouchRunsNoStatement(t, tx, &modelComment{ID: 1})
 }
 
 // modelAssertTouchRunsNoStatement touches model through a query-logged query and asserts the
 // touch ran nothing and failed nothing.
-func modelAssertTouchRunsNoStatement(t *testing.T, query contractsorm.Query, model any) {
+func modelAssertTouchRunsNoStatement[T any](t *testing.T, tx *contractsorm.Tx, model *T) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-	res, err := withContext.WithContext(ctx).Model(model).Touch()
+	res, err := tx.WithContext(ctx).Query[T]().Model(model).Touch()
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	assert.Zero(t, res.RowsAffected)

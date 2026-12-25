@@ -9,9 +9,12 @@ import (
 	contractsdatabase "github.com/gradii/framework/contracts/database"
 	contractsdriver "github.com/gradii/framework/contracts/database/driver"
 	contractsschema "github.com/gradii/framework/contracts/database/schema"
+	"github.com/gradii/framework/errors"
 	mocksconfig "github.com/gradii/framework/mocks/config"
+	mocksdb "github.com/gradii/framework/mocks/database/db"
 	mocksdriver "github.com/gradii/framework/mocks/database/driver"
 	mocksorm "github.com/gradii/framework/mocks/database/orm"
+	mockslog "github.com/gradii/framework/mocks/log"
 )
 
 type User struct {
@@ -223,8 +226,8 @@ func (r *SchemaTestSuite) TestExtendModels() {
 
 func (r *SchemaTestSuite) TestConnectionUsesConnectionDriver() {
 	mockConfig := mocksconfig.NewConfig(r.T())
-	mockOrm := mocksorm.NewOrm(r.T())
-	mockConnectionOrm := mocksorm.NewOrm(r.T())
+	mockOrm := mocksorm.NewEngine(r.T())
+	mockConnectionOrm := mocksorm.NewEngine(r.T())
 	mockDriver := mocksdriver.NewDriver(r.T())
 	mockGrammar := mocksdriver.NewGrammar(r.T())
 	mockProcessor := mocksdriver.NewProcessor(r.T())
@@ -254,8 +257,8 @@ func (r *SchemaTestSuite) TestConnectionUsesConnectionDriver() {
 
 func (r *SchemaTestSuite) TestSetConnectionUsesConnectionDriver() {
 	mockConfig := mocksconfig.NewConfig(r.T())
-	mockOrm := mocksorm.NewOrm(r.T())
-	mockConnectionOrm := mocksorm.NewOrm(r.T())
+	mockOrm := mocksorm.NewEngine(r.T())
+	mockConnectionOrm := mocksorm.NewEngine(r.T())
 	mockDriver := mocksdriver.NewDriver(r.T())
 	mockGrammar := mocksdriver.NewGrammar(r.T())
 	mockProcessor := mocksdriver.NewProcessor(r.T())
@@ -319,4 +322,74 @@ func findGoTypeByPattern(pattern string, types []contractsschema.GoType) (contra
 		}
 	}
 	return contractsschema.GoType{}, false
+}
+
+func (r *SchemaTestSuite) TestNilOrmAndNilDBGuards() {
+	r.Run("dbName prefers databaseName then orm then empty", func() {
+		s1 := &Schema{databaseName: "app_db"}
+		r.Equal("app_db", s1.dbName())
+
+		mockOrm := mocksorm.NewEngine(r.T())
+		mockOrm.EXPECT().DatabaseName().Return("orm_db").Once()
+		s2 := &Schema{orm: mockOrm}
+		r.Equal("orm_db", s2.dbName())
+
+		s3 := &Schema{}
+		r.Equal("", s3.dbName())
+	})
+
+	r.Run("GetConnection and connName are nil-safe", func() {
+		mockDB := mocksdb.NewDB(r.T())
+		mockDB.EXPECT().Name().Return("db_conn").Once()
+		s1 := &Schema{db: mockDB}
+		r.Equal("db_conn", s1.GetConnection())
+
+		mockOrm := mocksorm.NewEngine(r.T())
+		mockOrm.EXPECT().Name().Return("orm_conn").Once()
+		s2 := &Schema{orm: mockOrm}
+		r.Equal("orm_conn", s2.connName())
+
+		s3 := &Schema{}
+		r.Equal("", s3.GetConnection())
+		r.Equal("", s3.connName())
+	})
+
+	r.Run("Prune and Sql return DatabaseConnectionIsNil when db and orm are nil", func() {
+		mockGrammar := mocksdriver.NewGrammar(r.T())
+		mockGrammar.EXPECT().CompilePrune("app_db").Return("PRUNE SQL").Once()
+
+		s := &Schema{
+			databaseName: "app_db",
+			grammar:      mockGrammar,
+		}
+		r.ErrorIs(s.Prune(), errors.DatabaseConnectionIsNil)
+		r.ErrorIs(s.Sql("SELECT 1"), errors.DatabaseConnectionIsNil)
+	})
+
+	r.Run("legacyGetTables legacyGetViews legacyHasTable and HasType do not panic when orm is nil", func() {
+		mockGrammar := mocksdriver.NewGrammar(r.T())
+		mockLog := mockslog.NewLog(r.T())
+
+		mockGrammar.EXPECT().CompileTables("app_db").Return("SELECT tables").Twice()
+		mockGrammar.EXPECT().CompileViews("app_db").Return("SELECT views").Once()
+		mockGrammar.EXPECT().CompileTypes().Return("SELECT types").Once()
+		mockLog.EXPECT().Errorf(errors.SchemaFailedToGetTables.Args("", errors.DatabaseConnectionIsNil).Error()).Twice()
+
+		s := &Schema{
+			databaseName: "app_db",
+			grammar:      mockGrammar,
+			log:          mockLog,
+		}
+
+		tables, err := s.legacyGetTables()
+		r.Nil(tables)
+		r.ErrorIs(err, errors.DatabaseConnectionIsNil)
+
+		views, err := s.legacyGetViews()
+		r.Nil(views)
+		r.ErrorIs(err, errors.DatabaseConnectionIsNil)
+
+		r.False(s.legacyHasTable("users"))
+		r.False(s.HasType("status_enum"))
+	})
 }

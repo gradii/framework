@@ -69,7 +69,7 @@ func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 func TestCompileBuilder_SingleCloneOnScopedQuery(t *testing.T) {
 	q := compiledQuery(t, &relUser{}).
 		Where("id", 1).
-		ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
+		ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("active", true)
 		}).(*OrmBuilder)
 
@@ -104,7 +104,7 @@ func TestApplyScopes_NestedAggregateInsideUserScopeCallback(t *testing.T) {
 
 	q := compiledQuery(t, &relUser{}).
 		Where("tenant_id", 7).
-		ApplyScope("nested", func(inner contractsorm.Query) contractsorm.Query {
+		ApplyScope("nested", func(inner contractsorm.EngineQuery) contractsorm.EngineQuery {
 			innerBuilder := inner.(*OrmBuilder)
 
 			var err error

@@ -45,7 +45,7 @@ func TestOrWhereNot_NegatesUnderTheOrConnector(t *testing.T) {
 
 func TestWhereNot_CallbackRendersOneNegatedGroup(t *testing.T) {
 	query, ok := compiledQuery(t, &relUser{}).Where("a", 1).
-		WhereNot(func(query contractsorm.Query) contractsorm.Query {
+		WhereNot(func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return query.Where("b", 2).OrWhere("c", 3)
 		}).(*OrmBuilder)
 	require.True(t, ok)

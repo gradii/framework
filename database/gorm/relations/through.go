@@ -101,7 +101,7 @@ func (t *hasOneOrManyThroughRelation) WithTrashedParents() contractsorm.HasOneTh
 // /tmp/r15bd/legacy.php E2).
 
 // Take is the alias of Limit — HasOneOrManyThrough::take (HasOneOrManyThrough.php:761).
-func (t *hasOneOrManyThroughRelation) Take(value int) contractsorm.Query {
+func (t *hasOneOrManyThroughRelation) Take(value int) contractsorm.EngineQuery {
 	return t.Limit(value)
 }
 
@@ -109,7 +109,7 @@ func (t *hasOneOrManyThroughRelation) Take(value int) contractsorm.Query {
 // the plain query limit for an existing far parent, the per-parent group limit on
 // getQualifiedFirstKeyName() (laravel_through_key under the legacy MySQL rewrite) otherwise. The
 // relation object is returned, as Laravel's `return $this`.
-func (t *hasOneOrManyThroughRelation) Limit(value int) contractsorm.Query {
+func (t *hasOneOrManyThroughRelation) Limit(value int) contractsorm.EngineQuery {
 	if t.parentExists() {
 		t.rebuild(t.Builder.Limit(value))
 
@@ -149,10 +149,10 @@ type hasManyThroughRelationQuery struct{ hasOneOrManyThroughRelation }
 // relation; a method on the embedded hasOneOrManyThroughRelation can only return the embedded part.
 
 // Take — HasOneOrManyThrough::take on the HasOneThrough leaf.
-func (t *hasOneThroughRelationQuery) Take(value int) contractsorm.Query { return t.Limit(value) }
+func (t *hasOneThroughRelationQuery) Take(value int) contractsorm.EngineQuery { return t.Limit(value) }
 
 // Limit — HasOneOrManyThrough::limit on the HasOneThrough leaf.
-func (t *hasOneThroughRelationQuery) Limit(value int) contractsorm.Query {
+func (t *hasOneThroughRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	t.hasOneOrManyThroughRelation.Limit(value)
 
 	return t
@@ -166,11 +166,19 @@ func (t *hasOneThroughRelationQuery) WithTrashedParents() contractsorm.HasOneThr
 	return t
 }
 
+// WithDefault — SupportsDefaultModels::withDefault on the HasOneThrough leaf; returns the leaf so
+// chaining preserves the concrete *hasOneThroughRelationQuery.
+func (t *hasOneThroughRelationQuery) WithDefault(value any) contractsorm.HasOneThroughRelation {
+	t.setWithDefault(value)
+
+	return t
+}
+
 // Take — HasOneOrManyThrough::take on the HasManyThrough leaf.
-func (t *hasManyThroughRelationQuery) Take(value int) contractsorm.Query { return t.Limit(value) }
+func (t *hasManyThroughRelationQuery) Take(value int) contractsorm.EngineQuery { return t.Limit(value) }
 
 // Limit — HasOneOrManyThrough::limit on the HasManyThrough leaf.
-func (t *hasManyThroughRelationQuery) Limit(value int) contractsorm.Query {
+func (t *hasManyThroughRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	t.hasOneOrManyThroughRelation.Limit(value)
 
 	return t

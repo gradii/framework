@@ -39,7 +39,7 @@ func TestLoadHasOneOrMany_CallbackLimitReachesTheRelationBranch(t *testing.T) {
 		reflect.ValueOf(&relUser{ID: 1}).Elem(),
 		reflect.ValueOf(&relUser{ID: 2}).Elem(),
 	}
-	entry := eagerLoadEntry{Relation: "Books", Callback: func(query contractsorm.Query) contractsorm.Query {
+	entry := eagerLoadEntry{Relation: "Books", Callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.Limit(2)
 	}}
 
@@ -74,7 +74,7 @@ func TestLoadThrough_CallbackLimitCompilesTheGroupLimit(t *testing.T) {
 		reflect.ValueOf(&relCountry{ID: 1}).Elem(),
 		reflect.ValueOf(&relCountry{ID: 2}).Elem(),
 	}
-	entry := eagerLoadEntry{Relation: "Posts", Callback: func(query contractsorm.Query) contractsorm.Query {
+	entry := eagerLoadEntry{Relation: "Posts", Callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.Limit(1)
 	}}
 
@@ -112,7 +112,7 @@ func TestLoadMany2Many_CallbackLimitCompilesTheGroupLimit(t *testing.T) {
 		reflect.ValueOf(&relUser{ID: 1}).Elem(),
 		reflect.ValueOf(&relUser{ID: 2}).Elem(),
 	}
-	entry := eagerLoadEntry{Relation: "Roles", Callback: func(query contractsorm.Query) contractsorm.Query {
+	entry := eagerLoadEntry{Relation: "Roles", Callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.Limit(2)
 	}}
 
@@ -147,7 +147,7 @@ func TestLoadMorphToMany_CallbackLimitCompilesTheGroupLimit(t *testing.T) {
 		reflect.ValueOf(&morphPost{ID: 1}).Elem(),
 		reflect.ValueOf(&morphPost{ID: 2}).Elem(),
 	}
-	entry := eagerLoadEntry{Relation: "Tags", Callback: func(query contractsorm.Query) contractsorm.Query {
+	entry := eagerLoadEntry{Relation: "Tags", Callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.Limit(1)
 	}}
 

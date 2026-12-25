@@ -229,14 +229,14 @@ func (h *hasOneOrManyRelation) GetLocalKeyName() string {
 // $this->parent->exists (relationQuery.parentExists).
 
 // Take is the alias of Limit — HasOneOrMany::take (HasOneOrMany.php:544).
-func (h *hasOneOrManyRelation) Take(value int) contractsorm.Query {
+func (h *hasOneOrManyRelation) Take(value int) contractsorm.EngineQuery {
 	return h.Limit(value)
 }
 
 // Limit sets the relation's limit — HasOneOrMany::limit (HasOneOrMany.php:555): the plain query
 // limit for an existing parent, the per-parent group limit on getExistenceCompareKey() otherwise.
 // The relation object is returned, as Laravel's `return $this`.
-func (h *hasOneOrManyRelation) Limit(value int) contractsorm.Query {
+func (h *hasOneOrManyRelation) Limit(value int) contractsorm.EngineQuery {
 	if h.parentExists() {
 		h.rebuild(h.Builder.Limit(value))
 	} else {
@@ -254,40 +254,40 @@ func (h *hasOneOrManyRelation) Limit(value int) contractsorm.Query {
 // same rewrite over the morph foreign key) — so HasOneOrMany's home is theirs as well.
 
 // Take — HasOneOrMany::take on the HasOne leaf.
-func (h *hasOneRelationQuery) Take(value int) contractsorm.Query { return h.Limit(value) }
+func (h *hasOneRelationQuery) Take(value int) contractsorm.EngineQuery { return h.Limit(value) }
 
 // Limit — HasOneOrMany::limit on the HasOne leaf.
-func (h *hasOneRelationQuery) Limit(value int) contractsorm.Query {
+func (h *hasOneRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	h.hasOneOrManyRelation.Limit(value)
 
 	return h
 }
 
 // Take — HasOneOrMany::take on the HasMany leaf.
-func (h *hasManyRelationQuery) Take(value int) contractsorm.Query { return h.Limit(value) }
+func (h *hasManyRelationQuery) Take(value int) contractsorm.EngineQuery { return h.Limit(value) }
 
 // Limit — HasOneOrMany::limit on the HasMany leaf.
-func (h *hasManyRelationQuery) Limit(value int) contractsorm.Query {
+func (h *hasManyRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	h.hasOneOrManyRelation.Limit(value)
 
 	return h
 }
 
 // Take — HasOneOrMany::take inherited by the MorphOne leaf.
-func (m *morphOneRelationQuery) Take(value int) contractsorm.Query { return m.Limit(value) }
+func (m *morphOneRelationQuery) Take(value int) contractsorm.EngineQuery { return m.Limit(value) }
 
 // Limit — HasOneOrMany::limit inherited by the MorphOne leaf.
-func (m *morphOneRelationQuery) Limit(value int) contractsorm.Query {
+func (m *morphOneRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	m.hasOneOrManyRelation.Limit(value)
 
 	return m
 }
 
 // Take — HasOneOrMany::take inherited by the MorphMany leaf.
-func (m *morphManyRelationQuery) Take(value int) contractsorm.Query { return m.Limit(value) }
+func (m *morphManyRelationQuery) Take(value int) contractsorm.EngineQuery { return m.Limit(value) }
 
 // Limit — HasOneOrMany::limit inherited by the MorphMany leaf.
-func (m *morphManyRelationQuery) Limit(value int) contractsorm.Query {
+func (m *morphManyRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	m.hasOneOrManyRelation.Limit(value)
 
 	return m

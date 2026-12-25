@@ -1,6 +1,7 @@
 package gorm
 
 import (
+	"database/sql/driver"
 	"reflect"
 	"strings"
 
@@ -244,9 +245,11 @@ func (r *OrmBuilder) compileUpdateScoped(values map[string]any, origModel, dest 
 		return "", nil, err
 	}
 
-	keyed := query.applyUpdateKeyWhere(builder, origModel, dest)
+	var keyed bool
 	if byDest {
-		keyed = query.applyDeleteKeyWhere(builder, origModel, dest) || keyed
+		keyed = query.applyDeleteKeyWhere(builder, origModel, dest)
+	} else {
+		keyed = query.applyUpdateKeyWhere(builder, origModel, dest)
 	}
 
 	if !keyed && !query.hasWhereConditions(builder) {
@@ -386,6 +389,59 @@ func (r *OrmBuilder) newBuilder() (*querybuilder.Builder, error) {
 	return builder, err
 }
 
+func declaredTableQualifier(declared string) string {
+	declared = strings.TrimSpace(declared)
+	if declared == "" {
+		return ""
+	}
+	depth := 0
+	lastAs := -1
+	lower := strings.ToLower(declared)
+	for i := 0; i < len(lower); i++ {
+		switch lower[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && i+4 <= len(lower) && lower[i:i+4] == " as " {
+				lastAs = i
+			}
+		}
+	}
+	if lastAs >= 0 {
+		rest := strings.TrimSpace(declared[lastAs+4:])
+		if fields := strings.Fields(rest); len(fields) > 0 {
+			return strings.Trim(fields[0], "`\"[]")
+		}
+		return ""
+	}
+	if strings.HasPrefix(declared, "(") {
+		return ""
+	}
+	if fields := strings.Fields(declared); len(fields) > 1 {
+		return strings.Trim(fields[len(fields)-1], "`\"[]")
+	}
+
+	return strings.Trim(declared, "`\"[]")
+}
+
+func (r *OrmBuilder) effectiveTableQualifier(model any) (string, error) {
+	if r.existenceAlias != "" {
+		return r.existenceAlias, nil
+	}
+	if q := declaredTableQualifier(r.declaredTable()); q != "" {
+		return q, nil
+	}
+	if model == nil {
+		return "", nil
+	}
+
+	return tableNameFor(model)
+}
+
 // appendSoftDeletePredicate writes the model's soft-delete predicate onto a compiled builder through
 // the builder's own WhereNull, so the grammar renders Laravel's compileWhereNull output ("is null",
 // lowercase).
@@ -400,7 +456,7 @@ func (r *OrmBuilder) appendSoftDeletePredicate(builder *querybuilder.Builder) er
 		return nil
 	}
 
-	table, err := tableNameFor(model)
+	table, err := r.effectiveTableQualifier(model)
 	if err != nil || table == "" {
 		return err
 	}
@@ -462,21 +518,21 @@ func applyRawOrColumnWhere(builder *querybuilder.Builder, column string, args []
 	switch {
 	case len(args) == 0:
 		builder.WhereRaw(column, nil, boolean)
-	case len(args) == 1 && isSlice(args[0]) && !isByteSlice(args[0]) && containsPlaceholder(column):
+	case len(args) == 1 && isSlice(args[0]) && !isBinaryKey(args[0]) && containsPlaceholder(column):
 		// A raw fragment whose one placeholder is fed a slice is the ORM's "col in ?" shorthand,
 		// which the pivot chain and Find's conditions queue. The builder expands the slice into one
 		// placeholder per value, wrapped in parentheses; binding the slice whole leaves one
 		// placeholder against N bindings, and the database rejects the statement.
 		//
-		// A byte slice is not a list: isSlice also matches []byte, but a caller binds bytes to the
-		// fragment's placeholder as one binary value, so it must keep the single placeholder and
-		// fall through to WhereRaw below. Laravel renders the same fragment with one placeholder,
-		// because a PHP string (its only byte-string type) is a single value (oracle.php).
+		// A binary key ([]byte or [N]byte) is not a list: isSlice also matches it, but a caller binds
+		// bytes to the fragment's placeholder as one binary value, so it must keep the single
+		// placeholder and fall through to WhereRaw below. Laravel renders the same fragment with one
+		// placeholder, because a PHP string (its only byte-string type) is a single value (oracle.php).
 		expanded, bindings := expandPlaceholderSlice(column, args[0])
 		builder.WhereRaw(expanded, bindings, boolean)
 	case containsPlaceholder(column):
 		builder.WhereRaw(column, args, boolean)
-	case len(args) == 1 && isSlice(args[0]) && !isByteSlice(args[0]):
+	case len(args) == 1 && isSlice(args[0]) && !isBinaryKey(args[0]):
 		builder.WhereIn(column, args[0], boolean, not)
 	default:
 		applySimpleWhere(builder, column, args, boolean)
@@ -525,11 +581,11 @@ func expandPlaceholderSlice(query string, value any) (string, []any) {
 	return query[:index] + "(" + placeholders + ")" + query[index+1:], values
 }
 
-// isByteSlice reports whether value is a byte slice or byte array. []byte is how a caller binds one
-// binary value to a placeholder, so it is a value rather than a list to expand, even though isSlice
-// also matches it. Pointer and interface indirection is peeled the same way sliceValues peels it, so a
-// *[]byte behaves like its target.
-func isByteSlice(value any) bool {
+// isBinaryKey reports whether value is a byte slice ([]byte) or byte array ([N]byte, e.g. uuid.UUID).
+// Binary keys bind one binary value to a placeholder rather than expanding into a list of values, even
+// though isSlice matches both slices and arrays. Pointer and interface indirection is peeled first so
+// a *[]byte or *[16]byte behaves like its target.
+func isBinaryKey(value any) bool {
 	reflected := reflect.ValueOf(value)
 	if !reflected.IsValid() {
 		return false
@@ -545,6 +601,34 @@ func isByteSlice(value any) bool {
 	}
 
 	return reflected.Type().Elem().Kind() == reflect.Uint8
+}
+
+// normalizeBinaryKeyValue preserves []byte and driver.Valuer values (such as google/uuid.UUID) as-is,
+// while converting raw [N]byte arrays that do not implement driver.Valuer into []byte so database/query
+// and database/sql bind them as a single binary parameter rather than flattening or rejecting an array.
+func normalizeBinaryKeyValue(value any) any {
+	if value == nil {
+		return nil
+	}
+	if _, ok := value.(driver.Valuer); ok {
+		return value
+	}
+	rv := reflect.ValueOf(value)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return value
+		}
+		if _, ok := rv.Interface().(driver.Valuer); ok {
+			return rv.Interface()
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() == reflect.Array && rv.Type().Elem().Kind() == reflect.Uint8 {
+		buf := make([]byte, rv.Len())
+		reflect.Copy(reflect.ValueOf(buf), rv)
+		return buf
+	}
+	return value
 }
 
 // containsPlaceholder reports whether a raw fragment carries a binding placeholder.

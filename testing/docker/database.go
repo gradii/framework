@@ -16,11 +16,11 @@ type Database struct {
 	docker.DatabaseDriver
 	artisan    contractsconsole.Artisan
 	config     contractsconfig.Config
-	orm        contractsorm.Orm
+	orm        contractsorm.Engine
 	connection string
 }
 
-func NewDatabase(artisan contractsconsole.Artisan, config contractsconfig.Config, orm contractsorm.Orm, connection string) (*Database, error) {
+func NewDatabase(artisan contractsconsole.Artisan, config contractsconfig.Config, orm contractsorm.Engine, connection string) (*Database, error) {
 	if artisan == nil {
 		return nil, errors.ConsoleFacadeNotSet
 	}

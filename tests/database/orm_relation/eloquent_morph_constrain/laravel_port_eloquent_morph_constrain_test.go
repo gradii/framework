@@ -35,12 +35,12 @@ func (emcComment) Relations() map[string]contractsorm.Relation {
 		"Commentable": contractsorm.MorphTo{
 			Name: "commentable",
 			Constrain: map[string]contractsorm.RelationCallback{
-				emcPostClass: func(q contractsorm.Query) contractsorm.Query {
+				emcPostClass: contractsorm.Rel[emcPost](func(q contractsorm.Query[emcPost]) contractsorm.Query[emcPost] {
 					return q.Where("post_visible", true)
-				},
-				emcVideoClass: func(q contractsorm.Query) contractsorm.Query {
+				}),
+				emcVideoClass: contractsorm.Rel[emcVideo](func(q contractsorm.Query[emcVideo]) contractsorm.Query[emcVideo] {
 					return q.Where("video_visible", true)
-				},
+				}),
 			},
 		},
 	}
@@ -70,38 +70,38 @@ func TestEloquentMorphConstrain_MorphConstraints(t *testing.T) {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, post_visible boolean not null)`,
 		`create table videos (id integer primary key autoincrement, video_visible boolean not null)`,
 		`create table comments (id integer primary key autoincrement, commentable_type varchar not null, commentable_id integer not null)`,
 	)
 
 	post1 := emcPost{PostVisible: true}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post1))
+	require.NoError(t, tx.Query[emcPost]().Create(&post1))
 	comment1 := emcComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment1, "Commentable").(contractsorm.MorphToRelation).Associate(&post1))
+	require.NoError(t, tx.MorphTo[emcPost](&comment1, "Commentable").Associate(&post1))
 
 	post2 := emcPost{PostVisible: false}
-	require.NoError(t, cloneRelationQuery(t, query).WithZero("post_visible").Create(&post2))
+	require.NoError(t, tx.Query[emcPost]().WithZero("post_visible").Create(&post2))
 	comment2 := emcComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment2, "Commentable").(contractsorm.MorphToRelation).Associate(&post2))
+	require.NoError(t, tx.MorphTo[emcPost](&comment2, "Commentable").Associate(&post2))
 
 	video1 := emcVideo{VideoVisible: true}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&video1))
+	require.NoError(t, tx.Query[emcVideo]().Create(&video1))
 	comment3 := emcComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment3, "Commentable").(contractsorm.MorphToRelation).Associate(&video1))
+	require.NoError(t, tx.MorphTo[emcVideo](&comment3, "Commentable").Associate(&video1))
 
 	video2 := emcVideo{VideoVisible: false}
-	require.NoError(t, cloneRelationQuery(t, query).WithZero("video_visible").Create(&video2))
+	require.NoError(t, tx.Query[emcVideo]().WithZero("video_visible").Create(&video2))
 	comment4 := emcComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment4, "Commentable").(contractsorm.MorphToRelation).Associate(&video2))
+	require.NoError(t, tx.MorphTo[emcVideo](&comment4, "Commentable").Associate(&video2))
 
-	var comments []emcComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emcComment{}).
+	comments, err := tx.Query[emcComment]().
 		With("Commentable").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 4)
 

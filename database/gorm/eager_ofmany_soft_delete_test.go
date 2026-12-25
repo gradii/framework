@@ -34,11 +34,11 @@ func (omUser) TableName() string { return "om_users" }
 func (omUser) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"LatestPost": contractsorm.HasOne{Related: &omPost{}, ForeignKey: "om_user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") }},
 		"LatestAnyPost": contractsorm.HasOne{Related: &omPost{}, ForeignKey: "om_user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed().OfMany("", "") }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WithTrashed().OfMany("", "") }},
 		"LatestTrashed": contractsorm.HasOne{Related: &omPost{}, ForeignKey: "om_user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed().OfMany("", "") }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed().OfMany("", "") }},
 	}
 }
 

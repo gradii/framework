@@ -40,7 +40,7 @@ func TestServiceProvider_Register(t *testing.T) {
 
 			assert.Same(t, mockApp, registeredApp)
 
-			resolvedOrm := mocksorm.NewOrm(t)
+			resolvedOrm := mocksorm.NewEngine(t)
 			mockApp.EXPECT().MakeConfig().Return(mocksconfig.NewConfig(t)).Once()
 			mockApp.EXPECT().MakeArtisan().Return(nil).Once()
 			mockApp.EXPECT().MakeCache().Return(nil).Once()

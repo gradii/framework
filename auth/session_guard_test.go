@@ -26,7 +26,7 @@ type SessionGuardTestSuite struct {
 	mockCache          *mockscache.Cache
 	mockConfig         *mocksconfig.Config
 	mockContext        *mockshttp.Context
-	mockDB             *mocksorm.Query
+	mockDB             *mocksorm.EngineQuery
 	mockLog            *mockslog.Log
 	mockUserProvider   *mocksauth.UserProvider
 	mockSession        *mockssession.Session
@@ -49,7 +49,7 @@ func (s *SessionGuardTestSuite) TearDownTest() {
 func (s *SessionGuardTestSuite) SetupTest() {
 	s.mockCache = mockscache.NewCache(s.T())
 	s.mockConfig = mocksconfig.NewConfig(s.T())
-	s.mockDB = mocksorm.NewQuery(s.T())
+	s.mockDB = mocksorm.NewEngineQuery(s.T())
 	s.mockLog = mockslog.NewLog(s.T())
 	s.mockUserProvider = mocksauth.NewUserProvider(s.T())
 

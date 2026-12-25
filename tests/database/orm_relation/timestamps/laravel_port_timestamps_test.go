@@ -106,7 +106,7 @@ func (userWithUpdated) TableName() string { return "users_updated_at" }
 // timestampsSchema mirrors the corpus's createSchema() in sqlite DDL. Laravel's timestamps() adds
 // nullable created_at / updated_at columns; the single-timestamp tables carry the remaining column
 // as a NOT NULL varchar.
-func timestampsSchema(t *testing.T, query contractsorm.Query) {
+func timestampsSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -127,7 +127,7 @@ func TestTimestamps_UserWithCreatedAtAndUpdatedAt(t *testing.T) {
 	t.Cleanup(carbon.ClearTestNow)
 
 	user := userWithCreatedAndUpdated{Email: "test@test.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[userWithCreatedAndUpdated]().Create(&user))
 
 	require.NotNil(t, user.CreatedAt)
 	require.NotNil(t, user.UpdatedAt)
@@ -144,7 +144,7 @@ func TestTimestamps_UserWithCreatedAt(t *testing.T) {
 	t.Cleanup(carbon.ClearTestNow)
 
 	user := userWithCreated{Email: "test@test.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[userWithCreated]().Create(&user))
 
 	require.NotNil(t, user.CreatedAt)
 	assert.Equal(t, now.ToDateTimeString(), user.CreatedAt.ToDateTimeString())
@@ -159,7 +159,7 @@ func TestTimestamps_UserWithUpdatedAt(t *testing.T) {
 	t.Cleanup(carbon.ClearTestNow)
 
 	user := userWithUpdated{Email: "test@test.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[userWithUpdated]().Create(&user))
 
 	require.NotNil(t, user.UpdatedAt)
 	assert.Equal(t, now.ToDateTimeString(), user.UpdatedAt.ToDateTimeString())
@@ -173,7 +173,7 @@ func TestTimestamps_WithoutTimestamp(t *testing.T) {
 	t.Cleanup(carbon.ClearTestNow)
 
 	user := userWithCreatedAndUpdated{Email: "test@test.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[userWithCreatedAndUpdated]().Create(&user))
 	carbon.SetTestNow(carbon.Parse("1995-01-01 01:00:00"))
 
 	// Laravel: $user->withoutTimestamps() suspends the model's automatic timestamps for the closure
@@ -182,11 +182,8 @@ func TestTimestamps_WithoutTimestamp(t *testing.T) {
 	// measured the suspended statement as `update "users" set "email" = ? where "id" = ?` with the
 	// stored updated_at still 1995-01-01 00:00:00. The Go scope (Query.WithoutTimestamps) suspends
 	// the query's stamping the same way, and the query log pins the statement.
-	attached := query.Model(&user)
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := attached.(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-	logged := withContext.WithContext(ctx)
+	logged := query.WithContext(ctx).Query[userWithCreatedAndUpdated]().Model(&user)
 
 	assert.True(t, logged.UsesTimestamps())
 
@@ -213,8 +210,9 @@ func TestTimestamps_WithoutTimestamp(t *testing.T) {
 
 	// The stored row — and the in-memory model, the way the corpus compares
 	// $now->equalTo($user->updated_at) — keep the create-time updated_at.
-	var reloaded userWithCreatedAndUpdated
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := query.Query[userWithCreatedAndUpdated]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, "bar@example.com", reloaded.Email)
 	require.NotNil(t, reloaded.UpdatedAt)
 	assert.Equal(t, "1995-01-01 00:00:00", reloaded.UpdatedAt.ToDateTimeString())
@@ -231,18 +229,15 @@ func TestTimestamps_WithoutTimestampWhenAlreadyIgnoringTimestamps(t *testing.T) 
 	t.Cleanup(carbon.ClearTestNow)
 
 	user := userWithCreatedAndUpdated{Email: "test@test.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[userWithCreatedAndUpdated]().Create(&user))
 	carbon.SetTestNow(carbon.Parse("1995-01-01 01:00:00"))
 
 	// Laravel: $user->timestamps = false — the per-instance flag, which the Go model design carries
 	// as the Disabled field on the embedded databaseorm.Timestamps.
 	user.Disabled = true
 
-	attached := query.Model(&user)
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := attached.(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-	logged := withContext.WithContext(ctx)
+	logged := query.WithContext(ctx).Query[userWithCreatedAndUpdated]().Model(&user)
 
 	assert.False(t, logged.UsesTimestamps())
 
@@ -261,8 +256,9 @@ func TestTimestamps_WithoutTimestampWhenAlreadyIgnoringTimestamps(t *testing.T) 
 	require.Len(t, logs, 1, "the already-ignored update is one statement without updated_at")
 	assert.Equal(t, `update "users" set "email" = 'bar@example.com' where "id" = 1`, logs[0].Query)
 
-	var reloaded userWithCreatedAndUpdated
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := query.Query[userWithCreatedAndUpdated]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, "bar@example.com", reloaded.Email)
 	require.NotNil(t, reloaded.UpdatedAt)
 	assert.Equal(t, "1995-01-01 00:00:00", reloaded.UpdatedAt.ToDateTimeString())
@@ -276,12 +272,12 @@ func TestTimestamps_WithoutTimestampRestoresWhenClosureThrowsException(t *testin
 	timestampsSchema(t, query)
 
 	user := userWithCreatedAndUpdated{Email: "test@test.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[userWithCreatedAndUpdated]().Create(&user))
 
 	// Laravel: $user->timestamps = true;
 	user.Disabled = false
 
-	attached := query.Model(&user)
+	attached := query.Query[userWithCreatedAndUpdated]().Model(&user)
 
 	// Laravel's closure throws a RuntimeException; the Go form of "the closure threw" is the
 	// callback returning an error, which WithoutTimestamps restores around and returns unchanged.

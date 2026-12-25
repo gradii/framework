@@ -52,7 +52,7 @@ func (emttPost) TableName() string { return "posts" }
 
 // --- schema & seeding --------------------------------------------------------
 
-func emttSetup(t *testing.T) contractsorm.Query {
+func emttSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	morphmap.Reset()
@@ -64,25 +64,26 @@ func emttSetup(t *testing.T) contractsorm.Query {
 	carbon.SetTestNow(carbon.Parse("2024-01-01 00:00:00"))
 	t.Cleanup(carbon.ClearTestNow)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
 		`create table comments (id integer primary key autoincrement, commentable_type varchar null, commentable_id integer null)`,
 	)
 
 	post := emttPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emttPost]().Create(&post))
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentMorphToTouches_NotNull(t *testing.T) {
-	query := emttSetup(t)
+	tx := emttSetup(t)
 
-	var post emttPost
-	require.NoError(t, cloneRelationQuery(t, query).OrderBy("id").First(&post))
+	post, err := tx.Query[emttPost]().OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 
 	carbon.SetTestNow(carbon.Parse("2024-01-01 01:00:00"))
 
@@ -93,31 +94,32 @@ func TestEloquentMorphToTouches_NotNull(t *testing.T) {
 	comment := emttComment{
 		CommentableType: &morphType,
 		CommentableID:   &morphID,
-		Commentable:     &post,
+		Commentable:     post,
 	}
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	logged := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(ctx)
-	require.NoError(t, logged.Save(&comment))
+	logged := tx.WithContext(ctx)
+	require.NoError(t, logged.Query[emttComment]().Save(&comment))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 2, "saving Comment with non-null MorphTo and Touches: true must execute 2 queries (insert comment + touch post)")
 
-	var reloadedPost emttPost
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", post.ID).First(&reloadedPost))
+	reloadedPost, err := tx.Query[emttPost]().Where("id", post.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloadedPost)
 	if assert.NotNil(t, reloadedPost.UpdatedAt) {
 		assert.Equal(t, "2024-01-01 01:00:00", reloadedPost.UpdatedAt.ToDateTimeString())
 	}
 }
 
 func TestEloquentMorphToTouches_Null(t *testing.T) {
-	query := emttSetup(t)
+	tx := emttSetup(t)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	logged := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(ctx)
+	logged := tx.WithContext(ctx)
 
 	comment := emttComment{}
-	require.NoError(t, logged.Create(&comment))
+	require.NoError(t, logged.Query[emttComment]().Create(&comment))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 1, "creating Comment with null MorphTo and Touches: true must execute only 1 query without touching")

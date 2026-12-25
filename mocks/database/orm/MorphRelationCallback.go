@@ -21,19 +21,19 @@ func (_m *MorphRelationCallback) EXPECT() *MorphRelationCallback_Expecter {
 }
 
 // Execute provides a mock function with given fields: query, morphType
-func (_m *MorphRelationCallback) Execute(query orm.Query, morphType string) orm.Query {
+func (_m *MorphRelationCallback) Execute(query orm.EngineQuery, morphType string) orm.EngineQuery {
 	ret := _m.Called(query, morphType)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Execute")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(orm.Query, string) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(orm.EngineQuery, string) orm.EngineQuery); ok {
 		r0 = rf(query, morphType)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -46,25 +46,25 @@ type MorphRelationCallback_Execute_Call struct {
 }
 
 // Execute is a helper method to define mock.On call
-//   - query orm.Query
+//   - query orm.EngineQuery
 //   - morphType string
 func (_e *MorphRelationCallback_Expecter) Execute(query interface{}, morphType interface{}) *MorphRelationCallback_Execute_Call {
 	return &MorphRelationCallback_Execute_Call{Call: _e.mock.On("Execute", query, morphType)}
 }
 
-func (_c *MorphRelationCallback_Execute_Call) Run(run func(query orm.Query, morphType string)) *MorphRelationCallback_Execute_Call {
+func (_c *MorphRelationCallback_Execute_Call) Run(run func(query orm.EngineQuery, morphType string)) *MorphRelationCallback_Execute_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(orm.Query), args[1].(string))
+		run(args[0].(orm.EngineQuery), args[1].(string))
 	})
 	return _c
 }
 
-func (_c *MorphRelationCallback_Execute_Call) Return(_a0 orm.Query) *MorphRelationCallback_Execute_Call {
+func (_c *MorphRelationCallback_Execute_Call) Return(_a0 orm.EngineQuery) *MorphRelationCallback_Execute_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *MorphRelationCallback_Execute_Call) RunAndReturn(run func(orm.Query, string) orm.Query) *MorphRelationCallback_Execute_Call {
+func (_c *MorphRelationCallback_Execute_Call) RunAndReturn(run func(orm.EngineQuery, string) orm.EngineQuery) *MorphRelationCallback_Execute_Call {
 	_c.Call.Return(run)
 	return _c
 }

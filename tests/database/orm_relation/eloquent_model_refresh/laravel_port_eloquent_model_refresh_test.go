@@ -79,18 +79,16 @@ func (asPivotPostPivot) PivotKeys() []string {
 	return []string{"foreign_id", "related_id"}
 }
 
-func refreshPostsSchema(t *testing.T, query contractsorm.Query) {
+func refreshPostsSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, title text not null, created_at datetime, updated_at datetime, deleted_at datetime)`,
 	)
 }
 
-func withRefreshPostAgeScope(t *testing.T, query contractsorm.Query) contractsorm.Query {
-	t.Helper()
-
-	return cloneRelationQuery(t, query).ApplyScope("age", func(q contractsorm.Query) contractsorm.Query {
+func withRefreshPostAgeScope[T any](tx *contractsorm.Tx) contractsorm.Query[T] {
+	return tx.Query[T]().ApplyScope("age", func(q contractsorm.Query[T]) contractsorm.Query[T] {
 		return q.Where("title", "!=", "mohamed")
 	})
 }
@@ -128,65 +126,63 @@ func (reservedWordAction) TableName() string { return "actions" }
 // --- EloquentModelRefreshTest ports ------------------------------------------
 
 func TestEloquentModelRefresh_ItRefreshesModelExcludedByGlobalScope(t *testing.T) {
-	query := newRelationQuery(t)
-	refreshPostsSchema(t, query)
-	scoped := withRefreshPostAgeScope(t, query)
+	tx := newRelationQuery(t)
+	refreshPostsSchema(t, tx)
 
 	post := refreshPost{Title: "mohamed"}
-	require.NoError(t, cloneRelationQuery(t, scoped).Create(&post))
+	require.NoError(t, withRefreshPostAgeScope[refreshPost](tx).Create(&post))
 	require.NotZero(t, post.ID)
 
 	// Confirm the mounted global scope excludes the row on normal reads.
-	visibleCount, err := cloneRelationQuery(t, scoped).Model(&refreshPost{}).Where("id", post.ID).Count()
+	visibleCount, err := withRefreshPostAgeScope[refreshPost](tx).Where("id", post.ID).Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), visibleCount)
 
 	// Mutate local struct field to verify Refresh re-reads the database row in place while skipping
 	// all mounted global scopes.
 	post.Title = "local-unsaved"
-	require.NoError(t, cloneRelationQuery(t, scoped).Refresh(&post))
+	require.NoError(t, withRefreshPostAgeScope[refreshPost](tx).Refresh(&post))
 	assert.Equal(t, "mohamed", post.Title)
 }
 
 func TestEloquentModelRefresh_ItRefreshesASoftDeletedModel(t *testing.T) {
-	query := newRelationQuery(t)
-	refreshPostsSchema(t, query)
-	scoped := withRefreshPostAgeScope(t, query)
+	tx := newRelationQuery(t)
+	refreshPostsSchema(t, tx)
 
 	post := refreshPost{Title: "said"}
-	require.NoError(t, cloneRelationQuery(t, scoped).Create(&post))
+	require.NoError(t, withRefreshPostAgeScope[refreshPost](tx).Create(&post))
 	require.NotZero(t, post.ID)
 
-	var found refreshPost
-	require.NoError(t, cloneRelationQuery(t, scoped).Find(&found, post.ID))
-	_, err := cloneRelationQuery(t, scoped).Delete(&found)
+	found, err := withRefreshPostAgeScope[refreshPost](tx).Find(post.ID)
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	_, err = withRefreshPostAgeScope[refreshPost](tx).Delete(found)
 	require.NoError(t, err)
 
 	assert.False(t, post.DeletedAt.Valid, "in-memory post before refresh must not yet be marked trashed")
 
-	require.NoError(t, cloneRelationQuery(t, scoped).Refresh(&post))
+	require.NoError(t, withRefreshPostAgeScope[refreshPost](tx).Refresh(&post))
 
 	assert.True(t, post.DeletedAt.Valid, "refresh must succeed on a soft-deleted row and populate DeletedAt")
 }
 
 func TestEloquentModelRefresh_AsPivot(t *testing.T) {
-	query := newRelationQuery(t)
-	refreshPostsSchema(t, query)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	refreshPostsSchema(t, tx)
+	runRelationSchema(t, tx,
 		`create table post_posts (id integer primary key autoincrement, foreign_id integer not null, related_id integer not null)`,
 	)
-	scoped := withRefreshPostAgeScope(t, query)
 
 	post := asPivotPost{Title: "parent"}
-	require.NoError(t, cloneRelationQuery(t, scoped).Create(&post))
+	require.NoError(t, withRefreshPostAgeScope[asPivotPost](tx).Create(&post))
 
 	child := asPivotPost{Title: "child"}
-	require.NoError(t, cloneRelationQuery(t, scoped).Create(&child))
+	require.NoError(t, withRefreshPostAgeScope[asPivotPost](tx).Create(&child))
 
-	rel := cloneRelationQuery(t, scoped).Related(&post, "Children").(contractsorm.BelongsToManyRelation)
+	rel := contractsorm.Many2ManyOf[asPivotPost](withRefreshPostAgeScope[asPivotPost](tx), &post, "Children")
 	require.NoError(t, rel.Attach([]any{child.ID}))
 
-	require.NoError(t, cloneRelationQuery(t, scoped).Load(&post, "Children"))
+	require.NoError(t, withRefreshPostAgeScope[asPivotPost](tx).Load(&post, "Children"))
 	require.Len(t, post.Children, 1)
 
 	firstChild := post.Children[0]
@@ -197,31 +193,31 @@ func TestEloquentModelRefresh_AsPivot(t *testing.T) {
 	// Update the child row in the database, then Refresh the hydrated related model (carrying its
 	// AsPivot struct): Refresh must re-read the child without attempting to reload the non-relation
 	// Pivot struct.
-	_, err := cloneRelationQuery(t, scoped).Model(&asPivotPost{}).Where("id", child.ID).Update("title", "child-refreshed")
+	_, err := withRefreshPostAgeScope[asPivotPost](tx).Where("id", child.ID).Update("title", "child-refreshed")
 	require.NoError(t, err)
 
-	require.NoError(t, cloneRelationQuery(t, scoped).Refresh(firstChild))
+	require.NoError(t, withRefreshPostAgeScope[asPivotPost](tx).Refresh(firstChild))
 	assert.Equal(t, "child-refreshed", firstChild.Title)
 	assert.Equal(t, post.ID, firstChild.Pivot.ForeignID)
 	assert.Equal(t, child.ID, firstChild.Pivot.RelatedID)
 
 	// Refresh directly on the PivotKeyed hydrated pivot instance itself re-reads from post_posts
 	// matched on (foreign_id, related_id), and reports OrmRecordNotFound once detached.
-	require.NoError(t, cloneRelationQuery(t, scoped).Refresh(&firstChild.Pivot))
+	require.NoError(t, withRefreshPostAgeScope[asPivotPostPivot](tx).Refresh(&firstChild.Pivot))
 	assert.Equal(t, post.ID, firstChild.Pivot.ForeignID)
 	assert.Equal(t, child.ID, firstChild.Pivot.RelatedID)
 
 	_, err = rel.Detach(child.ID)
 	require.NoError(t, err)
-	err = cloneRelationQuery(t, scoped).Refresh(&firstChild.Pivot)
+	err = withRefreshPostAgeScope[asPivotPostPivot](tx).Refresh(&firstChild.Pivot)
 	assert.ErrorIs(t, err, frameworkerrors.OrmRecordNotFound)
 }
 
 // --- EloquentModelTest ports -------------------------------------------------
 
 func TestEloquentModel_UserCanUpdateNullableDate(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table test_model1 (id integer primary key autoincrement, nullable_date datetime, nullable_time datetime)`,
 	)
 
@@ -229,11 +225,12 @@ func TestEloquentModel_UserCanUpdateNullableDate(t *testing.T) {
 		NullableDate: nil,
 		NullableTime: nil,
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[nullableDateModel]().Create(&user))
 	require.NotZero(t, user.ID)
 
-	var created nullableDateModel
-	require.NoError(t, cloneRelationQuery(t, query).Find(&created, user.ID))
+	created, err := tx.Query[nullableDateModel]().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, created)
 	assert.Nil(t, created.NullableDate)
 	assert.Nil(t, created.NullableTime)
 
@@ -242,10 +239,11 @@ func TestEloquentModel_UserCanUpdateNullableDate(t *testing.T) {
 	stdTime := time.Date(2025, time.June, 15, 14, 30, 0, 0, time.UTC)
 	user.NullableDate = carbon.NewDateTime(nowCarbon)
 	user.NullableTime = &stdTime
-	require.NoError(t, cloneRelationQuery(t, query).Save(&user))
+	require.NoError(t, tx.Query[nullableDateModel]().Save(&user))
 
-	var updated nullableDateModel
-	require.NoError(t, cloneRelationQuery(t, query).Find(&updated, user.ID))
+	updated, err := tx.Query[nullableDateModel]().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, updated)
 	require.NotNil(t, updated.NullableDate)
 	assert.Equal(t, nowCarbon.ToDateString(), updated.NullableDate.ToDateString())
 	require.NotNil(t, updated.NullableTime)
@@ -254,17 +252,18 @@ func TestEloquentModel_UserCanUpdateNullableDate(t *testing.T) {
 	// Update back to nil using WithZero and read back to confirm NULL is persisted.
 	user.NullableDate = nil
 	user.NullableTime = nil
-	require.NoError(t, cloneRelationQuery(t, query).WithZero("nullable_date", "nullable_time").Save(&user))
+	require.NoError(t, tx.Query[nullableDateModel]().WithZero("nullable_date", "nullable_time").Save(&user))
 
-	var cleared nullableDateModel
-	require.NoError(t, cloneRelationQuery(t, query).Find(&cleared, user.ID))
+	cleared, err := tx.Query[nullableDateModel]().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, cleared)
 	assert.Nil(t, cleared.NullableDate)
 	assert.Nil(t, cleared.NullableTime)
 }
 
 func TestEloquentModel_InsertRecordWithReservedWordFieldName(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table actions (
 			id integer primary key autoincrement,
 			label text not null,
@@ -290,11 +289,10 @@ func TestEloquentModel_InsertRecordWithReservedWordFieldName(t *testing.T) {
 		Group:   "admins",
 		From:    "cli",
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&action))
+	require.NoError(t, tx.Query[reservedWordAction]().Create(&action))
 	require.NotZero(t, action.ID)
 
-	var found reservedWordAction
-	require.NoError(t, cloneRelationQuery(t, query).
+	found, err := tx.Query[reservedWordAction]().
 		Where("label", "test").
 		Where("start", startVal).
 		Where("end", endVal).
@@ -304,7 +302,9 @@ func TestEloquentModel_InsertRecordWithReservedWordFieldName(t *testing.T) {
 		Where("group", "admins").
 		Where("from", "cli").
 		OrderBy("order", "asc").
-		First(&found))
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, found)
 
 	assert.Equal(t, action.ID, found.ID)
 	assert.Equal(t, "test", found.Label)
@@ -319,13 +319,12 @@ func TestEloquentModel_InsertRecordWithReservedWordFieldName(t *testing.T) {
 	assert.Equal(t, "cli", found.From)
 
 	// Verify reserved-word updates and Refresh also identifier-quote properly.
-	_, err := cloneRelationQuery(t, query).
-		Model(&reservedWordAction{}).
+	_, err = tx.Query[reservedWordAction]().
 		Where("order", 1).
 		Update(map[string]any{"select": "subset", "group": "editors", "from": "api"})
 	require.NoError(t, err)
 
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&found))
+	require.NoError(t, tx.Query[reservedWordAction]().Refresh(found))
 	assert.Equal(t, "subset", found.Select)
 	assert.Equal(t, "editors", found.Group)
 	assert.Equal(t, "api", found.From)

@@ -13,44 +13,42 @@ import (
 	"github.com/gradii/framework/support/carbon"
 )
 
-func enableOfManyQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enableOfManyQueryLog(t *testing.T, query *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, query.WithContext(ctx)
 }
 
 func TestEloquentHasOneOfManySQL_EagerWithLatestLoginExecutesTwoQueriesWithMaxSubqueryJoin(t *testing.T) {
 	query := ehoomSetup(t)
 
 	user1 := ehoomUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user1))
+	require.NoError(t, query.Query[ehoomUser]().Create(&user1))
 	l1 := ehoomLogin{}
 	l2 := ehoomLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user1, "LatestLogin").(contractsorm.HasOneRelation).Create(&l1))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user1, "LatestLogin").(contractsorm.HasOneRelation).Create(&l2))
+	require.NoError(t, query.HasOne[ehoomLogin](&user1, "LatestLogin").Create(&l1))
+	require.NoError(t, query.HasOne[ehoomLogin](&user1, "LatestLogin").Create(&l2))
 
 	user2 := ehoomUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user2))
+	require.NoError(t, query.Query[ehoomUser]().Create(&user2))
 	l3 := ehoomLogin{}
 	l4 := ehoomLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user2, "LatestLogin").(contractsorm.HasOneRelation).Create(&l3))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user2, "LatestLogin").(contractsorm.HasOneRelation).Create(&l4))
+	require.NoError(t, query.HasOne[ehoomLogin](&user2, "LatestLogin").Create(&l3))
+	require.NoError(t, query.HasOne[ehoomLogin](&user2, "LatestLogin").Create(&l4))
 
 	// Preview lazy ToSql for LatestLogin on user1.
-	lazyRel := cloneRelationQuery(t, query).Related(&user1, "LatestLogin")
+	lazyRel := query.HasOne[ehoomLogin](&user1, "LatestLogin")
 	assert.Equal(t,
 		`select "logins".* from "logins" inner join (select MAX("logins"."id") as "id_aggregate", "logins"."user_id" from "logins" where "logins"."user_id" = ? and "logins"."user_id" is not null group by "logins"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "logins"."user_id" where "logins"."user_id" = ? and "logins"."user_id" is not null limit 1`,
-		lazyRel.ToSql().First(&ehoomLogin{}),
+		lazyRel.ToSql().First(),
 	)
 
 	// Eager With("LatestLogin") must execute EXACTLY 2 queries (1 parent + 1 MAX aggregate join).
 	ctx, logged := enableOfManyQueryLog(t, query)
-	var users []ehoomUser
-	require.NoError(t, logged.Model(&ehoomUser{}).With("LatestLogin").OrderBy("id").Get(&users))
+	users, err := logged.Query[ehoomUser]().With("LatestLogin").OrderBy("id").Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	require.NotNil(t, users[0].LatestLogin)
@@ -71,7 +69,7 @@ func TestEloquentHasOneOfManySQL_MinAggregateAndMultiColumnOfManyNestedSubquerie
 	query := ehoomSetup(t)
 
 	user := ehoomUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehoomUser]().Create(&user))
 
 	s1 := ehoomState{
 		State: "draft",
@@ -89,12 +87,12 @@ func TestEloquentHasOneOfManySQL_MinAggregateAndMultiColumnOfManyNestedSubquerie
 			UpdatedAt: carbon.NewDateTime(carbon.Parse("2023-01-03 00:00:00")),
 		},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "States").(contractsorm.HasManyRelation).Create(&s1))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "States").(contractsorm.HasManyRelation).Create(&s2))
+	require.NoError(t, query.HasMany[ehoomState](&user, "States").Create(&s1))
+	require.NoError(t, query.HasMany[ehoomState](&user, "States").Create(&s2))
 
 	// 1. Lazy MIN aggregate on non-key column (`OldestUpdatedState`: MIN(updated_at) + MAX(id) tie-breaker).
 	ctxMin, loggedMin := enableOfManyQueryLog(t, query)
-	require.NoError(t, loggedMin.Load(&user, "OldestUpdatedState"))
+	require.NoError(t, loggedMin.Query[ehoomUser]().Load(&user, "OldestUpdatedState"))
 	require.NotNil(t, user.OldestUpdatedState)
 	assert.Equal(t, s1.ID, user.OldestUpdatedState.ID)
 
@@ -114,10 +112,10 @@ func TestEloquentHasOneOfManySQL_MinAggregateAndMultiColumnOfManyNestedSubquerie
 
 	// 2. Multi-aggregate `OfManyColumns` (`LatestUpdatedLatestCreatedState`: MAX(updated_at) -> MAX(created_at) -> MAX(id)).
 	ctxMulti, loggedMulti := enableOfManyQueryLog(t, query)
-	var users []ehoomUser
-	require.NoError(t, loggedMulti.Model(&ehoomUser{}).
+	users, err := loggedMulti.Query[ehoomUser]().
 		With("LatestUpdatedLatestCreatedState", "OldestUpdatedOldestCreatedState").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	require.NotNil(t, users[0].LatestUpdatedLatestCreatedState)
 	require.NotNil(t, users[0].OldestUpdatedOldestCreatedState)

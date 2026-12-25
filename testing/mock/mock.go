@@ -197,19 +197,19 @@ func (r *factory) Notification() *mocksnotification.Manager {
 	return mockNotification
 }
 
-func (r *factory) Orm() *mocksorm.Orm {
-	mockOrm := &mocksorm.Orm{}
+func (r *factory) Orm() *mocksorm.Engine {
+	mockOrm := &mocksorm.Engine{}
 	r.app.EXPECT().MakeOrm().Return(mockOrm)
 
 	return mockOrm
 }
 
-func (r *factory) OrmQuery() *mocksorm.Query {
-	return &mocksorm.Query{}
+func (r *factory) OrmQuery() *mocksorm.EngineQuery {
+	return &mocksorm.EngineQuery{}
 }
 
-func (r *factory) OrmToSql() *mocksorm.ToSql {
-	return &mocksorm.ToSql{}
+func (r *factory) OrmToSql() *mocksorm.EngineToSql {
+	return &mocksorm.EngineToSql{}
 }
 
 func (r *factory) Process() *mocksprocess.Process {

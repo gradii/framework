@@ -90,10 +90,15 @@ func (e *Event) IsDirty(columns ...string) bool {
 	return false
 }
 
-// Query returns a fresh query for the handler to build on. It is seeded from the same connection and
+// Tx returns a multi-model transaction/session handle seeded from the same connection and
 // transaction as the query that raised the event, so anything the handler writes joins that
 // transaction rather than running beside it.
-func (e *Event) Query() orm.Query {
+func (e *Event) Tx() *orm.Tx {
+	return orm.NewTx(e.query.fresh())
+}
+
+// EngineQuery returns a fresh engine query for the handler to build on.
+func (e *Event) EngineQuery() orm.EngineQuery {
 	return e.query.fresh()
 }
 

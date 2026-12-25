@@ -17,7 +17,7 @@ func (r *Schema) selectMetadata(statement string, bindings ...any) ([]processors
 	if connection := r.executionConnection(); connection != nil {
 		err = connection.SelectFromWriteConnection(&rows, statement, bindings...)
 	} else if r.orm != nil {
-		err = r.orm.Query().UseWritePdo().Raw(statement, bindings...).Scan(&rows)
+		err = r.orm.NewQuery().UseWritePdo().Raw(statement, bindings...).Scan(&rows)
 	} else {
 		return nil, errors.DatabaseConnectionIsNil
 	}

@@ -18,8 +18,8 @@ type OrmUserProviderTestSuite struct {
 	suite.Suite
 	mockApp     *mocksfoundation.Application
 	mockContext http.Context
-	mockOrm     *mocksorm.Orm
-	mockDB      *mocksorm.Query
+	mockOrm     *mocksorm.Engine
+	mockDB      *mocksorm.EngineQuery
 	provider    *OrmUserProvider
 }
 
@@ -29,8 +29,8 @@ func TestOrmUserProviderTestSuite(t *testing.T) {
 
 func (s *OrmUserProviderTestSuite) SetupTest() {
 	s.mockContext = Background()
-	s.mockOrm = mocksorm.NewOrm(s.T())
-	s.mockDB = mocksorm.NewQuery(s.T())
+	s.mockOrm = mocksorm.NewEngine(s.T())
+	s.mockDB = mocksorm.NewEngineQuery(s.T())
 
 	s.mockApp = useApplication(s.T())
 	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
@@ -66,7 +66,7 @@ func (s *OrmUserProviderTestSuite) TestRetriveByID() {
 	user := &User{}
 
 	s.mockOrm.EXPECT().WithContext(s.mockContext.Context()).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockDB).Once()
+	s.mockOrm.EXPECT().NewQuery().Return(s.mockDB).Once()
 	s.mockDB.EXPECT().FindOrFail(user, mock.Anything).Return(nil).Once()
 
 	err := s.provider.RetriveByID(user, 1)
@@ -81,7 +81,7 @@ func (s *OrmUserProviderTestSuite) TestRetriveByID_WithError() {
 	user := &User{}
 
 	s.mockOrm.EXPECT().WithContext(s.mockContext.Context()).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockDB).Once()
+	s.mockOrm.EXPECT().NewQuery().Return(s.mockDB).Once()
 	s.mockDB.EXPECT().FindOrFail(user, mock.Anything).Return(assert.AnError).Once()
 
 	err := s.provider.RetriveByID(user, 1)
@@ -101,7 +101,7 @@ func (s *OrmUserProviderTestSuite) TestRetriveByID_DoesNotPassHttpContext() {
 
 		return !isHttpContext && ctx.Value(contextKey{}) == "value"
 	})).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockDB).Once()
+	s.mockOrm.EXPECT().NewQuery().Return(s.mockDB).Once()
 	s.mockDB.EXPECT().FindOrFail(user, mock.Anything).Return(nil).Once()
 
 	s.Nil(s.provider.RetriveByID(user, 1))

@@ -18,7 +18,7 @@ import (
 // relations. The port therefore mirrors the declaration-level API: in the Go ORM a model's
 // relation objects are the contract structs in Relations(), so Laravel's
 // `assertInstanceOf(HasOne::class, $post->attachment())` becomes a dynamic-type check on the
-// "Attachment" declaration, and the accessor call itself becomes Query.Related — the Go read path
+// "Attachment" declaration, and the accessor call itself becomes Tx.Related[R] — the Go read path
 // that builds the relation-scoped query — asserted to build rather than error.
 //
 // Four tests exercise PHP-only sugar with no Go counterpart and are omitted: the relation-factory
@@ -92,7 +92,7 @@ func (relationshipPost) Relations() map[string]contractsorm.Relation {
 // TestRelationships_StandardRelationships ports testStandardRelationships: every relation accessor
 // on Post must produce the flavour Laravel's relation factory returns. The Go oracle for the
 // class is the declaration's dynamic type, and — mirroring the corpus calling $post->attachment()
-// before asserting — each declaration must also resolve through Query.Related into a query
+// before asserting — each declaration must also resolve through Tx.Related[R] into a query
 // builder, the Go form of the scope-typed relation object the accessor returns.
 func TestRelationships_StandardRelationships(t *testing.T) {
 	query := newRelationQuery(t)
@@ -120,9 +120,8 @@ func TestRelationships_StandardRelationships(t *testing.T) {
 
 		// The accessor call: a fresh post resolves each relation — including the self-referencing
 		// through pair and the unset morph type (which resolves to a no-rows query) — into a
-		// scoped builder. dest only shapes the preview; an error would surface as empty SQL.
-		var dest relationshipFake
-		sql := cloneRelationQuery(t, query).Related(&post, c.name).ToSql().Get(&dest)
+		// scoped builder; an error would surface as empty SQL.
+		sql := query.Related[relationshipFake](&post, c.name).ToSql().Get()
 		assert.NotEmpty(t, sql, "the %s accessor must build its relation query", c.name)
 	}
 }

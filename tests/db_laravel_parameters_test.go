@@ -18,7 +18,7 @@ import (
 func (s *DBTestSuite) TestLaravelSingleConnectionTransactionCompilesVersionedQueries() {
 	query := NewTestQueryBuilder().Mysql("", false)
 	connection := query.DB()
-	pool, err := query.Query().DB()
+	pool, err := query.Tx().DB()
 	s.Require().NoError(err)
 	pool.SetMaxOpenConns(1)
 	defer pool.SetMaxOpenConns(100)

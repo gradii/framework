@@ -23,7 +23,7 @@ import (
 func TestNewDatabase(t *testing.T) {
 	mockArtisan := mocksconsole.NewArtisan(t)
 	mockConfig := mocksconfig.NewConfig(t)
-	mockOrm := mocksorm.NewOrm(t)
+	mockOrm := mocksorm.NewEngine(t)
 	mockDatabaseDriver := mocksdriver.NewDriver(t)
 	mockDockerDriver := mocksdocker.NewDatabaseDriver(t)
 
@@ -31,7 +31,7 @@ func TestNewDatabase(t *testing.T) {
 		name       string
 		artisan    contractsconsole.Artisan
 		config     contractsconfig.Config
-		orm        contractsorm.Orm
+		orm        contractsorm.Engine
 		connection string
 		setup      func()
 		wantErr    error
@@ -143,7 +143,7 @@ type DatabaseTestSuite struct {
 	mockApp            *mocksfoundation.Application
 	mockArtisan        *mocksconsole.Artisan
 	mockConfig         *mocksconfig.Config
-	mockOrm            *mocksorm.Orm
+	mockOrm            *mocksorm.Engine
 	mockDatabaseDriver *mocksdocker.DatabaseDriver
 	database           *Database
 }
@@ -156,7 +156,7 @@ func (s *DatabaseTestSuite) SetupTest() {
 	s.mockApp = mocksfoundation.NewApplication(s.T())
 	s.mockArtisan = mocksconsole.NewArtisan(s.T())
 	s.mockConfig = mocksconfig.NewConfig(s.T())
-	s.mockOrm = mocksorm.NewOrm(s.T())
+	s.mockOrm = mocksorm.NewEngine(s.T())
 	s.mockDatabaseDriver = mocksdocker.NewDatabaseDriver(s.T())
 	s.database = &Database{
 		artisan:        s.mockArtisan,

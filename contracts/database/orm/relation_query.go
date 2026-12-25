@@ -28,7 +28,7 @@ import (
 //     (foreign key / pivot scoping) underneath it. RelationWriter (Orm.Relation) keeps the
 //     legacy map-first signatures for callers that prefer them.
 type RelationQuery interface {
-	Query
+	EngineQuery
 
 	// GetResults runs the relation read Eloquent's Relation::getResults runs: for the
 	// single-result kinds (HasOne / MorphOne / BelongsTo / MorphTo / HasOneThrough) it reads one

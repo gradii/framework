@@ -310,26 +310,30 @@ func TestPluck_SelectSubsAreAnInstalledSelectListMatchesTheOracle(t *testing.T) 
 // pluckSelectRawScope writes the select list with selectRaw('name'): the scopes are applied before
 // pluck's onceWithColumns decision (toBase() timing), so the scope's list wins and the pluck pair
 // is never installed.
-func pluckSelectRawScope(q contractsorm.Query) contractsorm.Query { return q.SelectRaw("name") }
+func pluckSelectRawScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return q.SelectRaw("name")
+}
 
 // pluckSelectScope is the same callback with a select('name') list.
-func pluckSelectScope(q contractsorm.Query) contractsorm.Query { return q.Select("name") }
+func pluckSelectScope(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Select("name") }
 
 // pluckLimitScope writes the select list and a limit(5): Eloquent's value()/valueOrFail() are
 // first([$column]) — limit(1) applied before get() runs applyScopes() — so the scope's limit(5)
 // overrides the read's one-row limit and the statement stays `select name from "users" limit 5`
 // (oracle, illuminate/database v12.55.1, executed against sqlite,
 // /tmp/pluck-verify/zz_limit_qualified_probe.php).
-func pluckLimitScope(q contractsorm.Query) contractsorm.Query { return q.SelectRaw("name").Limit(5) }
+func pluckLimitScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return q.SelectRaw("name").Limit(5)
+}
 
 // pluckZeroLimitScope pins the read to no rows: the scope's limit(0) overrides the read's one-row
 // limit, so the statement reads nothing (oracle: value answers null; valueOrFail throws
 // ModelNotFoundException; pluck/get yield the empty set).
-func pluckZeroLimitScope(q contractsorm.Query) contractsorm.Query { return q.Limit(0) }
+func pluckZeroLimitScope(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Limit(0) }
 
 // scopedRecorderQuery is newRecordingRelQuery over model with the named scope mounted on the
 // builder — the mount the model used to declare — so the scope runs when the read compiles.
-func scopedRecorderQuery(t *testing.T, model any, name string, scope func(contractsorm.Query) contractsorm.Query) (*OrmBuilder, *recordingSQLDriver) {
+func scopedRecorderQuery(t *testing.T, model any, name string, scope func(contractsorm.EngineQuery) contractsorm.EngineQuery) (*OrmBuilder, *recordingSQLDriver) {
 	t.Helper()
 
 	query, recorder := newRecordingRelQuery(t, model)
@@ -339,7 +343,7 @@ func scopedRecorderQuery(t *testing.T, model any, name string, scope func(contra
 
 // scopedCompiledQuery is compiledQuery over the pluckScope* model with the named scope mounted on
 // the builder, for the preview (ToSql) paths.
-func scopedCompiledQuery(t *testing.T, model any, name string, scope func(contractsorm.Query) contractsorm.Query) *OrmBuilder {
+func scopedCompiledQuery(t *testing.T, model any, name string, scope func(contractsorm.EngineQuery) contractsorm.EngineQuery) *OrmBuilder {
 	t.Helper()
 
 	return compiledQuery(t, model).ApplyScope(name, scope).(*OrmBuilder)

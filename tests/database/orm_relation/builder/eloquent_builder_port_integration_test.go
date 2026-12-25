@@ -63,9 +63,9 @@ func (ebpIntUser) Relations() map[string]contractsorm.Relation {
 			Related:    &ebpIntCard{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.(*databasegorm.OrmBuilder).Clone().LatestOfMany()
-			},
+			OnQuery: contractsorm.Rel[ebpIntCard](func(q contractsorm.Query[ebpIntCard]) contractsorm.Query[ebpIntCard] {
+				return q.Clone().LatestOfMany()
+			}),
 		},
 		"Logo": contractsorm.MorphOne{
 			Related: &ebpIntLogo{},
@@ -74,9 +74,9 @@ func (ebpIntUser) Relations() map[string]contractsorm.Relation {
 		"LatestLogo": contractsorm.MorphOne{
 			Related: &ebpIntLogo{},
 			Name:    "logoable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.(*databasegorm.OrmBuilder).Clone().LatestOfMany()
-			},
+			OnQuery: contractsorm.Rel[ebpIntLogo](func(q contractsorm.Query[ebpIntLogo]) contractsorm.Query[ebpIntLogo] {
+				return q.Clone().LatestOfMany()
+			}),
 		},
 		"FirstLeaf": contractsorm.HasOneThrough{
 			Related:        &ebpIntLeaf{},
@@ -93,9 +93,9 @@ func (ebpIntUser) Relations() map[string]contractsorm.Relation {
 			SecondKey:      "mid_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.(*databasegorm.OrmBuilder).Clone().LatestOfMany()
-			},
+			OnQuery: contractsorm.Rel[ebpIntLeaf](func(q contractsorm.Query[ebpIntLeaf]) contractsorm.Query[ebpIntLeaf] {
+				return q.Clone().LatestOfMany()
+			}),
 		},
 	}
 }
@@ -139,8 +139,8 @@ type ebpIntLeaf struct {
 func (ebpIntLeaf) TableName() string { return "ebp_int_leaves" }
 
 func TestEloquentBuilderPortIntegration_RawAggregatesAndPagination(t *testing.T) {
-	base := newRelationQuery(t)
-	runRelationSchema(t, base,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table ebp_int_orders (id integer primary key autoincrement, customer text, amount integer, paid boolean)`,
 	)
 
@@ -151,83 +151,85 @@ func TestEloquentBuilderPortIntegration_RawAggregatesAndPagination(t *testing.T)
 		{Customer: "dave", Amount: 99, Paid: false},
 	}
 	for i := range seed {
-		require.NoError(t, cloneRelationQuery(t, base).Create(&seed[i]))
+		require.NoError(t, tx.Query[ebpIntOrder]().Create(&seed[i]))
 	}
 
-	raw := cloneRelationQuery(t, base).Raw("SELECT id, customer, amount FROM ebp_int_orders WHERE paid = ? ORDER BY id;", true)
+	raw := tx.Query[ebpIntOrder]().Raw("SELECT id, customer, amount FROM ebp_int_orders WHERE paid = ? ORDER BY id;", true)
 
-	cnt, err := cloneRelationQuery(t, raw).Count()
+	cnt, err := raw.Clone().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), cnt)
 
 	var sum, minVal, maxVal int64
-	require.NoError(t, cloneRelationQuery(t, raw).Sum("amount", &sum))
+	require.NoError(t, raw.Clone().Sum("amount", &sum))
 	assert.Equal(t, int64(60), sum)
 
-	require.NoError(t, cloneRelationQuery(t, raw).Min("amount", &minVal))
+	require.NoError(t, raw.Clone().Min("amount", &minVal))
 	assert.Equal(t, int64(10), minVal)
 
-	require.NoError(t, cloneRelationQuery(t, raw).Max("amount", &maxVal))
+	require.NoError(t, raw.Clone().Max("amount", &maxVal))
 	assert.Equal(t, int64(30), maxVal)
 
-	exists, err := cloneRelationQuery(t, raw).Exists()
+	exists, err := raw.Clone().Exists()
 	require.NoError(t, err)
 	assert.True(t, exists)
 
-	noMatch, err := cloneRelationQuery(t, base).Raw("SELECT id FROM ebp_int_orders WHERE amount > ?", 500).Exists()
+	noMatch, err := tx.Query[ebpIntOrder]().Raw("SELECT id FROM ebp_int_orders WHERE amount > ?", 500).Exists()
 	require.NoError(t, err)
 	assert.False(t, noMatch)
 
-	var page []ebpIntOrder
-	var total int64
-	require.NoError(t, cloneRelationQuery(t, raw).Paginate(1, 2, &page, &total))
+	page, total, err := raw.Clone().Paginate(1, 2)
+	require.NoError(t, err)
 	assert.Equal(t, int64(3), total)
 	// Raw SQL runs verbatim without adding LIMIT, while total is counted accurately from the derived table.
 	assert.Len(t, page, 3)
 }
 
 func TestEloquentBuilderPortIntegration_FirstOrCreateCrossStructNilAndBinary(t *testing.T) {
-	base := newRelationQuery(t)
-	runRelationSchema(t, base,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table ebp_int_profiles (id integer primary key autoincrement, age integer, bio text, name text unique, nickname text, token blob)`,
 	)
 
 	// 1. Cross-struct FirstOrCreate miss + UpdateOrCreate hit.
-	var created ebpIntProfile
-	require.NoError(t, cloneRelationQuery(t, base).FirstOrCreate(&created, ebpIntNameFilter{Name: "alice"}, map[string]any{"age": 25, "bio": "v1"}))
+	created, err := tx.Query[ebpIntProfile]().FirstOrCreate(ebpIntNameFilter{Name: "alice"}, map[string]any{"age": 25, "bio": "v1"})
+	require.NoError(t, err)
+	require.NotNil(t, created)
 	assert.NotZero(t, created.ID)
 	assert.Equal(t, "alice", created.Name)
 	assert.Equal(t, 25, created.Age)
 
-	var updated ebpIntProfile
-	require.NoError(t, cloneRelationQuery(t, base).UpdateOrCreate(&updated, ebpIntNameFilter{Name: "alice"}, map[string]any{"bio": "v2"}))
+	updated, err := tx.Query[ebpIntProfile]().UpdateOrCreate(ebpIntNameFilter{Name: "alice"}, map[string]any{"bio": "v2"})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
 	assert.Equal(t, created.ID, updated.ID)
 	assert.Equal(t, "v2", updated.Bio)
 
 	// 2. WithAttributes overridden by explicit nil and []byte in lookup attributes.
-	var binDest ebpIntProfile
-	qWithPending := cloneRelationQuery(t, base).
-		Model(&ebpIntProfile{}).
+	qWithPending := tx.Query[ebpIntProfile]().
 		WithAttributes(map[string]any{"nickname": "guest", "age": 18}, false)
-	require.NoError(t, qWithPending.FirstOrCreate(&binDest, map[string]any{
+	binDest, err := qWithPending.FirstOrCreate(map[string]any{
 		"name":     "bob",
 		"nickname": nil,
 		"token":    []byte{0xca, 0xfe, 0xba, 0xbe},
-	}))
+	})
+	require.NoError(t, err)
+	require.NotNil(t, binDest)
 	assert.NotZero(t, binDest.ID)
 	assert.Nil(t, binDest.Nickname)
 	assert.Equal(t, []byte{0xca, 0xfe, 0xba, 0xbe}, binDest.Token)
 
-	var reloaded ebpIntProfile
-	require.NoError(t, cloneRelationQuery(t, base).Where("id", binDest.ID).First(&reloaded))
+	reloaded, err := tx.Query[ebpIntProfile]().Where("id", binDest.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Nil(t, reloaded.Nickname, "persisted nickname column must be NULL")
 	assert.Equal(t, []byte{0xca, 0xfe, 0xba, 0xbe}, reloaded.Token)
 	assert.Equal(t, 18, reloaded.Age)
 }
 
 func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *testing.T) {
-	base := newRelationQuery(t)
-	runRelationSchema(t, base,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table ebp_int_users (id integer primary key autoincrement, name text, audit_note text, deleted_at datetime)`,
 		`create table ebp_int_cards (id integer primary key autoincrement, user_id integer, label text, featured boolean, active integer)`,
 		`create table ebp_int_logos (id integer primary key autoincrement, logoable_id integer, logoable_type text, url text, featured boolean, active integer)`,
@@ -237,28 +239,28 @@ func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *test
 
 	u1 := ebpIntUser{Name: "u1"}
 	u2 := ebpIntUser{Name: "u2"}
-	require.NoError(t, cloneRelationQuery(t, base).Create(&u1))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&u2))
+	require.NoError(t, tx.Query[ebpIntUser]().Create(&u1))
+	require.NoError(t, tx.Query[ebpIntUser]().Create(&u2))
 
 	// Seed HasOne cards, MorphOne logos, and HasOneThrough mids/leaves.
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntCard{UserID: u1.ID, Label: "c1_old", Active: 1}))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntCard{UserID: u1.ID, Label: "c1_new", Active: 1}))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntCard{UserID: 999, Label: "featured_inactive", Featured: true, Active: 0}))
+	require.NoError(t, tx.Query[ebpIntCard]().Create(&ebpIntCard{UserID: u1.ID, Label: "c1_old", Active: 1}))
+	require.NoError(t, tx.Query[ebpIntCard]().Create(&ebpIntCard{UserID: u1.ID, Label: "c1_new", Active: 1}))
+	require.NoError(t, tx.Query[ebpIntCard]().Create(&ebpIntCard{UserID: 999, Label: "featured_inactive", Featured: true, Active: 0}))
 
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntLogo{LogoableID: u1.ID, LogoableType: "ebp_int_users", URL: "l1_old", Active: 1}))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntLogo{LogoableID: u1.ID, LogoableType: "ebp_int_users", URL: "l1_new", Active: 1}))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntLogo{LogoableID: 999, LogoableType: "otherType", URL: "featured_inactive", Featured: true, Active: 0}))
+	require.NoError(t, tx.Query[ebpIntLogo]().Create(&ebpIntLogo{LogoableID: u1.ID, LogoableType: "ebp_int_users", URL: "l1_old", Active: 1}))
+	require.NoError(t, tx.Query[ebpIntLogo]().Create(&ebpIntLogo{LogoableID: u1.ID, LogoableType: "ebp_int_users", URL: "l1_new", Active: 1}))
+	require.NoError(t, tx.Query[ebpIntLogo]().Create(&ebpIntLogo{LogoableID: 999, LogoableType: "otherType", URL: "featured_inactive", Featured: true, Active: 0}))
 
 	m1 := ebpIntMid{UserID: u1.ID}
 	mOther := ebpIntMid{UserID: 999}
-	require.NoError(t, cloneRelationQuery(t, base).Create(&m1))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&mOther))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntLeaf{MidID: m1.ID, Title: "leaf_old", Active: 1}))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntLeaf{MidID: m1.ID, Title: "leaf_new", Active: 1}))
-	require.NoError(t, cloneRelationQuery(t, base).Create(&ebpIntLeaf{MidID: mOther.ID, Title: "leaf_featured_inactive", Featured: true, Active: 0}))
+	require.NoError(t, tx.Query[ebpIntMid]().Create(&m1))
+	require.NoError(t, tx.Query[ebpIntMid]().Create(&mOther))
+	require.NoError(t, tx.Query[ebpIntLeaf]().Create(&ebpIntLeaf{MidID: m1.ID, Title: "leaf_old", Active: 1}))
+	require.NoError(t, tx.Query[ebpIntLeaf]().Create(&ebpIntLeaf{MidID: m1.ID, Title: "leaf_new", Active: 1}))
+	require.NoError(t, tx.Query[ebpIntLeaf]().Create(&ebpIntLeaf{MidID: mOther.ID, Title: "leaf_featured_inactive", Featured: true, Active: 0}))
 
 	t.Run("AfterQuery runs on Get (non-empty and empty), Chunk, Lazy, and skips First miss", func(t *testing.T) {
-		ob := cloneRelationQuery(t, base).Model(&ebpIntUser{}).(*databasegorm.OrmBuilder)
+		ob := cloneEngineQuery(t, tx).Model(&ebpIntUser{}).(*databasegorm.OrmBuilder)
 		emptySliceCalls := 0
 		ob.AfterQuery(func(dest any) error {
 			switch v := dest.(type) {
@@ -275,30 +277,30 @@ func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *test
 			return nil
 		})
 
-		var all []ebpIntUser
-		require.NoError(t, ob.Clone().OrderBy("id").Get(&all))
+		all, err := contractsorm.FromQuery[ebpIntUser](ob.Clone()).OrderBy("id").Get()
+		require.NoError(t, err)
 		require.Len(t, all, 2)
 		assert.Equal(t, "u1!", all[0].Name)
 		assert.Equal(t, "u2!", all[1].Name)
 
-		var none []ebpIntUser
-		require.NoError(t, ob.Clone().Where("name", "nobody").Get(&none))
+		none, err := contractsorm.FromQuery[ebpIntUser](ob.Clone()).Where("name", "nobody").Get()
+		require.NoError(t, err)
 		assert.Empty(t, none)
 		assert.Equal(t, 1, emptySliceCalls)
 
-		var miss ebpIntUser
 		missCalls := 0
-		obMiss := cloneRelationQuery(t, base).Model(&ebpIntUser{}).(*databasegorm.OrmBuilder)
+		obMiss := cloneEngineQuery(t, tx).Model(&ebpIntUser{}).(*databasegorm.OrmBuilder)
 		obMiss.AfterQuery(func(any) error {
 			missCalls++
 			return nil
 		})
-		require.NoError(t, obMiss.Where("name", "nobody").First(&miss))
+		miss, err := contractsorm.FromQuery[ebpIntUser](obMiss).Where("name", "nobody").First()
+		require.NoError(t, err)
+		assert.Nil(t, miss)
 		assert.Zero(t, missCalls)
 
 		var chunkNames []string
-		var page []ebpIntUser
-		require.NoError(t, ob.Clone().OrderBy("id").Chunk(1, &page, func(int) error {
+		require.NoError(t, contractsorm.FromQuery[ebpIntUser](ob.Clone()).OrderBy("id").Chunk(1, func(page []ebpIntUser, _ int) error {
 			for _, u := range page {
 				chunkNames = append(chunkNames, u.Name)
 			}
@@ -307,8 +309,7 @@ func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *test
 		assert.Equal(t, []string{"u1!", "u2!"}, chunkNames)
 
 		var lazyNames []string
-		var lazyItem ebpIntUser
-		require.NoError(t, ob.Clone().OrderBy("id").Lazy(&lazyItem, func(int) error {
+		require.NoError(t, contractsorm.FromQuery[ebpIntUser](ob.Clone()).OrderBy("id").Lazy(func(lazyItem *ebpIntUser, _ int) error {
 			lazyNames = append(lazyNames, lazyItem.Name)
 			return nil
 		}, 1))
@@ -316,9 +317,9 @@ func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *test
 	})
 
 	t.Run("OnClone, WithoutEagerLoads, RemovedScopes, ToBase, and scope WithContext", func(t *testing.T) {
-		ob := cloneRelationQuery(t, base).Model(&ebpIntUser{}).With("Card").(*databasegorm.OrmBuilder)
+		ob := cloneEngineQuery(t, tx).Model(&ebpIntUser{}).With("Card").(*databasegorm.OrmBuilder)
 		cloneTriggered := 0
-		ob.OnClone(func(c contractsorm.Query) {
+		ob.OnClone(func(c contractsorm.EngineQuery) {
 			cloneTriggered++
 			c.Where("name", "u1")
 		})
@@ -330,7 +331,7 @@ func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *test
 		assert.Empty(t, cloned.GetEagerLoads())
 
 		ctx := context.WithValue(context.Background(), struct{}{}, 1)
-		scoped := cloned.Where("name", "u1").OrWhere("name", "u2").Scopes(func(sq contractsorm.Query) contractsorm.Query {
+		scoped := cloned.Where("name", "u1").OrWhere("name", "u2").Scopes(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.(*databasegorm.OrmBuilder).WithContext(ctx).Where("id", u2.ID)
 		}).RemoveScope(contractsorm.SoftDeletingScope).(*databasegorm.OrmBuilder)
 		assert.Contains(t, scoped.RemovedScopes(), contractsorm.SoftDeletingScope)
@@ -347,8 +348,8 @@ func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *test
 	})
 
 	t.Run("OnDelete custom interceptor survives trashed modifiers and runs on live SQLite", func(t *testing.T) {
-		ob := cloneRelationQuery(t, base).Model(&ebpIntUser{}).(*databasegorm.OrmBuilder)
-		ob.OnDelete(func(dq contractsorm.Query) (*contractsdb.Result, error) {
+		ob := cloneEngineQuery(t, tx).Model(&ebpIntUser{}).(*databasegorm.OrmBuilder)
+		ob.OnDelete(func(dq contractsorm.EngineQuery) (*contractsdb.Result, error) {
 			cnt, err := dq.Count()
 			if err != nil {
 				return nil, err
@@ -363,30 +364,35 @@ func TestEloquentBuilderPortIntegration_HooksScopesOnDeleteAndEagerLoads(t *test
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), res.RowsAffected)
 
-		var check ebpIntUser
-		require.NoError(t, cloneRelationQuery(t, base).Where("id", u1.ID).First(&check))
+		check, err := tx.Query[ebpIntUser]().Where("id", u1.ID).First()
+		require.NoError(t, err)
+		require.NotNil(t, check)
 		assert.Equal(t, "intercepted", check.AuditNote)
 		assert.False(t, check.DeletedAt.Valid, "row must not be soft-deleted when custom OnDelete intercepted")
 	})
 
 	t.Run("Eager loading HasOne, MorphOne, and HasOneThrough with OrWhere+Scopes and OfMany", func(t *testing.T) {
-		constrainActive := func(cq contractsorm.Query) contractsorm.Query {
-			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query) contractsorm.Query {
-				return sq.Where("active", 1)
-			})
-		}
-
-		var loaded []ebpIntUser
-		err := cloneRelationQuery(t, base).
-			Model(&ebpIntUser{}).
+		loaded, err := tx.Query[ebpIntUser]().
 			OrderBy("id").
-			With("Card", constrainActive).
+			WithRel[ebpIntCard]("Card", func(cq contractsorm.Query[ebpIntCard]) contractsorm.Query[ebpIntCard] {
+				return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query[ebpIntCard]) contractsorm.Query[ebpIntCard] {
+					return sq.Where("active", 1)
+				})
+			}).
 			With("LatestCard").
-			With("Logo", constrainActive).
+			WithRel[ebpIntLogo]("Logo", func(cq contractsorm.Query[ebpIntLogo]) contractsorm.Query[ebpIntLogo] {
+				return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query[ebpIntLogo]) contractsorm.Query[ebpIntLogo] {
+					return sq.Where("active", 1)
+				})
+			}).
 			With("LatestLogo").
-			With("FirstLeaf", constrainActive).
+			WithRel[ebpIntLeaf]("FirstLeaf", func(cq contractsorm.Query[ebpIntLeaf]) contractsorm.Query[ebpIntLeaf] {
+				return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query[ebpIntLeaf]) contractsorm.Query[ebpIntLeaf] {
+					return sq.Where("active", 1)
+				})
+			}).
 			With("LatestLeaf").
-			Get(&loaded)
+			Get()
 		require.NoError(t, err)
 		require.Len(t, loaded, 2)
 

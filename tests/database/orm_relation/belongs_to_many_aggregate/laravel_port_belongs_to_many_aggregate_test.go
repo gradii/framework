@@ -120,10 +120,10 @@ type belongsToManyAggregateDest struct {
 // --- schema and seeding ------------------------------------------------------
 
 // belongsToManyAggregateSchema mirrors the corpus's createSchema() in sqlite DDL.
-func belongsToManyAggregateSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyAggregateSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table orders (id integer primary key autoincrement)`,
 		`create table products (id integer primary key autoincrement)`,
 		`create table order_product (order_id integer not null, product_id integer not null, quantity integer not null)`,
@@ -137,32 +137,32 @@ func belongsToManyAggregateSchema(t *testing.T, query contractsorm.Query) {
 // creates rows with explicit ids; the Go writes go through Create with the id column spelled out,
 // because an all-defaults struct insert compiles as `insert into "orders" () values ()`, which
 // sqlite rejects.
-func belongsToManyAggregateSeed(t *testing.T, query contractsorm.Query) {
+func belongsToManyAggregateSeed(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyAggregateOrder{}).
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&belongsToManyAggregateOrder{}).
 		Create(map[string]any{"id": 1}))
 	for id := 1; id <= 3; id++ {
-		require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyAggregateProduct{}).
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&belongsToManyAggregateProduct{}).
 			Create(map[string]any{"id": id}))
 	}
 
 	order := belongsToManyAggregateOrder{ID: 1}
-	_, err := cloneRelationQuery(t, query).Relation(&order, "Products").SyncWithPivot(map[any]map[string]any{
+	_, err := tx.BelongsToMany[belongsToManyAggregateProduct](&order, "Products").SyncWithPivot(map[any]map[string]any{
 		uint(1): {"quantity": 3},
 		uint(2): {"quantity": 4},
 		uint(3): {"quantity": 5},
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyAggregateTransaction{}).
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&belongsToManyAggregateTransaction{}).
 		Create(map[string]any{"id": 1, "value": 1200}))
 	for _, row := range []map[string]any{{"id": 2, "value": -300}, {"id": 3, "value": -400}, {"id": 4, "value": -500}} {
-		require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyAggregateTransaction{}).Create(row))
+		require.NoError(t, cloneEngineQuery(t, tx).Model(&belongsToManyAggregateTransaction{}).Create(row))
 	}
 
 	transaction := belongsToManyAggregateTransaction{ID: 1}
-	_, err = cloneRelationQuery(t, query).Relation(&transaction, "AllocatedTo").SyncWithPivot(map[any]map[string]any{
+	_, err = tx.BelongsToMany[belongsToManyAggregateTransaction](&transaction, "AllocatedTo").SyncWithPivot(map[any]map[string]any{
 		uint(2): {"amount": 300},
 		uint(3): {"amount": 400},
 		uint(4): {"amount": 500},
@@ -173,58 +173,58 @@ func belongsToManyAggregateSeed(t *testing.T, query contractsorm.Query) {
 // --- ports of the corpus -----------------------------------------------------
 
 func TestBelongsToManyAggregate_WithSumDifferentTables(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyAggregateSchema(t, query)
-	belongsToManyAggregateSeed(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyAggregateSchema(t, tx)
+	belongsToManyAggregateSeed(t, tx)
 
 	// Laravel: Order::query()->withSum('products as total_products', 'order_product.quantity')
 	// ->first() asserts total_products == 12.
 	assert.Equal(t,
 		`select "orders".*, (select sum("order_product"."quantity") from "products" inner join "order_product" on "products"."id" = "order_product"."product_id" where "orders"."id" = "order_product"."order_id") as "total_products" from "orders"`,
-		cloneRelationQuery(t, query).Model(&belongsToManyAggregateOrder{}).
-			WithSum("Products as total_products", "order_product.quantity").ToSql().Get(&belongsToManyAggregateOrder{}))
+		tx.Query[belongsToManyAggregateOrder]().
+			WithSum("Products as total_products", "order_product.quantity").ToSql().Get())
 
 	dest := belongsToManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyAggregateOrder{}).
-		WithSum("Products as total_products", "order_product.quantity").First(&dest))
+	require.NoError(t, tx.Query[belongsToManyAggregateOrder]().
+		WithSum("Products as total_products", "order_product.quantity").Limit(1).Scan(&dest))
 	require.NotNil(t, dest.TotalProducts)
 	assert.Equal(t, int64(12), *dest.TotalProducts)
 }
 
 func TestBelongsToManyAggregate_WithSumSameTable(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyAggregateSchema(t, query)
-	belongsToManyAggregateSeed(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyAggregateSchema(t, tx)
+	belongsToManyAggregateSeed(t, tx)
 
 	// Laravel: Transaction::query()->withSum('allocatedTo as total_allocated', 'allocations.amount')
 	// ->first() asserts total_allocated == 1200.
 	assert.Equal(t,
 		`select "transactions".*, (select sum("allocations"."amount") from "transactions" as "self_alias_hash" inner join "allocations" on "self_alias_hash"."id" = "allocations"."to_id" where "transactions"."id" = "allocations"."from_id") as "total_allocated" from "transactions"`,
-		normalizeBelongsToManyAggregateAlias(cloneRelationQuery(t, query).Model(&belongsToManyAggregateTransaction{}).
-			WithSum("AllocatedTo as total_allocated", "allocations.amount").ToSql().Get(&belongsToManyAggregateTransaction{})))
+		normalizeBelongsToManyAggregateAlias(tx.Query[belongsToManyAggregateTransaction]().
+			WithSum("AllocatedTo as total_allocated", "allocations.amount").ToSql().Get()))
 
 	dest := belongsToManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyAggregateTransaction{}).
-		WithSum("AllocatedTo as total_allocated", "allocations.amount").First(&dest))
+	require.NoError(t, tx.Query[belongsToManyAggregateTransaction]().
+		WithSum("AllocatedTo as total_allocated", "allocations.amount").Limit(1).Scan(&dest))
 	require.NotNil(t, dest.TotalAllocated)
 	assert.Equal(t, int64(1200), *dest.TotalAllocated)
 }
 
 func TestBelongsToManyAggregate_WithSumExpression(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyAggregateSchema(t, query)
-	belongsToManyAggregateSeed(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyAggregateSchema(t, tx)
+	belongsToManyAggregateSeed(t, tx)
 
 	// Laravel: the same-table read with new Expression('allocations.amount * 2'); asserts
 	// total_allocated == 2400.
 	assert.Equal(t,
 		`select "transactions".*, (select sum(allocations.amount * 2) from "transactions" as "self_alias_hash" inner join "allocations" on "self_alias_hash"."id" = "allocations"."to_id" where "transactions"."id" = "allocations"."from_id") as "total_allocated" from "transactions"`,
-		normalizeBelongsToManyAggregateAlias(cloneRelationQuery(t, query).Model(&belongsToManyAggregateTransaction{}).
-			WithSum("AllocatedTo as total_allocated", databasequery.Raw("allocations.amount * 2")).ToSql().Get(&belongsToManyAggregateTransaction{})))
+		normalizeBelongsToManyAggregateAlias(tx.Query[belongsToManyAggregateTransaction]().
+			WithSum("AllocatedTo as total_allocated", databasequery.Raw("allocations.amount * 2")).ToSql().Get()))
 
 	dest := belongsToManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyAggregateTransaction{}).
-		WithSum("AllocatedTo as total_allocated", databasequery.Raw("allocations.amount * 2")).First(&dest))
+	require.NoError(t, tx.Query[belongsToManyAggregateTransaction]().
+		WithSum("AllocatedTo as total_allocated", databasequery.Raw("allocations.amount * 2")).Limit(1).Scan(&dest))
 	require.NotNil(t, dest.TotalAllocated)
 	assert.Equal(t, int64(2400), *dest.TotalAllocated)
 }

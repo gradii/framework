@@ -69,6 +69,53 @@ func (_c *Event_Context_Call) RunAndReturn(run func() context.Context) *Event_Co
 	return _c
 }
 
+// EngineQuery provides a mock function with no fields
+func (_m *Event) EngineQuery() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for EngineQuery")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// Event_EngineQuery_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'EngineQuery'
+type Event_EngineQuery_Call struct {
+	*mock.Call
+}
+
+// EngineQuery is a helper method to define mock.On call
+func (_e *Event_Expecter) EngineQuery() *Event_EngineQuery_Call {
+	return &Event_EngineQuery_Call{Call: _e.mock.On("EngineQuery")}
+}
+
+func (_c *Event_EngineQuery_Call) Run(run func()) *Event_EngineQuery_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *Event_EngineQuery_Call) Return(_a0 orm.EngineQuery) *Event_EngineQuery_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *Event_EngineQuery_Call) RunAndReturn(run func() orm.EngineQuery) *Event_EngineQuery_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetAttribute provides a mock function with given fields: key
 func (_m *Event) GetAttribute(key string) interface{} {
 	ret := _m.Called(key)
@@ -294,53 +341,6 @@ func (_c *Event_IsDirty_Call) RunAndReturn(run func(...string) bool) *Event_IsDi
 	return _c
 }
 
-// Query provides a mock function with no fields
-func (_m *Event) Query() orm.Query {
-	ret := _m.Called()
-
-	if len(ret) == 0 {
-		panic("no return value specified for Query")
-	}
-
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func() orm.Query); ok {
-		r0 = rf()
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
-		}
-	}
-
-	return r0
-}
-
-// Event_Query_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Query'
-type Event_Query_Call struct {
-	*mock.Call
-}
-
-// Query is a helper method to define mock.On call
-func (_e *Event_Expecter) Query() *Event_Query_Call {
-	return &Event_Query_Call{Call: _e.mock.On("Query")}
-}
-
-func (_c *Event_Query_Call) Run(run func()) *Event_Query_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run()
-	})
-	return _c
-}
-
-func (_c *Event_Query_Call) Return(_a0 orm.Query) *Event_Query_Call {
-	_c.Call.Return(_a0)
-	return _c
-}
-
-func (_c *Event_Query_Call) RunAndReturn(run func() orm.Query) *Event_Query_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // SetAttribute provides a mock function with given fields: key, value
 func (_m *Event) SetAttribute(key string, value interface{}) {
 	_m.Called(key, value)
@@ -372,6 +372,53 @@ func (_c *Event_SetAttribute_Call) Return() *Event_SetAttribute_Call {
 
 func (_c *Event_SetAttribute_Call) RunAndReturn(run func(string, interface{})) *Event_SetAttribute_Call {
 	_c.Run(run)
+	return _c
+}
+
+// Tx provides a mock function with no fields
+func (_m *Event) Tx() *orm.Tx {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Tx")
+	}
+
+	var r0 *orm.Tx
+	if rf, ok := ret.Get(0).(func() *orm.Tx); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*orm.Tx)
+		}
+	}
+
+	return r0
+}
+
+// Event_Tx_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Tx'
+type Event_Tx_Call struct {
+	*mock.Call
+}
+
+// Tx is a helper method to define mock.On call
+func (_e *Event_Expecter) Tx() *Event_Tx_Call {
+	return &Event_Tx_Call{Call: _e.mock.On("Tx")}
+}
+
+func (_c *Event_Tx_Call) Run(run func()) *Event_Tx_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *Event_Tx_Call) Return(_a0 *orm.Tx) *Event_Tx_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *Event_Tx_Call) RunAndReturn(run func() *orm.Tx) *Event_Tx_Call {
+	_c.Call.Return(run)
 	return _c
 }
 

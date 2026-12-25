@@ -13,21 +13,18 @@ import (
 	"github.com/gradii/framework/database/orm/morphmap"
 )
 
-func enableWhereHasMorphQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enableWhereHasMorphQueryLog(t *testing.T, tx *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, tx.WithContext(ctx)
 }
 
 func TestEloquentWhereHasMorphSQL_ExplicitTypesAndSoftDeletes(t *testing.T) {
-	query := whmSetup(t)
+	tx := whmSetup(t)
 
-	builder := cloneRelationQuery(t, query).Model(&whmComment{}).
-		WhereHasMorph("Commentable", []any{&whmPost{}, &whmVideo{}}, func(q contractsorm.Query) contractsorm.Query {
+	builder := tx.Query[whmComment]().
+		WhereHasMorph("Commentable", []any{&whmPost{}, &whmVideo{}}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "foo")
 		}).
 		OrderBy("id")
@@ -43,17 +40,17 @@ func TestEloquentWhereHasMorphSQL_ExplicitTypesAndSoftDeletes(t *testing.T) {
 		`("comments"."commentable_type" = 'Illuminate\Tests\Integration\Database\EloquentWhereHasMorphTest\Video' and exists (select * from "videos" where "comments"."commentable_id" = "videos"."id" and "title" = 'foo'))` +
 		`) and "comments"."deleted_at" is null order by "id" asc`
 
-	assert.Equal(t, expectedToSQL, builder.ToSql().Get(&[]whmComment{}))
-	assert.Equal(t, expectedRawSQL, builder.ToRawSql().Get(&[]whmComment{}))
+	assert.Equal(t, expectedToSQL, builder.ToSql().Get())
+	assert.Equal(t, expectedRawSQL, builder.ToRawSql().Get())
 
-	ctx, logged := enableWhereHasMorphQueryLog(t, query)
-	var comments []whmComment
-	require.NoError(t, logged.Model(&whmComment{}).
-		WhereHasMorph("Commentable", []any{&whmPost{}, &whmVideo{}}, func(q contractsorm.Query) contractsorm.Query {
+	ctx, logged := enableWhereHasMorphQueryLog(t, tx)
+	comments, err := logged.Query[whmComment]().
+		WhereHasMorph("Commentable", []any{&whmPost{}, &whmVideo{}}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "foo")
 		}).
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	assert.Equal(t, []uint64{1, 4}, whmCommentIDs(comments))
 
@@ -63,24 +60,24 @@ func TestEloquentWhereHasMorphSQL_ExplicitTypesAndSoftDeletes(t *testing.T) {
 }
 
 func TestEloquentWhereHasMorphSQL_WildcardDiscoveryAndEmptyTableZeroPredicate(t *testing.T) {
-	query := whmSetup(t)
+	tx := whmSetup(t)
 
 	// Soft-delete all Video comments: wildcard discovery must run unscoped (no deleted_at filter)
 	// so Video is still discovered when outer query uses WithTrashed().
-	_, err := cloneRelationQuery(t, query).Model(&whmComment{}).
+	_, err := tx.Query[whmComment]().
 		Where("commentable_type", whmVideoClass).
 		Delete()
 	require.NoError(t, err)
 
-	ctxWildcard, loggedWildcard := enableWhereHasMorphQueryLog(t, query)
-	var wildcardComments []whmComment
-	require.NoError(t, loggedWildcard.Model(&whmComment{}).
+	ctxWildcard, loggedWildcard := enableWhereHasMorphQueryLog(t, tx)
+	wildcardComments, err := loggedWildcard.Query[whmComment]().
 		WithTrashed().
-		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "foo")
 		}).
 		OrderBy("id").
-		Get(&wildcardComments))
+		Get()
+	require.NoError(t, err)
 
 	assert.Equal(t, []uint64{1, 4}, whmCommentIDs(wildcardComments))
 
@@ -97,27 +94,27 @@ func TestEloquentWhereHasMorphSQL_WildcardDiscoveryAndEmptyTableZeroPredicate(t 
 	)
 
 	// Remove all non-null morph types (or empty table): wildcard discovery returns 0 types and compiles `where 0 >= 1`.
-	_, err = cloneRelationQuery(t, query).Model(&whmComment{}).
+	_, err = tx.Query[whmComment]().
 		WhereNotNull("commentable_type").
 		ForceDelete()
 	require.NoError(t, err)
 
-	emptyWildcardBuilder := cloneRelationQuery(t, query).Model(&whmComment{}).
-		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+	emptyWildcardBuilder := tx.Query[whmComment]().
+		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "foo")
 		}).
 		OrderBy("id")
-	assert.Equal(t, `select * from "comments" where 0 >= ? and "comments"."deleted_at" is null order by "id" asc`, emptyWildcardBuilder.ToSql().Get(&[]whmComment{}))
-	assert.Equal(t, `select * from "comments" where 0 >= 1 and "comments"."deleted_at" is null order by "id" asc`, emptyWildcardBuilder.ToRawSql().Get(&[]whmComment{}))
+	assert.Equal(t, `select * from "comments" where 0 >= ? and "comments"."deleted_at" is null order by "id" asc`, emptyWildcardBuilder.ToSql().Get())
+	assert.Equal(t, `select * from "comments" where 0 >= 1 and "comments"."deleted_at" is null order by "id" asc`, emptyWildcardBuilder.ToRawSql().Get())
 
-	ctxEmpty, loggedEmpty := enableWhereHasMorphQueryLog(t, query)
-	var emptyComments []whmComment
-	require.NoError(t, loggedEmpty.Model(&whmComment{}).
-		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+	ctxEmpty, loggedEmpty := enableWhereHasMorphQueryLog(t, tx)
+	emptyComments, err := loggedEmpty.Query[whmComment]().
+		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "foo")
 		}).
 		OrderBy("id").
-		Get(&emptyComments))
+		Get()
+	require.NoError(t, err)
 	assert.Empty(t, emptyComments)
 
 	logsEmpty := databasedb.GetQueryLog(ctxEmpty)
@@ -127,18 +124,18 @@ func TestEloquentWhereHasMorphSQL_WildcardDiscoveryAndEmptyTableZeroPredicate(t 
 }
 
 func TestEloquentWhereHasMorphSQL_CustomMorphMapExplicitAndWildcard(t *testing.T) {
-	query := whmSetup(t)
+	tx := whmSetup(t)
 
 	morphmap.Register(map[string]any{"posts": &whmPost{}})
 	defer whmResetMorphMap()
 
-	_, err := cloneRelationQuery(t, query).Model(&whmComment{}).
+	_, err := tx.Query[whmComment]().
 		Where("commentable_type", whmPostClass).
 		Update("commentable_type", "posts")
 	require.NoError(t, err)
 
-	explicitBuilder := cloneRelationQuery(t, query).Model(&whmComment{}).
-		WhereHasMorph("Commentable", []any{&whmPost{}, &whmVideo{}}, func(q contractsorm.Query) contractsorm.Query {
+	explicitBuilder := tx.Query[whmComment]().
+		WhereHasMorph("Commentable", []any{&whmPost{}, &whmVideo{}}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "foo")
 		}).
 		OrderBy("id")
@@ -154,19 +151,19 @@ func TestEloquentWhereHasMorphSQL_CustomMorphMapExplicitAndWildcard(t *testing.T
 		`("comments"."commentable_type" = 'Illuminate\Tests\Integration\Database\EloquentWhereHasMorphTest\Video' and exists (select * from "videos" where "comments"."commentable_id" = "videos"."id" and "title" = 'foo'))` +
 		`) and "comments"."deleted_at" is null order by "id" asc`
 
-	assert.Equal(t, expectedToSQL, explicitBuilder.ToSql().Get(&[]whmComment{}))
-	assert.Equal(t, expectedRawSQL, explicitBuilder.ToRawSql().Get(&[]whmComment{}))
+	assert.Equal(t, expectedToSQL, explicitBuilder.ToSql().Get())
+	assert.Equal(t, expectedRawSQL, explicitBuilder.ToRawSql().Get())
 
 	// After ToSql preview (which compiles on a clone), execute wildcard discovery with custom morphMap.
-	_ = explicitBuilder.(*databasegorm.OrmBuilder)
-	ctx, logged := enableWhereHasMorphQueryLog(t, query)
-	var comments []whmComment
-	require.NoError(t, logged.Model(&whmComment{}).
-		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+	_ = explicitBuilder.Unwrap().(*databasegorm.OrmBuilder)
+	ctx, logged := enableWhereHasMorphQueryLog(t, tx)
+	comments, err := logged.Query[whmComment]().
+		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "foo")
 		}).
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	assert.Equal(t, []uint64{1, 4}, whmCommentIDs(comments))
 

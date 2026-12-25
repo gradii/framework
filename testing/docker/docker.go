@@ -14,7 +14,7 @@ type Docker struct {
 	artisan contractsconsole.Artisan
 	cache   contractscache.Cache
 	config  contractsconfig.Config
-	orm     contractsorm.Orm
+	orm     contractsorm.Engine
 	process contractsprocess.Process
 }
 
@@ -22,7 +22,7 @@ func NewDocker(
 	artisan contractsconsole.Artisan,
 	cache contractscache.Cache,
 	config contractsconfig.Config,
-	orm contractsorm.Orm,
+	orm contractsorm.Engine,
 	process contractsprocess.Process,
 ) *Docker {
 	return &Docker{

@@ -140,7 +140,7 @@ var builderCreateOrFirstRacingWriter func() error
 // builderCreateOrFirstSchema creates the table the corpus's model implies. The unique index on attr
 // is what makes the corpus's create-vs-conflict scenarios meaningful: it produces the violation the
 // corpus's mocked insert throws.
-func builderCreateOrFirstSchema(t *testing.T, query contractsorm.Query) {
+func builderCreateOrFirstSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -161,11 +161,11 @@ func freezeBuilderCreateOrFirstClock(t *testing.T) *carbon.Carbon {
 }
 
 // builderCreateOrFirstSeedRow writes the existing "table" row the corpus's mocks return.
-func builderCreateOrFirstSeedRow(t *testing.T, query contractsorm.Query, attr, val string) builderCreateOrFirstTable {
+func builderCreateOrFirstSeedRow(t *testing.T, query *contractsorm.Tx, attr, val string) builderCreateOrFirstTable {
 	t.Helper()
 
 	row := builderCreateOrFirstTable{Attr: attr, Val: val}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&row))
+	require.NoError(t, query.Query[builderCreateOrFirstTable]().Create(&row))
 
 	return row
 }
@@ -173,11 +173,11 @@ func builderCreateOrFirstSeedRow(t *testing.T, query contractsorm.Query, attr, v
 // builderCreateOrFirstSeedIncrementRow writes the row the incrementOrCreate found-path tests start
 // from: attr foo at the given count — the corpus's mocked select returns id 123, attr foo, count 1
 // (val "bar" only in the extra-values case).
-func builderCreateOrFirstSeedIncrementRow(t *testing.T, query contractsorm.Query, val string, count int) builderCreateOrFirstTable {
+func builderCreateOrFirstSeedIncrementRow(t *testing.T, query *contractsorm.Tx, val string, count int) builderCreateOrFirstTable {
 	t.Helper()
 
 	row := builderCreateOrFirstTable{Attr: "foo", Val: val, Count: count}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&row))
+	require.NoError(t, query.Query[builderCreateOrFirstTable]().Create(&row))
 
 	return row
 }
@@ -185,13 +185,13 @@ func builderCreateOrFirstSeedIncrementRow(t *testing.T, query contractsorm.Query
 // armBuilderCreateOrFirstRace installs the corpus's concurrent writer for one test: when the racing
 // model's insert is about to run, the writer creates the row (attr foo, the given val, timestamps at
 // the frozen clock) through its own handle, so the insert then trips the unique index.
-func armBuilderCreateOrFirstRace(t *testing.T, query contractsorm.Query, val string) {
+func armBuilderCreateOrFirstRace(t *testing.T, query *contractsorm.Tx, val string) {
 	t.Helper()
 
 	builderCreateOrFirstRacingWriter = func() error {
 		row := builderCreateOrFirstTable{Attr: "foo", Val: val}
 
-		return cloneRelationQuery(t, query).Create(&row)
+		return query.Query[builderCreateOrFirstTable]().Create(&row)
 	}
 	t.Cleanup(func() { builderCreateOrFirstRacingWriter = nil })
 }
@@ -199,36 +199,37 @@ func armBuilderCreateOrFirstRace(t *testing.T, query contractsorm.Query, val str
 // armBuilderCreateOrFirstRaceIncrement is armBuilderCreateOrFirstRace for the incrementOrCreate
 // just-now test: the corpus's re-select returns the row the racing writer created with count 1 (the
 // failed insert carried the count default), so the planted row carries that count.
-func armBuilderCreateOrFirstRaceIncrement(t *testing.T, query contractsorm.Query) {
+func armBuilderCreateOrFirstRaceIncrement(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	builderCreateOrFirstRacingWriter = func() error {
 		row := builderCreateOrFirstTable{Attr: "foo", Count: 1}
 
-		return cloneRelationQuery(t, query).Create(&row)
+		return query.Query[builderCreateOrFirstTable]().Create(&row)
 	}
 	t.Cleanup(func() { builderCreateOrFirstRacingWriter = nil })
 }
 
 // builderCreateOrFirstCount counts the table's rows, the port's stand-in for observing whether an
 // insert ran.
-func builderCreateOrFirstCount(t *testing.T, query contractsorm.Query) int64 {
+func builderCreateOrFirstCount(t *testing.T, query *contractsorm.Tx) int64 {
 	t.Helper()
 
-	count, err := cloneRelationQuery(t, query).Model(&builderCreateOrFirstTable{}).Count()
+	count, err := query.Query[builderCreateOrFirstTable]().Count()
 	require.NoError(t, err)
 
 	return count
 }
 
 // builderCreateOrFirstReload reads a row back by its key.
-func builderCreateOrFirstReload(t *testing.T, query contractsorm.Query, id uint64) builderCreateOrFirstTable {
+func builderCreateOrFirstReload(t *testing.T, query *contractsorm.Tx, id uint64) builderCreateOrFirstTable {
 	t.Helper()
 
-	var row builderCreateOrFirstTable
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", id).First(&row))
+	row, err := query.Query[builderCreateOrFirstTable]().Where("id", id).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 
-	return row
+	return *row
 }
 
 // builderCreateOrFirstAssertFrozen pins a model timestamp to the frozen instant, the port of the
@@ -254,8 +255,9 @@ func TestBuilderCreateOrFirst_CreateOrFirstMethodCreatesNewRecord(t *testing.T) 
 	// with the mocked lastInsertId 123, and returns a model whose toArray carries attr, val and the
 	// test-now timestamps, wasRecentlyCreated true. The real database assigns id 1; the generated key
 	// being read back is the observable the corpus's 123 stands for.
-	created := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&created).CreateOrFirst(&created, map[string]any{"attr": "foo"}, map[string]any{"val": "bar"}))
+	created, err := query.Query[builderCreateOrFirstTable]().CreateOrFirst(map[string]any{"attr": "foo"}, map[string]any{"val": "bar"})
+	require.NoError(t, err)
+	require.NotNil(t, created)
 
 	assert.NotZero(t, created.ID, "CreateOrFirst must read the generated key back")
 	assert.Equal(t, "foo", created.Attr)
@@ -283,8 +285,9 @@ func TestBuilderCreateOrFirst_CreateOrFirstMethodRetrievesExistingRecord(t *test
 	// seeded one, wasRecentlyCreated false.
 	existing := builderCreateOrFirstSeedRow(t, query, "foo", "bar")
 
-	found := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).CreateOrFirst(&found, map[string]any{"attr": "foo"}, map[string]any{"val": "bar"}))
+	found, err := query.Query[builderCreateOrFirstTable]().CreateOrFirst(map[string]any{"attr": "foo"}, map[string]any{"val": "bar"})
+	require.NoError(t, err)
+	require.NotNil(t, found)
 
 	// Laravel asserts the returned model's toArray() equals the row, wasRecentlyCreated false. The Go
 	// model has no such flag; the equivalent observable is that the found model carries the existing
@@ -308,8 +311,9 @@ func TestBuilderCreateOrFirst_FirstOrCreateMethodRetrievesExistingRecord(t *test
 	// timestamps at the test now.
 	existing := builderCreateOrFirstSeedRow(t, query, "foo", "bar")
 
-	found := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).FirstOrCreate(&found, map[string]any{"attr": "foo"}, map[string]any{"val": "bar"}))
+	found, err := query.Query[builderCreateOrFirstTable]().FirstOrCreate(map[string]any{"attr": "foo"}, map[string]any{"val": "bar"})
+	require.NoError(t, err)
+	require.NotNil(t, found)
 
 	// Laravel asserts the returned model's toArray() equals the row, wasRecentlyCreated false. The Go
 	// model has no such flag; the equivalent observable is that the found model carries the existing
@@ -335,8 +339,9 @@ func TestBuilderCreateOrFirst_FirstOrCreateMethodCreatesNewRecord(t *testing.T) 
 	// with the test-now timestamps and returns the model with the mocked lastInsertId 123,
 	// wasRecentlyCreated true. The real database assigns id 1; the generated key being read back is
 	// the observable the corpus's 123 stands for.
-	created := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&created).FirstOrCreate(&created, map[string]any{"attr": "foo"}, map[string]any{"val": "bar"}))
+	created, err := query.Query[builderCreateOrFirstTable]().FirstOrCreate(map[string]any{"attr": "foo"}, map[string]any{"val": "bar"})
+	require.NoError(t, err)
+	require.NotNil(t, created)
 
 	assert.NotZero(t, created.ID, "Create must read the generated key back")
 	assert.Equal(t, "foo", created.Attr)
@@ -364,8 +369,9 @@ func TestBuilderCreateOrFirst_FirstOrCreateMethodRetrievesRecordCreatedJustNow(t
 	// select (hit) => id 1, wasRecentlyCreated false, val bar, one stored row.
 	armBuilderCreateOrFirstRace(t, query, "bar")
 
-	found := builderCreateOrFirstRacingTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).FirstOrCreate(&found, map[string]any{"attr": "foo"}, map[string]any{"val": "bar"}))
+	found, err := query.Query[builderCreateOrFirstRacingTable]().FirstOrCreate(map[string]any{"attr": "foo"}, map[string]any{"val": "bar"})
+	require.NoError(t, err)
+	require.NotNil(t, found)
 
 	assert.NotZero(t, found.ID, "the re-select must hand back the racing writer's row")
 	assert.Equal(t, "foo", found.Attr)
@@ -389,8 +395,9 @@ func TestBuilderCreateOrFirst_UpdateOrCreateMethodUpdatesExistingRecord(t *testi
 	// mocked update sets val = baz and updated_at = the test now.
 	existing := builderCreateOrFirstSeedRow(t, query, "foo", "bar")
 
-	updated := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&updated).UpdateOrCreate(&updated, map[string]any{"attr": "foo"}, map[string]any{"val": "baz"}))
+	updated, err := query.Query[builderCreateOrFirstTable]().UpdateOrCreate(map[string]any{"attr": "foo"}, map[string]any{"val": "baz"})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
 
 	assert.Equal(t, existing.ID, updated.ID)
 	assert.Equal(t, "foo", updated.Attr)
@@ -419,8 +426,9 @@ func TestBuilderCreateOrFirst_UpdateOrCreateMethodCreatesNewRecord(t *testing.T)
 	// Laravel: the select finds nothing, so updateOrCreate creates with attr and val (its
 	// firstOrCreate path) and returns the model with the mocked lastInsertId 123, wasRecentlyCreated
 	// true.
-	created := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&created).UpdateOrCreate(&created, map[string]any{"attr": "foo"}, map[string]any{"val": "bar"}))
+	created, err := query.Query[builderCreateOrFirstTable]().UpdateOrCreate(map[string]any{"attr": "foo"}, map[string]any{"val": "bar"})
+	require.NoError(t, err)
+	require.NotNil(t, created)
 
 	assert.NotZero(t, created.ID, "Create must read the generated key back")
 	assert.Equal(t, "foo", created.Attr)
@@ -448,8 +456,9 @@ func TestBuilderCreateOrFirst_UpdateOrCreateMethodUpdatesRecordCreatedJustNow(t 
 	// (miss), insert (violation), select (hit), update ... set "val" = ? => val baz, one stored row.
 	armBuilderCreateOrFirstRace(t, query, "bar")
 
-	updated := builderCreateOrFirstRacingTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&updated).UpdateOrCreate(&updated, map[string]any{"attr": "foo"}, map[string]any{"val": "baz"}))
+	updated, err := query.Query[builderCreateOrFirstRacingTable]().UpdateOrCreate(map[string]any{"attr": "foo"}, map[string]any{"val": "baz"})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
 
 	assert.NotZero(t, updated.ID, "the re-select must hand back the racing writer's row")
 	assert.Equal(t, "foo", updated.Attr)
@@ -475,8 +484,9 @@ func TestBuilderCreateOrFirst_IncrementOrCreateMethodIncrementsExistingRecord(t 
 	// stored row, wasRecentlyCreated false.
 	existing := builderCreateOrFirstSeedIncrementRow(t, query, "", 1)
 
-	incremented := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&incremented).IncrementOrCreate(&incremented, map[string]any{"attr": "foo"}, "count"))
+	incremented, err := query.Query[builderCreateOrFirstTable]().IncrementOrCreate(map[string]any{"attr": "foo"}, "count")
+	require.NoError(t, err)
+	require.NotNil(t, incremented)
 
 	assert.Equal(t, existing.ID, incremented.ID)
 	assert.Equal(t, "foo", incremented.Attr)
@@ -501,8 +511,9 @@ func TestBuilderCreateOrFirst_IncrementOrCreateMethodCreatesNewRecord(t *testing
 	// values (?, ?, ?, ?) binding count 1, and no update after it — wasRecentlyCreated true. The
 	// real database assigns id 1; the generated key being read back is the observable the corpus's
 	// 123 stands for.
-	created := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&created).IncrementOrCreate(&created, map[string]any{"attr": "foo"}))
+	created, err := query.Query[builderCreateOrFirstTable]().IncrementOrCreate(map[string]any{"attr": "foo"})
+	require.NoError(t, err)
+	require.NotNil(t, created)
 
 	assert.NotZero(t, created.ID, "Create must read the generated key back")
 	assert.Equal(t, "foo", created.Attr)
@@ -527,8 +538,9 @@ func TestBuilderCreateOrFirst_IncrementOrCreateMethodIncrementParametersArePasse
 	// is 2.
 	existing := builderCreateOrFirstSeedIncrementRow(t, query, "bar", 1)
 
-	stepped := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&stepped).IncrementOrCreate(&stepped, map[string]any{"attr": "foo"}, 1, 2, map[string]any{"val": "baz"}))
+	stepped, err := query.Query[builderCreateOrFirstTable]().IncrementOrCreate(map[string]any{"attr": "foo"}, 1, 2, map[string]any{"val": "baz"})
+	require.NoError(t, err)
+	require.NotNil(t, stepped)
 
 	assert.Equal(t, existing.ID, stepped.ID)
 	assert.Equal(t, "foo", stepped.Attr)
@@ -556,8 +568,9 @@ func TestBuilderCreateOrFirst_IncrementOrCreateMethodRetrievesRecordCreatedJustN
 	// "updated_at" = ? where "id" = ?` => count 2, one stored row.
 	armBuilderCreateOrFirstRaceIncrement(t, query)
 
-	found := builderCreateOrFirstRacingTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).IncrementOrCreate(&found, map[string]any{"attr": "foo"}))
+	found, err := query.Query[builderCreateOrFirstRacingTable]().IncrementOrCreate(map[string]any{"attr": "foo"})
+	require.NoError(t, err)
+	require.NotNil(t, found)
 
 	assert.NotZero(t, found.ID, "the re-select must hand back the racing writer's row")
 	assert.Equal(t, "foo", found.Attr)
@@ -584,15 +597,14 @@ func TestBuilderCreateOrFirst_IncrementOrCreateThenSaveWritesTheSteppedState(t *
 
 	existing := builderCreateOrFirstSeedIncrementRow(t, query, "", 1)
 
-	stepped := builderCreateOrFirstTable{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&stepped).IncrementOrCreate(&stepped, map[string]any{"attr": "foo"}, 1, 2, map[string]any{"val": "baz"}))
+	stepped, err := query.Query[builderCreateOrFirstTable]().IncrementOrCreate(map[string]any{"attr": "foo"}, 1, 2, map[string]any{"val": "baz"})
+	require.NoError(t, err)
+	require.NotNil(t, stepped)
 	require.Equal(t, existing.ID, stepped.ID)
 	require.Equal(t, 3, stepped.Count)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
-	require.NoError(t, withContext.WithContext(ctx).Model(&stepped).Save(&stepped))
+	require.NoError(t, query.WithContext(ctx).Query[builderCreateOrFirstTable]().Save(stepped))
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 1, "exactly one follow-up update")

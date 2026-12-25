@@ -169,7 +169,7 @@ func (trsCountry) Relations() map[string]contractsorm.Relation {
 			SecondKey:      "user_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 		},
 		"LatestPostShortcut": contractsorm.HasOneThrough{
 			Related:        &trsPost{},
@@ -178,7 +178,7 @@ func (trsCountry) Relations() map[string]contractsorm.Relation {
 			SecondKey:      "user_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 		"MultiColPost": contractsorm.HasOneThrough{
 			Related:        &trsPost{},
@@ -187,7 +187,7 @@ func (trsCountry) Relations() map[string]contractsorm.Relation {
 			SecondKey:      "user_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "published_at", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
@@ -339,7 +339,7 @@ func TestThroughRead_OfMany_ModelReadsEmitLaravelThroughKey(t *testing.T) {
 		}
 
 		// With a mounted user scope, repeated compilation still emits the alias exactly once.
-		scopedRel, ok := ormBuilderOf(q.Related(&trsCountry{ID: 1}, "LatestPost").ApplyScope("popular", func(q contractsorm.Query) contractsorm.Query {
+		scopedRel, ok := ormBuilderOf(q.Related(&trsCountry{ID: 1}, "LatestPost").ApplyScope("popular", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("views", ">", 5)
 		}))
 		require.True(t, ok)

@@ -94,14 +94,14 @@ func TestSaveManyRelation_NonSlice(t *testing.T) {
 }
 
 // Sanity: *Query satisfies the helper signatures the Orm wrapper relies on, and the
-// contractsorm.Query interface is still satisfied (the new methods don't break that contract).
+// contractsorm.EngineQuery interface is still satisfied (the new methods don't break that contract).
 var _ interface {
 	SaveRelation(parent any, relation string, child any, recorded ...relations.PivotValue) error
 	SaveManyRelation(parent any, relation string, children any, recorded ...relations.PivotValue) error
 	AssociateRelation(parent any, relation string, owner any) error
 	DissociateRelation(parent any, relation string) error
 } = (*OrmBuilder)(nil)
-var _ contractsorm.Query = (*OrmBuilder)(nil)
+var _ contractsorm.EngineQuery = (*OrmBuilder)(nil)
 
 // --- Sync / Toggle / UpdateExistingPivot ----------------------------------
 

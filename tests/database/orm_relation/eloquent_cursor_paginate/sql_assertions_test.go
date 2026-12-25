@@ -11,21 +11,19 @@ import (
 	databasedb "github.com/gradii/framework/database/db"
 )
 
-func enableCursorPaginateQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enableCursorPaginateQueryLog(t *testing.T, tx *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, tx.WithContext(ctx)
 }
 
 func TestEloquentCursorPaginateSQL_SingleColumnKeysetAndZeroCountQueries(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestPost]().FillAndInsert([]map[string]any{
 		{"title": "Post 1"},
 		{"title": "Post 2"},
 		{"title": "Post 3"},
@@ -35,12 +33,11 @@ func TestEloquentCursorPaginateSQL_SingleColumnKeysetAndZeroCountQueries(t *test
 	require.NoError(t, err)
 
 	// Page 1: 1 query with limit <perPage+1> (2+1 = 3), 0 count queries.
-	ctx1, logged1 := enableCursorPaginateQueryLog(t, query)
-	var dest1 []ecpTestPost
-	page1, err := logged1.Model(&ecpTestPost{}).
+	ctx1, logged1 := enableCursorPaginateQueryLog(t, tx)
+	_, page1, err := logged1.Query[ecpTestPost]().
 		Select("id", "title").
 		OrderBy("test_posts.id").
-		CursorPaginate(2, "", &dest1)
+		CursorPaginate(2, "")
 	require.NoError(t, err)
 	require.Len(t, page1.Items, 2)
 	assert.True(t, page1.HasMorePages)
@@ -51,12 +48,11 @@ func TestEloquentCursorPaginateSQL_SingleColumnKeysetAndZeroCountQueries(t *test
 	assert.Equal(t, `select "id", "title" from "test_posts" order by "test_posts"."id" asc limit 3`, logs1[0].Query)
 
 	// Page 2 (forward cursor): 1 query with keyset WHERE ("test_posts"."id" > 2) and limit 3.
-	ctx2, logged2 := enableCursorPaginateQueryLog(t, query)
-	var dest2 []ecpTestPost
-	page2, err := logged2.Model(&ecpTestPost{}).
+	ctx2, logged2 := enableCursorPaginateQueryLog(t, tx)
+	_, page2, err := logged2.Query[ecpTestPost]().
 		Select("id", "title").
 		OrderBy("test_posts.id").
-		CursorPaginate(2, *page1.NextCursor, &dest2)
+		CursorPaginate(2, *page1.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, page2.Items, 2)
 	assert.Equal(t, int64(3), page2.Items[0]["id"])
@@ -68,12 +64,11 @@ func TestEloquentCursorPaginateSQL_SingleColumnKeysetAndZeroCountQueries(t *test
 	assert.Equal(t, `select "id", "title" from "test_posts" where ("test_posts"."id" > 2) order by "test_posts"."id" asc limit 3`, logs2[0].Query)
 
 	// Backward traversal via PreviousCursor: 1 query flipping operator (<) and order direction (desc).
-	ctxBack, loggedBack := enableCursorPaginateQueryLog(t, query)
-	var destBack []ecpTestPost
-	backPage, err := loggedBack.Model(&ecpTestPost{}).
+	ctxBack, loggedBack := enableCursorPaginateQueryLog(t, tx)
+	_, backPage, err := loggedBack.Query[ecpTestPost]().
 		Select("id", "title").
 		OrderBy("test_posts.id").
-		CursorPaginate(2, *page2.PreviousCursor, &destBack)
+		CursorPaginate(2, *page2.PreviousCursor)
 	require.NoError(t, err)
 	require.Len(t, backPage.Items, 2)
 	assert.Equal(t, int64(1), backPage.Items[0]["id"])
@@ -85,10 +80,10 @@ func TestEloquentCursorPaginateSQL_SingleColumnKeysetAndZeroCountQueries(t *test
 }
 
 func TestEloquentCursorPaginateSQL_MultiColumnTupleRangeKeysetWhere(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestPost]().FillAndInsert([]map[string]any{
 		{"title": "U1-P1", "user_id": 10},
 		{"title": "U1-P2", "user_id": 10},
 		{"title": "U2-P3", "user_id": 20},
@@ -98,13 +93,12 @@ func TestEloquentCursorPaginateSQL_MultiColumnTupleRangeKeysetWhere(t *testing.T
 
 	// Mixed-direction multi-column ordering: user_id ASC, id DESC.
 	// Expected row sequence: (10, 2), (10, 1), (20, 4), (20, 3).
-	ctx1, logged1 := enableCursorPaginateQueryLog(t, query)
-	var dest []ecpTestPost
-	p1, err := logged1.Model(&ecpTestPost{}).
+	ctx1, logged1 := enableCursorPaginateQueryLog(t, tx)
+	_, p1, err := logged1.Query[ecpTestPost]().
 		Select("id", "user_id", "title").
 		OrderBy("user_id", "asc").
 		OrderBy("id", "desc").
-		CursorPaginate(1, "", &dest)
+		CursorPaginate(1, "")
 	require.NoError(t, err)
 	require.Len(t, p1.Items, 1)
 	assert.Equal(t, int64(10), p1.Items[0]["user_id"])
@@ -117,13 +111,12 @@ func TestEloquentCursorPaginateSQL_MultiColumnTupleRangeKeysetWhere(t *testing.T
 	assert.Equal(t, `select "id", "user_id", "title" from "test_posts" order by "user_id" asc, "id" desc limit 2`, logs1[0].Query)
 
 	// Page 2 from (user_id=10, id=2): must emit lexicographic range predicate for (user_id > 10) OR (user_id = 10 AND id < 2).
-	ctx2, logged2 := enableCursorPaginateQueryLog(t, query)
-	dest = nil
-	p2, err := logged2.Model(&ecpTestPost{}).
+	ctx2, logged2 := enableCursorPaginateQueryLog(t, tx)
+	_, p2, err := logged2.Query[ecpTestPost]().
 		Select("id", "user_id", "title").
 		OrderBy("user_id", "asc").
 		OrderBy("id", "desc").
-		CursorPaginate(2, *p1.NextCursor, &dest)
+		CursorPaginate(2, *p1.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, p2.Items, 2)
 	assert.Equal(t, int64(1), p2.Items[0]["id"])
@@ -138,24 +131,22 @@ func TestEloquentCursorPaginateSQL_MultiColumnTupleRangeKeysetWhere(t *testing.T
 	)
 
 	// Backward from p3 (previous cursor at user_id=20, id=3 -> flips to user_id < 20 or (user_id = 20 and id > 3) ordered user_id desc, id asc).
-	dest = nil
-	p3, err := cloneRelationQuery(t, query).Model(&ecpTestPost{}).
+	_, p3, err := tx.Query[ecpTestPost]().
 		Select("id", "user_id", "title").
 		OrderBy("user_id", "asc").
 		OrderBy("id", "desc").
-		CursorPaginate(2, *p2.NextCursor, &dest)
+		CursorPaginate(2, *p2.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, p3.Items, 1)
 	assert.Equal(t, int64(3), p3.Items[0]["id"])
 	require.NotNil(t, p3.PreviousCursor)
 
-	ctxBack, loggedBack := enableCursorPaginateQueryLog(t, query)
-	dest = nil
-	backFromP3, err := loggedBack.Model(&ecpTestPost{}).
+	ctxBack, loggedBack := enableCursorPaginateQueryLog(t, tx)
+	_, backFromP3, err := loggedBack.Query[ecpTestPost]().
 		Select("id", "user_id", "title").
 		OrderBy("user_id", "asc").
 		OrderBy("id", "desc").
-		CursorPaginate(2, *p3.PreviousCursor, &dest)
+		CursorPaginate(2, *p3.PreviousCursor)
 	require.NoError(t, err)
 	require.Len(t, backFromP3.Items, 2)
 	assert.Equal(t, int64(1), backFromP3.Items[0]["id"])
@@ -170,10 +161,10 @@ func TestEloquentCursorPaginateSQL_MultiColumnTupleRangeKeysetWhere(t *testing.T
 }
 
 func TestEloquentCursorPaginateSQL_AliasedOrderByResolvesUnderlyingColumnInWhere(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentCursorPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentCursorPaginateSchema(t, tx)
 
-	_, err := cloneRelationQuery(t, query).Model(&ecpTestUser{}).FillAndInsert([]map[string]any{
+	_, err := tx.Query[ecpTestUser]().FillAndInsert([]map[string]any{
 		{"name": "u1"},
 		{"name": "u2"},
 		{"name": "u3"},
@@ -182,12 +173,11 @@ func TestEloquentCursorPaginateSQL_AliasedOrderByResolvesUnderlyingColumnInWhere
 	require.NoError(t, err)
 
 	cursorAfter2 := encodeTestCursor(t, "user_id", 2, true)
-	ctxForward, loggedForward := enableCursorPaginateQueryLog(t, query)
-	var dest []map[string]any
-	forwardPage, err := loggedForward.Model(&ecpTestUser{}).
+	ctxForward, loggedForward := enableCursorPaginateQueryLog(t, tx)
+	_, forwardPage, err := loggedForward.Query[ecpTestUser]().
 		Select("id as user_id").
 		OrderBy("user_id").
-		CursorPaginate(2, cursorAfter2, &dest)
+		CursorPaginate(2, cursorAfter2)
 	require.NoError(t, err)
 	require.Len(t, forwardPage.Items, 2)
 	assert.Equal(t, int64(3), forwardPage.Items[0]["user_id"])
@@ -203,12 +193,11 @@ func TestEloquentCursorPaginateSQL_AliasedOrderByResolvesUnderlyingColumnInWhere
 		"aliased OrderBy column must resolve back to underlying column in keyset WHERE",
 	)
 
-	ctxBackward, loggedBackward := enableCursorPaginateQueryLog(t, query)
-	dest = nil
-	backwardPage, err := loggedBackward.Model(&ecpTestUser{}).
+	ctxBackward, loggedBackward := enableCursorPaginateQueryLog(t, tx)
+	_, backwardPage, err := loggedBackward.Query[ecpTestUser]().
 		Select("id as user_id").
 		OrderBy("user_id").
-		CursorPaginate(2, *forwardPage.PreviousCursor, &dest)
+		CursorPaginate(2, *forwardPage.PreviousCursor)
 	require.NoError(t, err)
 	require.Len(t, backwardPage.Items, 2)
 	assert.Equal(t, int64(1), backwardPage.Items[0]["user_id"])

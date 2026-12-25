@@ -24,7 +24,7 @@ func newRelQuery(t *testing.T) *OrmBuilder {
 	return newDialectQuery(context.Background(), nil, contractsdatabase.Config{}, db, nil, nil, nil, nil, nil)
 }
 
-func toQuery(q contractsorm.Query) *OrmBuilder {
+func toQuery(q contractsorm.EngineQuery) *OrmBuilder {
 	return q.(*OrmBuilder)
 }
 
@@ -64,7 +64,7 @@ func TestHasQueueing(t *testing.T) {
 
 func TestHasWithCallbackOpAndCount(t *testing.T) {
 	q := newRelQuery(t)
-	cb := contractsorm.RelationCallback(func(query contractsorm.Query) contractsorm.Query { return query })
+	cb := contractsorm.RelationCallback(func(query contractsorm.EngineQuery) contractsorm.EngineQuery { return query })
 	got := toQuery(q.Has("Books", cb, ">", 3))
 	assert.Len(t, queuedRelations(got), 1)
 	rel := queuedRelations(got)[0]
@@ -96,17 +96,17 @@ func TestOrDoesntHaveQueueing(t *testing.T) {
 }
 
 func TestWhereHasFamilyQueueing(t *testing.T) {
-	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q })
+	cb := contractsorm.RelationCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q })
 	tests := []struct {
 		name        string
-		invoke      func(*OrmBuilder) contractsorm.Query
+		invoke      func(*OrmBuilder) contractsorm.EngineQuery
 		conjunction string
 		operator    string
 	}{
-		{"WhereHas", func(q *OrmBuilder) contractsorm.Query { return q.WhereHas("Books", cb) }, "and", ">="},
-		{"OrWhereHas", func(q *OrmBuilder) contractsorm.Query { return q.OrWhereHas("Books", cb) }, "or", ">="},
-		{"WhereDoesntHave", func(q *OrmBuilder) contractsorm.Query { return q.WhereDoesntHave("Books", cb) }, "and", "<"},
-		{"OrWhereDoesntHave", func(q *OrmBuilder) contractsorm.Query { return q.OrWhereDoesntHave("Books", cb) }, "or", "<"},
+		{"WhereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHas("Books", cb) }, "and", ">="},
+		{"OrWhereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.OrWhereHas("Books", cb) }, "or", ">="},
+		{"WhereDoesntHave", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereDoesntHave("Books", cb) }, "and", "<"},
+		{"OrWhereDoesntHave", func(q *OrmBuilder) contractsorm.EngineQuery { return q.OrWhereDoesntHave("Books", cb) }, "or", "<"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,20 +151,20 @@ func TestHasMorphAutoDiscoveryQueueing(t *testing.T) {
 }
 
 func TestMorphFamilyQueueing(t *testing.T) {
-	mcb := contractsorm.MorphRelationCallback(func(q contractsorm.Query, _ string) contractsorm.Query { return q })
+	mcb := contractsorm.MorphRelationCallback(func(q contractsorm.EngineQuery, _ string) contractsorm.EngineQuery { return q })
 	tests := []struct {
 		name        string
-		invoke      func(*OrmBuilder) contractsorm.Query
+		invoke      func(*OrmBuilder) contractsorm.EngineQuery
 		conjunction string
 		operator    string
 	}{
-		{"OrHasMorph", func(q *OrmBuilder) contractsorm.Query { return q.OrHasMorph("X", []any{&relUser{}}) }, "or", ">="},
-		{"DoesntHaveMorph", func(q *OrmBuilder) contractsorm.Query { return q.DoesntHaveMorph("X", []any{&relUser{}}) }, "and", "<"},
-		{"OrDoesntHaveMorph", func(q *OrmBuilder) contractsorm.Query { return q.OrDoesntHaveMorph("X", []any{&relUser{}}) }, "or", "<"},
-		{"WhereHasMorph", func(q *OrmBuilder) contractsorm.Query { return q.WhereHasMorph("X", []any{&relUser{}}, mcb) }, "and", ">="},
-		{"OrWhereHasMorph", func(q *OrmBuilder) contractsorm.Query { return q.OrWhereHasMorph("X", []any{&relUser{}}, mcb) }, "or", ">="},
-		{"WhereDoesntHaveMorph", func(q *OrmBuilder) contractsorm.Query { return q.WhereDoesntHaveMorph("X", []any{&relUser{}}) }, "and", "<"},
-		{"OrWhereDoesntHaveMorph", func(q *OrmBuilder) contractsorm.Query { return q.OrWhereDoesntHaveMorph("X", []any{&relUser{}}) }, "or", "<"},
+		{"OrHasMorph", func(q *OrmBuilder) contractsorm.EngineQuery { return q.OrHasMorph("X", []any{&relUser{}}) }, "or", ">="},
+		{"DoesntHaveMorph", func(q *OrmBuilder) contractsorm.EngineQuery { return q.DoesntHaveMorph("X", []any{&relUser{}}) }, "and", "<"},
+		{"OrDoesntHaveMorph", func(q *OrmBuilder) contractsorm.EngineQuery { return q.OrDoesntHaveMorph("X", []any{&relUser{}}) }, "or", "<"},
+		{"WhereHasMorph", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHasMorph("X", []any{&relUser{}}, mcb) }, "and", ">="},
+		{"OrWhereHasMorph", func(q *OrmBuilder) contractsorm.EngineQuery { return q.OrWhereHasMorph("X", []any{&relUser{}}, mcb) }, "or", ">="},
+		{"WhereDoesntHaveMorph", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereDoesntHaveMorph("X", []any{&relUser{}}) }, "and", "<"},
+		{"OrWhereDoesntHaveMorph", func(q *OrmBuilder) contractsorm.EngineQuery { return q.OrWhereDoesntHaveMorph("X", []any{&relUser{}}) }, "or", "<"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -240,7 +240,7 @@ func TestWithAggregateInvalidArg(t *testing.T) {
 
 func TestWithCountStringAndStruct(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
-	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "admin") })
+	cb := contractsorm.RelationCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("name", "admin") })
 	got := toQuery(q.WithCount("Books", contractsorm.RelationCount{Name: "Roles", Alias: "rcount", Callback: cb}))
 	assert.NoError(t, got.err())
 	assert.Len(t, got.query.State().Columns, 3)
@@ -345,7 +345,7 @@ func TestWithOnly(t *testing.T) {
 // --- Pure helpers ---------------------------------------------------------
 
 func TestParseRelationArgsAllShapes(t *testing.T) {
-	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q })
+	cb := contractsorm.RelationCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q })
 	cases := []struct {
 		name  string
 		args  []any
@@ -355,7 +355,7 @@ func TestParseRelationArgsAllShapes(t *testing.T) {
 	}{
 		{"empty", nil, ">=", 1, false},
 		{"callback", []any{cb}, ">=", 1, true},
-		{"callback as func", []any{func(q contractsorm.Query) contractsorm.Query { return q }}, ">=", 1, true},
+		{"callback as func", []any{func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q }}, ">=", 1, true},
 		{"op only", []any{">"}, ">", 1, false},
 		{"op + count", []any{">", 5}, ">", 5, false},
 		{"int64 count", []any{int64(2)}, ">=", 2, false},
@@ -379,8 +379,8 @@ func TestParseRelationArgsInvalid(t *testing.T) {
 }
 
 func TestParseMorphRelationArgs(t *testing.T) {
-	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q })
-	mcb := contractsorm.MorphRelationCallback(func(q contractsorm.Query, _ string) contractsorm.Query { return q })
+	cb := contractsorm.RelationCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q })
+	mcb := contractsorm.MorphRelationCallback(func(q contractsorm.EngineQuery, _ string) contractsorm.EngineQuery { return q })
 
 	gotCb, gotMcb, op, count, err := parseMorphRelationArgs([]any{cb, ">", 3})
 	assert.NoError(t, err)
@@ -394,12 +394,12 @@ func TestParseMorphRelationArgs(t *testing.T) {
 	assert.Nil(t, gotCb)
 	assert.NotNil(t, gotMcb)
 
-	gotCb, gotMcb, _, _, err = parseMorphRelationArgs([]any{func(q contractsorm.Query, _ string) contractsorm.Query { return q }})
+	gotCb, gotMcb, _, _, err = parseMorphRelationArgs([]any{func(q contractsorm.EngineQuery, _ string) contractsorm.EngineQuery { return q }})
 	assert.NoError(t, err)
 	assert.Nil(t, gotCb)
 	assert.NotNil(t, gotMcb)
 
-	gotCb, _, _, _, err = parseMorphRelationArgs([]any{func(q contractsorm.Query) contractsorm.Query { return q }})
+	gotCb, _, _, _, err = parseMorphRelationArgs([]any{func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q }})
 	assert.NoError(t, err)
 	assert.NotNil(t, gotCb)
 
@@ -594,21 +594,21 @@ func registerQrMorphTypes(t *testing.T) {
 func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 	registerQrMorphTypes(t)
 
-	orGroupedCb := func(q contractsorm.Query) contractsorm.Query {
+	orGroupedCb := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Where("title", "alpha").OrWhere("title", "beta")
 	}
 
 	cases := []struct {
 		name     string
 		table    string
-		build    func(contractsorm.Query) contractsorm.Query
+		build    func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		sql      string
 		bindings []any
 	}{
 		{
 			name:  "Has morph.baz across multiple morph types",
 			table: `from "qr_parents"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Has("Morph.Baz")
 			},
 			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id"))))`,
@@ -617,7 +617,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "Has morph.baz.bam across multiple morph types",
 			table: `from "qr_parents"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Has("Morph.Baz.Bam")
 			},
 			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id" and exists (select * from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id")))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id" and exists (select * from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id")))))`,
@@ -626,7 +626,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "Has morph.baz >= 2 across multiple morph types without slice mutation bug",
 			table: `from "qr_parents"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Has("Morph.Baz", ">=", 2)
 			},
 			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and (select count(*) from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id") >= 2)) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and (select count(*) from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id") >= 2)))`,
@@ -635,7 +635,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "Has morph.baz.bam >= 2 across multiple morph types",
 			table: `from "qr_parents"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Has("Morph.Baz.Bam", ">=", 2)
 			},
 			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id" and (select count(*) from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id") >= 2))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id" and (select count(*) from "qr_bams" where "qr_bazs"."id" = "qr_bams"."baz_id") >= 2))))`,
@@ -644,7 +644,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "DoesntHave morph.baz negates outer morph alternatives and keeps null fallback",
 			table: `from "qr_parents"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.DoesntHave("Morph.Baz")
 			},
 			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and not exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_parents"."morph_type" = ? and not exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id"))) or "qr_parents"."morph_type" is null)`,
@@ -653,7 +653,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "Has foo.morph auto-discovers morph types on intermediate model",
 			table: `from "qr_foos"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Has("Foo.Morph")
 			},
 			sql:      `select * from "qr_parents" where exists (select * from "qr_foos" where "qr_parents"."foo_id" = "qr_foos"."id" and (("qr_foos"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_foos"."morph_id" = "qr_type_as"."id")) or ("qr_foos"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_foos"."morph_id" = "qr_type_bs"."id"))))`,
@@ -662,7 +662,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "DoesntHave foo.morph.baz negates outer foo while keeping inner morph positive",
 			table: `from "qr_foos"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.DoesntHave("Foo.Morph.Baz")
 			},
 			sql:      `select * from "qr_parents" where not exists (select * from "qr_foos" where "qr_parents"."foo_id" = "qr_foos"."id" and (("qr_foos"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_foos"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_foos"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_foos"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id")))))`,
@@ -671,7 +671,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "WhereHas morph.baz groups OrWhere inside leaf callback per morph type",
 			table: `from "qr_parents"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WhereHas("Morph.Baz", orGroupedCb)
 			},
 			sql:      `select * from "qr_parents" where (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id" and ("title" = ? or "title" = ?)))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id" and ("title" = ? or "title" = ?)))))`,
@@ -680,7 +680,7 @@ func TestHasNested_MorphToDottedChainsAcrossMultipleMorphTypes(t *testing.T) {
 		{
 			name:  "OrHas morph.baz preserves outer or conjunction",
 			table: `from "qr_parents"`,
-			build: func(q contractsorm.Query) contractsorm.Query {
+			build: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("id", 7).OrHas("Morph.Baz")
 			},
 			sql:      `select * from "qr_parents" where "id" = ? or (("qr_parents"."morph_type" = ? and exists (select * from "qr_type_as" where "qr_parents"."morph_id" = "qr_type_as"."id" and exists (select * from "qr_bazs" where "qr_type_as"."id" = "qr_bazs"."type_a_id"))) or ("qr_parents"."morph_type" = ? and exists (select * from "qr_type_bs" where "qr_parents"."morph_id" = "qr_type_bs"."id" and exists (select * from "qr_bazs" where "qr_type_bs"."id" = "qr_bazs"."type_b_id"))))`,

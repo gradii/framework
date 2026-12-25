@@ -269,7 +269,7 @@ func (s *MigratorSuite) TestReset() {
 				})
 				s.mockRepository.EXPECT().GetMigrationsByStep(1).Return([]migration.File{{Migration: testMigration.Signature()}}, nil).Once()
 
-				mockOrm := mocksorm.NewOrm(s.T())
+				mockOrm := mocksorm.NewEngine(s.T())
 				s.mockRunDown(mockOrm, previousConnection, testMigration.Signature(), "users", nil)
 			},
 		},
@@ -316,7 +316,7 @@ func (s *MigratorSuite) TestRollback() {
 				})
 				s.mockRepository.EXPECT().GetMigrationsByStep(1).Return([]migration.File{{Migration: testMigration.Signature()}}, nil).Once()
 
-				mockOrm := mocksorm.NewOrm(s.T())
+				mockOrm := mocksorm.NewEngine(s.T())
 				s.mockRunDown(mockOrm, previousConnection, testMigration.Signature(), "users", nil)
 			},
 		},
@@ -340,7 +340,7 @@ func (s *MigratorSuite) TestRollback() {
 				})
 				s.mockRepository.EXPECT().GetMigrationsByStep(1).Return([]migration.File{{Migration: testMigration.Signature()}}, nil).Once()
 
-				mockOrm := mocksorm.NewOrm(s.T())
+				mockOrm := mocksorm.NewEngine(s.T())
 				s.mockRunDown(mockOrm, previousConnection, testMigration.Signature(), "users", assert.AnError)
 			},
 			expectErr: assert.AnError.Error(),
@@ -398,7 +398,7 @@ func (s *MigratorSuite) TestRun() {
 					testConnectionMigration,
 				}).Once()
 
-				mockOrm := mocksorm.NewOrm(s.T())
+				mockOrm := mocksorm.NewEngine(s.T())
 				s.mockRunUp(mockOrm, previousConnection, testMigration.Signature(), "users", 1, nil)
 			},
 		},
@@ -415,7 +415,7 @@ func (s *MigratorSuite) TestRun() {
 				}).Once()
 				s.mockRepository.EXPECT().GetNextBatchNumber().Return(1, nil).Once()
 
-				mockOrm := mocksorm.NewOrm(s.T())
+				mockOrm := mocksorm.NewEngine(s.T())
 				s.mockRunUp(mockOrm, previousConnection, testMigration.Signature(), "users", 1, assert.AnError)
 			},
 			expectError: assert.AnError.Error(),
@@ -464,11 +464,11 @@ func (s *MigratorSuite) TestRunDown() {
 		testErrorMigration      = NewTestErrorMigration()
 		testConnectionMigration = NewTestConnectionMigration(s.mockSchema)
 
-		mockOrm *mocksorm.Orm
+		mockOrm *mocksorm.Engine
 	)
 
 	beforeEach := func() {
-		mockOrm = mocksorm.NewOrm(s.T())
+		mockOrm = mocksorm.NewEngine(s.T())
 	}
 
 	tests := []struct {
@@ -496,12 +496,12 @@ func (s *MigratorSuite) TestRunDown() {
 			migration: testErrorMigration,
 			setup: func() {
 				s.mockSchema.EXPECT().GetConnection().Return(previousConnection).Once()
-				s.mockSchema.EXPECT().Orm().Return(mockOrm).Times(4)
+				s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(4)
 
-				mockQuery := mocksorm.NewQuery(s.T())
-				mockOrm.EXPECT().Query().Return(mockQuery).Once()
+				mockQuery := mocksorm.NewEngineQuery(s.T())
+				mockOrm.EXPECT().NewQuery().Return(mockQuery).Once()
 
-				mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.Query) error) error {
+				mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.EngineQuery) error) error {
 					mockOrm.EXPECT().SetQuery(mockQuery).Once()
 					s.mockSchema.EXPECT().SetConnection(previousConnection).Once()
 					mockOrm.EXPECT().SetQuery(mockQuery).Once()
@@ -545,7 +545,7 @@ func (s *MigratorSuite) TestRunPending() {
 			},
 			setup: func() {
 				previousConnection := "postgres"
-				mockOrm := mocksorm.NewOrm(s.T())
+				mockOrm := mocksorm.NewEngine(s.T())
 
 				s.mockRepository.EXPECT().GetNextBatchNumber().Return(1, nil).Once()
 				s.mockRunUp(mockOrm, previousConnection, testMigration.Signature(), "users", 1, nil)
@@ -573,7 +573,7 @@ func (s *MigratorSuite) TestRunPending() {
 			},
 			setup: func() {
 				previousConnection := "postgres"
-				mockOrm := mocksorm.NewOrm(s.T())
+				mockOrm := mocksorm.NewEngine(s.T())
 
 				s.mockRepository.EXPECT().GetNextBatchNumber().Return(1, nil).Once()
 				s.mockRunUp(mockOrm, previousConnection, testMigration.Signature(), "users", 1, assert.AnError)
@@ -604,11 +604,11 @@ func (s *MigratorSuite) TestRunUp() {
 		testErrorMigration      = NewTestErrorMigration()
 		testConnectionMigration = NewTestConnectionMigration(s.mockSchema)
 
-		mockOrm *mocksorm.Orm
+		mockOrm *mocksorm.Engine
 	)
 
 	beforeEach := func() {
-		mockOrm = mocksorm.NewOrm(s.T())
+		mockOrm = mocksorm.NewEngine(s.T())
 	}
 
 	tests := []struct {
@@ -636,12 +636,12 @@ func (s *MigratorSuite) TestRunUp() {
 			migration: testErrorMigration,
 			setup: func() {
 				s.mockSchema.EXPECT().GetConnection().Return(previousConnection).Once()
-				s.mockSchema.EXPECT().Orm().Return(mockOrm).Times(4)
+				s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(4)
 
-				mockQuery := mocksorm.NewQuery(s.T())
-				mockOrm.EXPECT().Query().Return(mockQuery).Once()
+				mockQuery := mocksorm.NewEngineQuery(s.T())
+				mockOrm.EXPECT().NewQuery().Return(mockQuery).Once()
 
-				mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.Query) error) error {
+				mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.EngineQuery) error) error {
 					mockOrm.EXPECT().SetQuery(mockQuery).Once()
 					s.mockSchema.EXPECT().SetConnection(previousConnection).Once()
 					mockOrm.EXPECT().SetQuery(mockQuery).Once()
@@ -759,22 +759,22 @@ func (s *MigratorSuite) TestStatus() {
 }
 
 func (s *MigratorSuite) mockRunDown(
-	mockOrm *mocksorm.Orm,
+	mockOrm *mocksorm.Engine,
 	previousConnection, migrationSignature, table string,
 	err error,
 ) {
 	s.mockSchema.EXPECT().GetConnection().Return(previousConnection).Once()
-	s.mockSchema.EXPECT().Orm().Return(mockOrm).Times(5)
+	s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(5)
 
-	mockQuery := mocksorm.NewQuery(s.T())
-	mockOrm.EXPECT().Query().Return(mockQuery).Once()
+	mockQuery := mocksorm.NewEngineQuery(s.T())
+	mockOrm.EXPECT().NewQuery().Return(mockQuery).Once()
 
 	testConnectionMigration := &TestConnectionMigration{}
 	if testConnectionMigration.Signature() == migrationSignature {
 		s.mockSchema.EXPECT().SetConnection(testConnectionMigration.Connection()).Once()
 	}
 
-	mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.Query) error) error {
+	mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.EngineQuery) error) error {
 		mockOrm.EXPECT().SetQuery(mockQuery).Once()
 		s.mockSchema.EXPECT().DropIfExists(table).Return(nil).Once()
 		s.mockSchema.EXPECT().SetConnection(previousConnection).Twice()
@@ -786,23 +786,23 @@ func (s *MigratorSuite) mockRunDown(
 }
 
 func (s *MigratorSuite) mockRunUp(
-	mockOrm *mocksorm.Orm,
+	mockOrm *mocksorm.Engine,
 	previousConnection, migrationSignature, table string,
 	batch int,
 	err error,
 ) {
 	s.mockSchema.EXPECT().GetConnection().Return(previousConnection).Once()
-	s.mockSchema.EXPECT().Orm().Return(mockOrm).Times(5)
+	s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(5)
 
-	mockQuery := mocksorm.NewQuery(s.T())
-	mockOrm.EXPECT().Query().Return(mockQuery).Once()
+	mockQuery := mocksorm.NewEngineQuery(s.T())
+	mockOrm.EXPECT().NewQuery().Return(mockQuery).Once()
 
 	testConnectionMigration := &TestConnectionMigration{}
 	if testConnectionMigration.Signature() == migrationSignature {
 		s.mockSchema.EXPECT().SetConnection(testConnectionMigration.Connection()).Once()
 	}
 
-	mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.Query) error) error {
+	mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.EngineQuery) error) error {
 		mockOrm.EXPECT().SetQuery(mockQuery).Once()
 		s.mockSchema.EXPECT().Create(table, mock.Anything).Return(nil).Once()
 		s.mockSchema.EXPECT().SetConnection(previousConnection).Twice()

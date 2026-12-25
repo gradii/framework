@@ -11,8 +11,13 @@ import (
 	"github.com/gradii/framework/contracts/database/driver"
 	"github.com/gradii/framework/contracts/database/schema"
 	querybuilder "github.com/gradii/framework/database/query"
+	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/str"
 )
+
+type showCommandConnectionChecker interface {
+	HasConnection() bool
+}
 
 type ShowCommand struct {
 	config config.Config
@@ -76,8 +81,21 @@ func (r *ShowCommand) Handle(ctx console.Context) error {
 		return nil
 	}
 
+	if r.schema == nil {
+		ctx.Error(errors.DatabaseConnectionIsNil.Error())
+		return nil
+	}
 	r.schema = r.schema.Connection(ctx.Option("database"))
-	dbConfig := r.schema.Orm().Config()
+	if r.schema == nil {
+		ctx.Error(errors.DatabaseConnectionIsNil.Error())
+		return nil
+	}
+	schemaOrm := r.schema.Orm()
+	if schemaOrm == nil {
+		ctx.Error(errors.DatabaseConnectionIsNil.Error())
+		return nil
+	}
+	dbConfig := schemaOrm.Config()
 	info := databaseInfo{
 		Database: dbConfig.Database,
 		Host:     dbConfig.Host,
@@ -90,6 +108,10 @@ func (r *ShowCommand) Handle(ctx console.Context) error {
 	db, err := r.schema.Orm().DB()
 	if err != nil {
 		ctx.Error(err.Error())
+		return nil
+	}
+	if db == nil {
+		ctx.Error(errors.DatabaseConnectionIsNil.Error())
 		return nil
 	}
 	info.OpenConnections = db.Stats().OpenConnections
@@ -145,7 +167,21 @@ func (r *ShowCommand) display(ctx console.Context, info databaseInfo) {
 				// disabled (Connection::withoutTablePrefix) and addresses that catalog name
 				// verbatim; an expression is rendered as given and never prefixed, so passing the
 				// name this way reproduces that without having to guess whether to strip.
-				count, err := r.schema.Orm().Query().Table(querybuilder.Raw(info.Views[i].Name)).Count()
+				dbConn := r.schema.DB()
+				if dbConn == nil {
+					ctx.Error(errors.DatabaseConnectionIsNil.Error())
+					return
+				}
+				if checker, ok := dbConn.(showCommandConnectionChecker); ok && !checker.HasConnection() {
+					ctx.Error(errors.DatabaseConnectionIsNil.Error())
+					return
+				}
+				query := dbConn.Query()
+				if query == nil {
+					ctx.Error(errors.DatabaseConnectionIsNil.Error())
+					return
+				}
+				count, err := query.From(querybuilder.Raw(info.Views[i].Name)).Count()
 				if err != nil {
 					ctx.Error(err.Error())
 					return

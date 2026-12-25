@@ -7,13 +7,13 @@ import (
 	querybuilder "github.com/gradii/framework/database/query"
 )
 
-// queryPivotQuery adapts a contractsorm.Query to the PivotQuery interface so OnPivotQuery
+// queryPivotQuery adapts a contractsorm.EngineQuery to the PivotQuery interface so OnPivotQuery
 // callbacks can be threaded through builder-level reads (e.g. OrmBuilder.Related). Each Where* call
 // is rewritten with the pivot table qualifier before being appended to the underlying OrmBuilder.
 // All clauses go through the structured where methods, so the grammar renders its own keywords and
 // OrmBuilder adapts subquery values cleanly.
 type queryPivotQuery struct {
-	q         contractsorm.Query
+	q         contractsorm.EngineQuery
 	tableName string
 	// bare replays the caller's column WITHOUT the pivot-table qualifier - the shape Laravel's
 	// newPivotQuery uses when it replays the recorded pivot wheres raw (`$query->where(...$arguments)`,
@@ -36,7 +36,7 @@ func (p *queryPivotQuery) pivotColumn(column string) string {
 	return p.tableName + "." + column
 }
 
-func newQueryPivotQuery(_ querybuilder.Grammar, q contractsorm.Query, tableName string) *queryPivotQuery {
+func newQueryPivotQuery(_ querybuilder.Grammar, q contractsorm.EngineQuery, tableName string) *queryPivotQuery {
 	return &queryPivotQuery{q: q, tableName: tableName}
 }
 
@@ -46,7 +46,7 @@ func newQueryPivotQuery(_ querybuilder.Grammar, q contractsorm.Query, tableName 
 // executed, /tmp/c27_pivot_qualification_probe.php U3/D4/S3/T3:
 // `... where "role" = ? ...` (cf. the relation read E3, where the same clause reads
 // `"c27_post_tag"."role" = ?`).
-func newBareQueryPivotQuery(_ querybuilder.Grammar, q contractsorm.Query, tableName string) *queryPivotQuery {
+func newBareQueryPivotQuery(_ querybuilder.Grammar, q contractsorm.EngineQuery, tableName string) *queryPivotQuery {
 	return &queryPivotQuery{q: q, tableName: tableName, bare: true}
 }
 
@@ -84,7 +84,7 @@ func (p *queryPivotQuery) WhereNotNull(column string) contractsorm.PivotQuery {
 // applyOnPivotQueryToQuery threads the descriptor's OnPivotQuery callback through q, the
 // builder-level read path used by Query.Related's many-to-many read and the eager loader's
 // compiled pivot reads. No-op if the callback is nil.
-func applyOnPivotQueryToQuery(grammar querybuilder.Grammar, q contractsorm.Query, desc *relationDescriptor) contractsorm.Query {
+func applyOnPivotQueryToQuery(grammar querybuilder.Grammar, q contractsorm.EngineQuery, desc *relationDescriptor) contractsorm.EngineQuery {
 	if desc.OnPivotQuery == nil {
 		return q
 	}
@@ -96,7 +96,7 @@ func applyOnPivotQueryToQuery(grammar querybuilder.Grammar, q contractsorm.Query
 // applyOnPivotQueryToQueryBare is applyOnPivotQueryToQuery for the pivot-row primitives: the scope
 // replays with the raw column (newBareQueryPivotQuery), matching Laravel's newPivotQuery
 // (InteractsWithPivotTable.php:682). The relation read path keeps the qualified form.
-func applyOnPivotQueryToQueryBare(grammar querybuilder.Grammar, q contractsorm.Query, desc *relationDescriptor) contractsorm.Query {
+func applyOnPivotQueryToQueryBare(grammar querybuilder.Grammar, q contractsorm.EngineQuery, desc *relationDescriptor) contractsorm.EngineQuery {
 	if desc.OnPivotQuery == nil {
 		return q
 	}

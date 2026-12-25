@@ -108,9 +108,9 @@ func (ewhUser) Relations() map[string]contractsorm.Relation {
 			Related:    &ewhPost{},
 			ForeignKey: "user_id",
 			// Mirrors `protected $withCount = ['comments'];` on Post in the corpus.
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ewhPost](func(q contractsorm.Query[ewhPost]) contractsorm.Query[ewhPost] {
 				return q.WithCount("Comments")
-			},
+			}),
 		},
 	}
 }
@@ -126,15 +126,15 @@ func init() {
 // ewhSetup mirrors EloquentWhereHasTest::afterRefreshingDatabase(): creates the four tables and
 // seeds user 1 (public post -> comment 1, text 'test') and user 2 (non-public post -> comment 2,
 // text 'test2') using the corpus's associate() + save() flow.
-func ewhSetup(t *testing.T) (contractsorm.Query, contractsdb.DB) {
+func ewhSetup(t *testing.T) (*contractsorm.Tx, contractsdb.DB) {
 	t.Helper()
 
 	morphmap.Register(map[string]any{
 		eloquentWhereHasPostMorphClass: &ewhPost{},
 	})
 
-	query, db := newRelationQueryAndDB(t)
-	runRelationSchema(t, query,
+	tx, db := newRelationQueryAndDB(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement)`,
 		`create table posts (id integer primary key autoincrement, user_id integer not null, public boolean not null)`,
 		`create table texts (id integer primary key autoincrement, post_id integer not null, content text not null)`,
@@ -142,33 +142,33 @@ func ewhSetup(t *testing.T) (contractsorm.Query, contractsdb.DB) {
 	)
 
 	user1 := ewhUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user1))
+	require.NoError(t, tx.Query[ewhUser]().Create(&user1))
 	post1 := ewhPost{Public: true}
-	require.NoError(t, cloneRelationQuery(t, query).WithZero("public").Related(&post1, "User").(contractsorm.BelongsToRelation).Associate(&user1))
+	require.NoError(t, tx.BelongsTo[ewhUser](&post1, "User").WithZero("public").Associate(&user1))
 	comment1 := ewhComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment1, "Commentable").(contractsorm.MorphToRelation).Associate(&post1))
+	require.NoError(t, tx.MorphTo[ewhPost](&comment1, "Commentable").Associate(&post1))
 	text1 := ewhText{Content: "test"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&text1, "Post").(contractsorm.BelongsToRelation).Associate(&post1))
+	require.NoError(t, tx.BelongsTo[ewhPost](&text1, "Post").Associate(&post1))
 
 	user2 := ewhUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user2))
+	require.NoError(t, tx.Query[ewhUser]().Create(&user2))
 	post2 := ewhPost{Public: false}
 	// Create with WithZero("public") after setting user_id so SQLite's NOT NULL `public` column
 	// receives explicit false (0).
 	post2.UserID = user2.ID
-	require.NoError(t, cloneRelationQuery(t, query).WithZero("public").Save(&post2))
+	require.NoError(t, tx.Query[ewhPost]().WithZero("public").Save(&post2))
 	comment2 := ewhComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment2, "Commentable").(contractsorm.MorphToRelation).Associate(&post2))
+	require.NoError(t, tx.MorphTo[ewhPost](&comment2, "Commentable").Associate(&post2))
 	text2 := ewhText{Content: "test2"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&text2, "Post").(contractsorm.BelongsToRelation).Associate(&post2))
+	require.NoError(t, tx.BelongsTo[ewhPost](&text2, "Post").Associate(&post2))
 
-	return query, db
+	return tx, db
 }
 
 type ewhCallbackCase struct {
 	name             string
 	callbackEloquent contractsorm.RelationCallback
-	callbackQuery    func(contractsorm.Query) func(*databasequery.Builder) *databasequery.Builder
+	callbackQuery    func(*contractsorm.Tx) func(*databasequery.Builder) *databasequery.Builder
 }
 
 // ewhDataProviderWhereRelationCallback ports EloquentWhereHasTest::dataProviderWhereRelationCallback().
@@ -176,11 +176,11 @@ func ewhDataProviderWhereRelationCallback() []ewhCallbackCase {
 	makeCase := func(name string, value bool) ewhCallbackCase {
 		return ewhCallbackCase{
 			name: name,
-			callbackEloquent: func(builder contractsorm.Query) contractsorm.Query {
+			callbackEloquent: contractsorm.Rel[ewhPost](func(builder contractsorm.Query[ewhPost]) contractsorm.Query[ewhPost] {
 				return builder.SelectRaw("id").Where("public", value)
-			},
-			callbackQuery: func(ormQuery contractsorm.Query) func(*databasequery.Builder) *databasequery.Builder {
-				hasMany := ormQuery.Related(&ewhUser{}, "Posts").(contractsorm.HasManyRelation)
+			}),
+			callbackQuery: func(tx *contractsorm.Tx) func(*databasequery.Builder) *databasequery.Builder {
+				hasMany := tx.HasMany[ewhPost](&ewhUser{}, "Posts")
 				parentKey := hasMany.GetQualifiedParentKeyName()
 				foreignKey := hasMany.GetQualifiedForeignKeyName()
 
@@ -225,20 +225,23 @@ func ewhCommentIDs(comments []ewhComment) []uint64 {
 func TestEloquentWhereHas_WhereRelationCallback(t *testing.T) {
 	for _, tc := range ewhDataProviderWhereRelationCallback() {
 		t.Run(tc.name, func(t *testing.T) {
-			query, db := ewhSetup(t)
+			tx, db := ewhSetup(t)
 
-			userWhereRelation := cloneRelationQuery(t, query).Model(&ewhUser{}).WhereRelation("Posts", tc.callbackEloquent)
-			userWhereHas := cloneRelationQuery(t, query).Model(&ewhUser{}).WhereHas("Posts", tc.callbackEloquent)
-			dbQuery := db.Table("users").WhereExists(tc.callbackQuery(cloneRelationQuery(t, query)))
+			userWhereRelation := tx.Query[ewhUser]().WhereRelation("Posts", tc.callbackEloquent)
+			userWhereHas := tx.Query[ewhUser]().WhereHas("Posts", tc.callbackEloquent)
+			dbQuery := db.Table("users").WhereExists(tc.callbackQuery(tx))
 
-			var dummy []ewhUser
-			assert.Equal(t, userWhereRelation.ToSql().Get(&dummy), dbQuery.ToSql().Get())
-			assert.Equal(t, userWhereRelation.ToSql().Get(&dummy), userWhereHas.ToSql().Get(&dummy))
-			assert.Equal(t, userWhereHas.ToSql().Get(&dummy), dbQuery.ToSql().Get())
+			assert.Equal(t, userWhereRelation.ToSql().Get(), dbQuery.ToSql().Get())
+			assert.Equal(t, userWhereRelation.ToSql().Get(), userWhereHas.ToSql().Get())
+			assert.Equal(t, userWhereHas.ToSql().Get(), dbQuery.ToSql().Get())
 
-			var firstRel, firstHas, firstDB ewhUser
-			require.NoError(t, userWhereRelation.First(&firstRel))
-			require.NoError(t, userWhereHas.First(&firstHas))
+			firstRel, err := userWhereRelation.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstRel)
+			firstHas, err := userWhereHas.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstHas)
+			var firstDB ewhUser
 			require.NoError(t, dbQuery.First(&firstDB))
 			require.NotZero(t, firstRel.ID)
 
@@ -252,20 +255,23 @@ func TestEloquentWhereHas_WhereRelationCallback(t *testing.T) {
 func TestEloquentWhereHas_OrWhereRelationCallback(t *testing.T) {
 	for _, tc := range ewhDataProviderWhereRelationCallback() {
 		t.Run(tc.name, func(t *testing.T) {
-			query, db := ewhSetup(t)
+			tx, db := ewhSetup(t)
 
-			userOrWhereRelation := cloneRelationQuery(t, query).Model(&ewhUser{}).OrWhereRelation("Posts", tc.callbackEloquent)
-			userOrWhereHas := cloneRelationQuery(t, query).Model(&ewhUser{}).OrWhereHas("Posts", tc.callbackEloquent)
-			dbQuery := db.Table("users").OrWhereExists(tc.callbackQuery(cloneRelationQuery(t, query)))
+			userOrWhereRelation := tx.Query[ewhUser]().OrWhereRelation("Posts", tc.callbackEloquent)
+			userOrWhereHas := tx.Query[ewhUser]().OrWhereHas("Posts", tc.callbackEloquent)
+			dbQuery := db.Table("users").OrWhereExists(tc.callbackQuery(tx))
 
-			var dummy []ewhUser
-			assert.Equal(t, userOrWhereRelation.ToSql().Get(&dummy), dbQuery.ToSql().Get())
-			assert.Equal(t, userOrWhereRelation.ToSql().Get(&dummy), userOrWhereHas.ToSql().Get(&dummy))
-			assert.Equal(t, userOrWhereHas.ToSql().Get(&dummy), dbQuery.ToSql().Get())
+			assert.Equal(t, userOrWhereRelation.ToSql().Get(), dbQuery.ToSql().Get())
+			assert.Equal(t, userOrWhereRelation.ToSql().Get(), userOrWhereHas.ToSql().Get())
+			assert.Equal(t, userOrWhereHas.ToSql().Get(), dbQuery.ToSql().Get())
 
-			var firstRel, firstHas, firstDB ewhUser
-			require.NoError(t, userOrWhereRelation.First(&firstRel))
-			require.NoError(t, userOrWhereHas.First(&firstHas))
+			firstRel, err := userOrWhereRelation.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstRel)
+			firstHas, err := userOrWhereHas.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstHas)
+			var firstDB ewhUser
 			require.NoError(t, dbQuery.First(&firstDB))
 			require.NotZero(t, firstRel.ID)
 
@@ -279,20 +285,23 @@ func TestEloquentWhereHas_OrWhereRelationCallback(t *testing.T) {
 func TestEloquentWhereHas_WhereDoesntRelationCallback(t *testing.T) {
 	for _, tc := range ewhDataProviderWhereRelationCallback() {
 		t.Run(tc.name, func(t *testing.T) {
-			query, db := ewhSetup(t)
+			tx, db := ewhSetup(t)
 
-			userWhereDoesntRelation := cloneRelationQuery(t, query).Model(&ewhUser{}).WhereDoesntHaveRelation("Posts", tc.callbackEloquent)
-			userWhereHas := cloneRelationQuery(t, query).Model(&ewhUser{}).WhereDoesntHave("Posts", tc.callbackEloquent)
-			dbQuery := db.Table("users").WhereNotExists(tc.callbackQuery(cloneRelationQuery(t, query)))
+			userWhereDoesntRelation := tx.Query[ewhUser]().WhereDoesntHaveRelation("Posts", tc.callbackEloquent)
+			userWhereHas := tx.Query[ewhUser]().WhereDoesntHave("Posts", tc.callbackEloquent)
+			dbQuery := db.Table("users").WhereNotExists(tc.callbackQuery(tx))
 
-			var dummy []ewhUser
-			assert.Equal(t, userWhereDoesntRelation.ToSql().Get(&dummy), dbQuery.ToSql().Get())
-			assert.Equal(t, userWhereDoesntRelation.ToSql().Get(&dummy), userWhereHas.ToSql().Get(&dummy))
-			assert.Equal(t, userWhereHas.ToSql().Get(&dummy), dbQuery.ToSql().Get())
+			assert.Equal(t, userWhereDoesntRelation.ToSql().Get(), dbQuery.ToSql().Get())
+			assert.Equal(t, userWhereDoesntRelation.ToSql().Get(), userWhereHas.ToSql().Get())
+			assert.Equal(t, userWhereHas.ToSql().Get(), dbQuery.ToSql().Get())
 
-			var firstRel, firstHas, firstDB ewhUser
-			require.NoError(t, userWhereDoesntRelation.First(&firstRel))
-			require.NoError(t, userWhereHas.First(&firstHas))
+			firstRel, err := userWhereDoesntRelation.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstRel)
+			firstHas, err := userWhereHas.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstHas)
+			var firstDB ewhUser
 			require.NoError(t, dbQuery.First(&firstDB))
 			require.NotZero(t, firstRel.ID)
 
@@ -306,20 +315,23 @@ func TestEloquentWhereHas_WhereDoesntRelationCallback(t *testing.T) {
 func TestEloquentWhereHas_OrWhereDoesntRelationCallback(t *testing.T) {
 	for _, tc := range ewhDataProviderWhereRelationCallback() {
 		t.Run(tc.name, func(t *testing.T) {
-			query, db := ewhSetup(t)
+			tx, db := ewhSetup(t)
 
-			userOrWhereDoesntRelation := cloneRelationQuery(t, query).Model(&ewhUser{}).OrWhereDoesntHaveRelation("Posts", tc.callbackEloquent)
-			userOrWhereHas := cloneRelationQuery(t, query).Model(&ewhUser{}).OrWhereDoesntHave("Posts", tc.callbackEloquent)
-			dbQuery := db.Table("users").OrWhereNotExists(tc.callbackQuery(cloneRelationQuery(t, query)))
+			userOrWhereDoesntRelation := tx.Query[ewhUser]().OrWhereDoesntHaveRelation("Posts", tc.callbackEloquent)
+			userOrWhereHas := tx.Query[ewhUser]().OrWhereDoesntHave("Posts", tc.callbackEloquent)
+			dbQuery := db.Table("users").OrWhereNotExists(tc.callbackQuery(tx))
 
-			var dummy []ewhUser
-			assert.Equal(t, userOrWhereDoesntRelation.ToSql().Get(&dummy), dbQuery.ToSql().Get())
-			assert.Equal(t, userOrWhereDoesntRelation.ToSql().Get(&dummy), userOrWhereHas.ToSql().Get(&dummy))
-			assert.Equal(t, userOrWhereHas.ToSql().Get(&dummy), dbQuery.ToSql().Get())
+			assert.Equal(t, userOrWhereDoesntRelation.ToSql().Get(), dbQuery.ToSql().Get())
+			assert.Equal(t, userOrWhereDoesntRelation.ToSql().Get(), userOrWhereHas.ToSql().Get())
+			assert.Equal(t, userOrWhereHas.ToSql().Get(), dbQuery.ToSql().Get())
 
-			var firstRel, firstHas, firstDB ewhUser
-			require.NoError(t, userOrWhereDoesntRelation.First(&firstRel))
-			require.NoError(t, userOrWhereHas.First(&firstHas))
+			firstRel, err := userOrWhereDoesntRelation.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstRel)
+			firstHas, err := userOrWhereHas.First()
+			require.NoError(t, err)
+			require.NotNil(t, firstHas)
+			var firstDB ewhUser
 			require.NoError(t, dbQuery.First(&firstDB))
 			require.NotZero(t, firstRel.ID)
 
@@ -331,155 +343,155 @@ func TestEloquentWhereHas_OrWhereDoesntRelationCallback(t *testing.T) {
 }
 
 func TestEloquentWhereHas_WhereRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereRelation("Posts", "public", true).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_OrWhereRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereRelation("Posts", "public", true).
 		OrWhereRelation("Posts", "public", false).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_NestedWhereRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereRelation("Posts.Texts", "content", "test").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_NestedOrWhereRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereRelation("Posts.Texts", "content", "test").
 		OrWhereRelation("Posts.Texts", "content", "test2").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_WhereMorphRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
 	// Laravel's whereMorphRelation('commentable', '*', 'public', true) delegates directly to
 	// whereHasMorph('commentable', '*', fn ($q) => $q->where('public', true)).
-	var comments []ewhComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhComment{}).
-		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[ewhComment]().
+		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("public", true)
 		}).
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, ewhCommentIDs(comments))
 }
 
 func TestEloquentWhereHas_OrWhereMorphRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var comments []ewhComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhComment{}).
-		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[ewhComment]().
+		WhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("public", true)
 		}).
-		OrWhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+		OrWhereHasMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("public", false)
 		}).
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, ewhCommentIDs(comments))
 }
 
 func TestEloquentWhereHas_WhereDoesntHaveRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereDoesntHaveRelation("Posts", "public", true).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_OrWhereDoesntHaveRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereDoesntHaveRelation("Posts", "public", true).
 		OrWhereDoesntHaveRelation("Posts", "public", false).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_NestedWhereDoesntHaveRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereDoesntHaveRelation("Posts.Texts", "content", "test").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_NestedOrWhereDoesntHaveRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
+	users, err := tx.Query[ewhUser]().
 		WhereDoesntHaveRelation("Posts.Texts", "content", "test").
 		OrWhereDoesntHaveRelation("Posts.Texts", "content", "test2").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, ewhUserIDs(users))
 }
 
 func TestEloquentWhereHas_WhereMorphDoesntHaveRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var comments []ewhComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhComment{}).
-		WhereDoesntHaveMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[ewhComment]().
+		WhereDoesntHaveMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("public", true)
 		}).
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2}, ewhCommentIDs(comments))
 }
 
 func TestEloquentWhereHas_OrWhereMorphDoesntHaveRelation(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
-	var comments []ewhComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhComment{}).
-		WhereDoesntHaveMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[ewhComment]().
+		WhereDoesntHaveMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("public", true)
 		}).
-		OrWhereDoesntHaveMorph("Commentable", []any{"*"}, func(q contractsorm.Query) contractsorm.Query {
+		OrWhereDoesntHaveMorph("Commentable", []any{"*"}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("public", false)
 		}).
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2}, ewhCommentIDs(comments))
 }
 
 func TestEloquentWhereHas_WithCount(t *testing.T) {
-	query, _ := ewhSetup(t)
+	tx, _ := ewhSetup(t)
 
 	// User's Posts relation mounts WithCount("Comments") in OnQuery (mirroring Post's
 	// `protected $withCount = ['comments'];`), proving EXISTS compilation succeeds and returns [1].
-	var users []ewhUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewhUser{}).
-		WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
-			return q.Where("public", true)
-		}).
-		Get(&users))
+	users, err := tx.Query[ewhUser]().
+		WhereHasRel[ewhPost]("Posts", func(q contractsorm.Query[ewhPost]) contractsorm.Query[ewhPost] {
+		return q.Where("public", true)
+	}).
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, ewhUserIDs(users))
 }

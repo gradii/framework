@@ -110,7 +110,7 @@ func (r *User) DispatchesEvents() map[contractsorm.EventType]func(contractsorm.E
 					event.SetAttribute("avatar", val.(string))
 				}
 				if name.(string) == "event_query" {
-					_ = event.Query().Create(&User{Name: "event_query1"})
+					_ = event.Tx().Query[User]().Create(&User{Name: "event_query1"})
 				}
 			}
 
@@ -634,19 +634,19 @@ func (GlobalScope) TableName() string { return "global_scopes" }
 // AppliedScopes mounts the two scopes the GlobalScope model used to declare — "avatar" then "name",
 // the order the scope pins read them — on the query. Scopes mount on the builder now (ApplyScope),
 // so a pin that used to rely on the model's registration mounts them here instead.
-func AppliedScopes(query contractsorm.Query) contractsorm.Query {
+func AppliedScopes[T any](query contractsorm.Query[T]) contractsorm.Query[T] {
 	return query.
-		ApplyScope("avatar", func(query contractsorm.Query) contractsorm.Query {
+		ApplyScope("avatar", func(query contractsorm.Query[T]) contractsorm.Query[T] {
 			return query.Where("avatar", "avatar_scope")
 		}).
-		ApplyScope("name", func(query contractsorm.Query) contractsorm.Query {
+		ApplyScope("name", func(query contractsorm.Query[T]) contractsorm.Query[T] {
 			return query.Where("name", "name_scope")
 		})
 }
 
 // RemovedAllScopes drops both scopes AppliedScopes mounted plus the model's built-in
 // SoftDeletingScope on the query.
-func RemovedAllScopes(query contractsorm.Query) contractsorm.Query {
+func RemovedAllScopes[T any](query contractsorm.Query[T]) contractsorm.Query[T] {
 	return query.
 		RemoveScope("avatar").
 		RemoveScope("name").

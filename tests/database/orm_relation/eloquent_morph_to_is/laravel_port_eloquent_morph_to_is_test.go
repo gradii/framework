@@ -69,7 +69,7 @@ func (p *emtPost) setConnection(connection string) {
 // --- schema & seeding --------------------------------------------------------
 
 // emtSetup mirrors EloquentMorphToIsTest::afterRefreshingDatabase().
-func emtSetup(t *testing.T) contractsorm.Query {
+func emtSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	morphmap.Reset()
@@ -78,97 +78,103 @@ func emtSetup(t *testing.T) contractsorm.Query {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
 		`create table comments (id integer primary key autoincrement, commentable_type varchar null, commentable_id integer null)`,
 	)
 
 	post := emtPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emtPost]().Create(&post))
 
 	comment := emtComment{}
-	rel, ok := cloneRelationQuery(t, query).Related(&comment, "Commentable").(contractsorm.MorphToRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.Associate(&post))
+	require.NoError(t, tx.MorphTo[emtPost](&comment, "Commentable").Associate(&post))
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus -----------------------------------------------------
 
 func TestEloquentMorphToIs_ParentIsNotNull(t *testing.T) {
-	query := emtSetup(t)
+	tx := emtSetup(t)
 
-	var child emtComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtComment{}).First(&child))
+	child, err := tx.Query[emtComment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	var parent *emtPost
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Commentable").Is(parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Commentable").IsNot(parent))
+	assert.False(t, tx.MorphTo[emtPost](child, "Commentable").Is(parent))
+	assert.True(t, tx.MorphTo[emtPost](child, "Commentable").IsNot(parent))
 }
 
 func TestEloquentMorphToIs_ParentIsModel(t *testing.T) {
-	query := emtSetup(t)
+	tx := emtSetup(t)
 
-	var child emtComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtComment{}).First(&child))
-	var parent emtPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtPost{}).First(&parent))
+	child, err := tx.Query[emtComment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	parent, err := tx.Query[emtPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Commentable").Is(&parent))
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Commentable").IsNot(&parent))
+	assert.True(t, tx.MorphTo[emtPost](child, "Commentable").Is(parent))
+	assert.False(t, tx.MorphTo[emtPost](child, "Commentable").IsNot(parent))
 }
 
 func TestEloquentMorphToIs_ParentIsNotAnotherModel(t *testing.T) {
-	query := emtSetup(t)
+	tx := emtSetup(t)
 
-	var child emtComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtComment{}).First(&child))
+	child, err := tx.Query[emtComment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
 	parent := emtPost{ID: 2}
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Commentable").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Commentable").IsNot(&parent))
+	assert.False(t, tx.MorphTo[emtPost](child, "Commentable").Is(&parent))
+	assert.True(t, tx.MorphTo[emtPost](child, "Commentable").IsNot(&parent))
 }
 
 func TestEloquentMorphToIs_NullParentIsNotModel(t *testing.T) {
-	query := emtSetup(t)
+	tx := emtSetup(t)
 
-	var child emtComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtComment{}).First(&child))
-	rel, ok := cloneRelationQuery(t, query).Related(&child, "Commentable").(contractsorm.MorphToRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.Dissociate())
+	child, err := tx.Query[emtComment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	require.NoError(t, tx.MorphTo[emtPost](child, "Commentable").Dissociate())
 
-	var parent emtPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtPost{}).First(&parent))
+	parent, err := tx.Query[emtPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Commentable").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Commentable").IsNot(&parent))
+	assert.False(t, tx.MorphTo[emtPost](child, "Commentable").Is(parent))
+	assert.True(t, tx.MorphTo[emtPost](child, "Commentable").IsNot(parent))
 }
 
 func TestEloquentMorphToIs_ParentIsNotModelWithAnotherTable(t *testing.T) {
-	query := emtSetup(t)
+	tx := emtSetup(t)
 
-	var child emtComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtComment{}).First(&child))
-	var parent emtPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtPost{}).First(&parent))
+	child, err := tx.Query[emtComment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	parent, err := tx.Query[emtPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	parent.setTable("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Commentable").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Commentable").IsNot(&parent))
+	assert.False(t, tx.MorphTo[emtPost](child, "Commentable").Is(parent))
+	assert.True(t, tx.MorphTo[emtPost](child, "Commentable").IsNot(parent))
 }
 
 func TestEloquentMorphToIs_ParentIsNotModelWithAnotherConnection(t *testing.T) {
-	query := emtSetup(t)
+	tx := emtSetup(t)
 
-	var child emtComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtComment{}).First(&child))
-	var parent emtPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtPost{}).First(&parent))
+	child, err := tx.Query[emtComment]().First()
+	require.NoError(t, err)
+	require.NotNil(t, child)
+	parent, err := tx.Query[emtPost]().First()
+	require.NoError(t, err)
+	require.NotNil(t, parent)
 	parent.setConnection("foo")
 
-	assert.False(t, cloneRelationQuery(t, query).Related(&child, "Commentable").Is(&parent))
-	assert.True(t, cloneRelationQuery(t, query).Related(&child, "Commentable").IsNot(&parent))
+	assert.False(t, tx.MorphTo[emtPost](child, "Commentable").Is(parent))
+	assert.True(t, tx.MorphTo[emtPost](child, "Commentable").IsNot(parent))
 }

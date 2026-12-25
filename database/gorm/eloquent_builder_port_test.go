@@ -17,7 +17,7 @@ import (
 func TestEloquentBuilderPort_GetSetQueryAndToBase(t *testing.T) {
 	q := newRelQueryWith(t, &softDeleteUser{}).
 		Where("name", "alice").
-		ApplyScope("active", func(sq contractsorm.Query) contractsorm.Query {
+		ApplyScope("active", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.Where("email", "alice@example.com")
 		}).(*OrmBuilder)
 
@@ -76,10 +76,10 @@ func TestEloquentBuilderPort_EagerLoadsAccessors(t *testing.T) {
 
 func TestEloquentBuilderPort_RemovedScopes(t *testing.T) {
 	q := newRelQueryWith(t, &softDeleteUser{}).
-		ApplyScope("tenant", func(sq contractsorm.Query) contractsorm.Query {
+		ApplyScope("tenant", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.Where("tenant_id", 1)
 		}).
-		ApplyScope("published", func(sq contractsorm.Query) contractsorm.Query {
+		ApplyScope("published", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.Where("published", true)
 		}).
 		RemoveScope("tenant").
@@ -142,7 +142,7 @@ func TestEloquentBuilderPort_AfterQueryCallbacks(t *testing.T) {
 func TestEloquentBuilderPort_OnClone(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	cloneCount := 0
-	q.OnClone(func(cloned contractsorm.Query) {
+	q.OnClone(func(cloned contractsorm.EngineQuery) {
 		cloneCount++
 		cloned.Where("cloned_gen", cloneCount)
 	})
@@ -169,7 +169,7 @@ func TestEloquentBuilderPort_OnDelete(t *testing.T) {
 
 	var capturedSQL string
 	var capturedBindings []any
-	q.OnDelete(func(delQuery contractsorm.Query) (*contractsdb.Result, error) {
+	q.OnDelete(func(delQuery contractsorm.EngineQuery) (*contractsdb.Result, error) {
 		ob := delQuery.(*OrmBuilder)
 		sqlStr, bindings, err := ob.compileSelect()
 		if err != nil {
@@ -236,7 +236,7 @@ func (ebpHasOneParent) Relations() map[string]contractsorm.Relation {
 			Related:    &ebpHasOneChild{},
 			ForeignKey: "parent_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.(*OrmBuilder).Clone().LatestOfMany()
 			},
 		},
@@ -297,7 +297,7 @@ func TestEloquentBuilderPort_CallScopeWithContextAndOnCloneSafety(t *testing.T) 
 		q := newRelQueryWith(t, &relUser{}).
 			Where("a", 1).
 			OrWhere("b", 2).
-			Scopes(func(sq contractsorm.Query) contractsorm.Query {
+			Scopes(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sq.(*OrmBuilder).WithContext(ctx).Where("c", 3)
 			}).(*OrmBuilder)
 
@@ -311,12 +311,12 @@ func TestEloquentBuilderPort_CallScopeWithContextAndOnCloneSafety(t *testing.T) 
 	t.Run("scope registering OnClone preserves user callback and isolates shallow copies", func(t *testing.T) {
 		base := newRelQueryWith(t, nil)
 		baseCalled := 0
-		base.OnClone(func(contractsorm.Query) { baseCalled++ })
+		base.OnClone(func(contractsorm.EngineQuery) { baseCalled++ })
 
 		shallow := base.forTarget(&relUser{})
 		scopeCloneCalled := 0
-		scoped := shallow.Scopes(func(sq contractsorm.Query) contractsorm.Query {
-			return sq.(*OrmBuilder).OnClone(func(contractsorm.Query) { scopeCloneCalled++ }).Where("x", 1)
+		scoped := shallow.Scopes(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return sq.(*OrmBuilder).OnClone(func(contractsorm.EngineQuery) { scopeCloneCalled++ }).Where("x", 1)
 		}).(*OrmBuilder)
 
 		assert.Len(t, base.onCloneCallbacks, 1, "shallow copy Scopes must not mutate base onCloneCallbacks")
@@ -337,7 +337,7 @@ func TestEloquentBuilderPort_OnDeleteDecoupledFromTrashedAndSafeInCallback(t *te
 		selectSQL      string
 		selectBindings []any
 	)
-	q.OnDelete(func(delQuery contractsorm.Query) (*contractsdb.Result, error) {
+	q.OnDelete(func(delQuery contractsorm.EngineQuery) (*contractsdb.Result, error) {
 		interceptCalls++
 		ob := delQuery.(*OrmBuilder)
 		_, err := ob.Count()
@@ -373,8 +373,8 @@ func TestEloquentBuilderPort_EagerHasOneConstraintPrecedesCallback(t *testing.T)
 		rec.returnRows(`from "ebp_parents"`, []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
 
 		var parents []ebpHasOneParent
-		err := q.With("Profile", func(cq contractsorm.Query) contractsorm.Query {
-			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query) contractsorm.Query {
+		err := q.With("Profile", func(cq contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sq.Where("status", 1)
 			})
 		}).Get(&parents)
@@ -473,7 +473,7 @@ func (ebpFullParent) Relations() map[string]contractsorm.Relation {
 		"LatestLogo": contractsorm.MorphOne{
 			Related: &ebpMorphLogo{},
 			Name:    "logoable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.(*OrmBuilder).Clone().LatestOfMany()
 			},
 		},
@@ -492,7 +492,7 @@ func (ebpFullParent) Relations() map[string]contractsorm.Relation {
 			SecondKey:      "mid_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.(*OrmBuilder).Clone().LatestOfMany()
 			},
 		},
@@ -530,8 +530,8 @@ func TestEloquentBuilderPort_EagerMorphOneAndHasOneThroughCallbackGrouping(t *te
 		rec.returnRows(`from "ebp_full_parents"`, []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
 
 		var parents []ebpFullParent
-		err := q.With("Logo", func(cq contractsorm.Query) contractsorm.Query {
-			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query) contractsorm.Query {
+		err := q.With("Logo", func(cq contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sq.Where("status", 1)
 			})
 		}).Get(&parents)
@@ -562,8 +562,8 @@ func TestEloquentBuilderPort_EagerMorphOneAndHasOneThroughCallbackGrouping(t *te
 		rec.returnRows(`from "ebp_full_parents"`, []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
 
 		var parents []ebpFullParent
-		err := q.With("FirstLeaf", func(cq contractsorm.Query) contractsorm.Query {
-			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.Query) contractsorm.Query {
+		err := q.With("FirstLeaf", func(cq contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return cq.OrWhere("featured", true).Scopes(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sq.Where("status", 1)
 			})
 		}).Get(&parents)
@@ -676,7 +676,7 @@ func TestEloquentBuilderPort_AfterQueryAllReadTerminalsAndEmptySlice(t *testing.
 		ob, ok := ormBuilderOf(rel)
 		require.True(t, ok)
 
-		ob.ApplyScope("stamp", func(sq contractsorm.Query) contractsorm.Query {
+		ob.ApplyScope("stamp", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			sq.(*OrmBuilder).AfterQuery(func(dest any) error {
 				rows, ok := dest.(*[]ebpInvChild)
 				require.True(t, ok)
@@ -721,8 +721,8 @@ func TestEloquentBuilderPort_EdgeBranches(t *testing.T) {
 	t.Run("OnClone passes exact cloned pointer and WithContext does not trigger user OnClone", func(t *testing.T) {
 		q := newRelQueryWith(t, &relUser{})
 		called := 0
-		var seenClone contractsorm.Query
-		q.OnClone(func(c contractsorm.Query) {
+		var seenClone contractsorm.EngineQuery
+		q.OnClone(func(c contractsorm.EngineQuery) {
 			called++
 			seenClone = c
 		})
@@ -736,7 +736,7 @@ func TestEloquentBuilderPort_EdgeBranches(t *testing.T) {
 		assert.Equal(t, 1, called, "ToSql preview must not fire user OnClone callbacks")
 
 		_ = q.WithContext(context.Background())
-		_ = q.Scopes(func(sq contractsorm.Query) contractsorm.Query {
+		_ = q.Scopes(func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.(*OrmBuilder).WithContext(context.Background()).Where("name", "x")
 		})
 		assert.Equal(t, 1, called, "WithContext and internal callScope COW must not fire user OnClone callbacks")
@@ -746,7 +746,7 @@ func TestEloquentBuilderPort_EdgeBranches(t *testing.T) {
 		q := newRelQueryWith(t, &relUser{})
 		got := q.WithCount(contractsorm.RelationCount{
 			Name: "Books",
-			Callback: func(sq contractsorm.Query) contractsorm.Query {
+			Callback: func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sq.WhereIn("id", nil)
 			},
 		}).(*OrmBuilder)
@@ -755,7 +755,7 @@ func TestEloquentBuilderPort_EdgeBranches(t *testing.T) {
 		assert.Empty(t, got.GetQuery().State().Columns, "outer Columns must stay empty when WithCount fails")
 
 		q2 := newRelQueryWith(t, &relUser{})
-		got2 := q2.WithMax("Books", "id", func(sq contractsorm.Query) contractsorm.Query {
+		got2 := q2.WithMax("Books", "id", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sq.WhereIn("id", nil)
 		}).(*OrmBuilder)
 

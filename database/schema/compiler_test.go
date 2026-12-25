@@ -29,7 +29,7 @@ func TestSchemaCompilerPreservesBindings(t *testing.T) {
 	require.Equal(t, []driver.SchemaStatement{{SQL: "select ?", Bindings: []any{"schema value"}}}, statements)
 	_, err = blueprint.ToSql(boundSchemaGrammar{})
 	require.ErrorIs(t, err, errors.SchemaBindingsRequireExecution)
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Exec("select ?", "schema value").Return(nil, nil).Once()
 	require.NoError(t, blueprint.Build(query, boundSchemaGrammar{}))
 }

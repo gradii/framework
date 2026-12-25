@@ -161,7 +161,7 @@ func TestSelectSub_QueryArgumentsAndImmutability(t *testing.T) {
 			Select("title").
 			Where("category", "tech").
 			OrWhere("category", "go").
-			ApplyScope("popular", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("popular", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("views", ">", 100).OrWhere("views", "=", 0)
 			}).(*OrmBuilder)
 
@@ -182,7 +182,7 @@ func TestSelectSub_QueryArgumentsAndImmutability(t *testing.T) {
 		sub := newRelQueryWith(t, &c1Post{}).
 			Select("views").
 			Where("category", "news").
-			ApplyScope("min_views", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("min_views", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("views", ">=", 10)
 			}).(*OrmBuilder)
 
@@ -217,18 +217,18 @@ func TestSelectSub_QueryArgumentsAndImmutability(t *testing.T) {
 	})
 
 	t.Run("ORM closure variants (returning, void, RelationCallback) stay isolated from outer scopes", func(t *testing.T) {
-		returningCb := func(sub contractsorm.Query) contractsorm.Query {
+		returningCb := func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("c1_posts").Select("title").Where("category", "a")
 		}
-		voidCb := func(sub contractsorm.Query) {
+		voidCb := func(sub contractsorm.EngineQuery) {
 			sub.Table("c1_posts").Select("views").Where("category", "b")
 		}
-		relCb := contractsorm.RelationCallback(func(sub contractsorm.Query) contractsorm.Query {
+		relCb := contractsorm.RelationCallback(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("c1_comments").Select("body").Where("post_id", 7)
 		})
 
 		outer := newRelQueryWith(t, &c1User{}).
-			ApplyScope("tenant", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("tenant", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("status", "active")
 			}).
 			Select("id").
@@ -285,7 +285,7 @@ func TestSelectSub_QueryArgumentsAndImmutability(t *testing.T) {
 func TestSelectSub_BindingOrderWithOuterClauses(t *testing.T) {
 	t.Run("selectSub bindings precede outer where bindings regardless of call order", func(t *testing.T) {
 		sub1 := newRelQueryWith(t, &c1Post{}).WithTrashed().Select("title").Where("category", "s1")
-		sub2 := func(q contractsorm.Query) contractsorm.Query {
+		sub2 := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Table("c1_posts").Select("views").Where("category", "s2")
 		}
 
@@ -309,7 +309,7 @@ func TestSelectSub_BindingOrderWithOuterClauses(t *testing.T) {
 		outer := newRelQueryWith(t, &c1User{}).WithTrashed().
 			Select("status").
 			Where("name", "alice").
-			SelectSub(func(q contractsorm.Query) contractsorm.Query {
+			SelectSub(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Table("c1_posts").SelectRaw("count(*)").Where("category", "go")
 			}, "go_posts").
 			GroupBy("status").
@@ -328,9 +328,9 @@ func TestSelectSub_BindingOrderWithOuterClauses(t *testing.T) {
 func TestSelectSub_ErrorPropagation(t *testing.T) {
 	var (
 		nilOrmBuilder *OrmBuilder
-		nilOrmClosure func(contractsorm.Query) contractsorm.Query
+		nilOrmClosure func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		nilRelCb      contractsorm.RelationCallback
-		nilVoidCb     func(contractsorm.Query)
+		nilVoidCb     func(contractsorm.EngineQuery)
 		nilRawSub     *querybuilder.Builder
 		nilRawSubCb   func(*querybuilder.Builder) *querybuilder.Builder
 	)
@@ -359,7 +359,7 @@ func TestSelectSub_ErrorPropagation(t *testing.T) {
 		{
 			name: "ORM Query carrying failing mounted scope",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				bad := newRelQueryWith(t, &c1Post{}).Select("title").ApplyScope("bad", func(q contractsorm.Query) contractsorm.Query {
+				bad := newRelQueryWith(t, &c1Post{}).Select("title").ApplyScope("bad", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.OrderBy("id", "invalid_dir")
 				})
 				return base.SelectSub(bad, "x").(*OrmBuilder)
@@ -369,7 +369,7 @@ func TestSelectSub_ErrorPropagation(t *testing.T) {
 		{
 			name: "ORM closure setting invalid OrderBy",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				return base.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+				return base.SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Table("c1_posts").Select("title").OrderBy("id", "sideways")
 				}, "x").(*OrmBuilder)
 			},
@@ -378,7 +378,7 @@ func TestSelectSub_ErrorPropagation(t *testing.T) {
 		{
 			name: "ORM closure returning typed-nil *OrmBuilder",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				return base.SelectSub(func(_ contractsorm.Query) contractsorm.Query {
+				return base.SelectSub(func(_ contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return nilOrmBuilder
 				}, "x").(*OrmBuilder)
 			},
@@ -387,8 +387,8 @@ func TestSelectSub_ErrorPropagation(t *testing.T) {
 		{
 			name: "ORM closure returning non-OrmBuilder mock Query",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				mockQ := mocksorm.NewQuery(t)
-				return base.SelectSub(func(_ contractsorm.Query) contractsorm.Query {
+				mockQ := mocksorm.NewEngineQuery(t)
+				return base.SelectSub(func(_ contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return mockQ
 				}, "x").(*OrmBuilder)
 			},
@@ -397,7 +397,7 @@ func TestSelectSub_ErrorPropagation(t *testing.T) {
 		{
 			name: "non-OrmBuilder mock Query passed directly",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				mockQ := mocksorm.NewQuery(t)
+				mockQ := mocksorm.NewEngineQuery(t)
 				return base.SelectSub(mockQ, "x").(*OrmBuilder)
 			},
 			want: errors.QuerySubqueryTypeInvalid,
@@ -481,8 +481,8 @@ func TestSelectSub_InsideWithCountAndWithExistsCallbacks(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
-					return rel.WithTrashed().SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return rel.WithTrashed().SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Table("c1_comments").Select("body").Where("body", "must_not_leak")
 					}, "latest_comment")
 				},
@@ -501,9 +501,9 @@ func TestSelectSub_InsideWithCountAndWithExistsCallbacks(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithTrashed().
-						SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+						SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return sub.Table("c1_comments").Select("body").Where("body", "leaked_sub_binding")
 						}, "latest_comment").
 						Where("category", "kept_where_binding")
@@ -523,10 +523,10 @@ func TestSelectSub_InsideWithCountAndWithExistsCallbacks(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithTrashed().
 						Select("id").
-						SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+						SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return sub.Table("c1_comments").Select("body").Where("body", "clamped_out")
 						}, "extra_col")
 				},
@@ -543,8 +543,8 @@ func TestSelectSub_InsideWithCountAndWithExistsCallbacks(t *testing.T) {
 
 	t.Run("WithExists (WithAggregate exists) callback with SelectSub keeps exists(select *) and drops leaked binding", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WithAggregate("Posts", "*", "exists", func(rel contractsorm.Query) contractsorm.Query {
-				return rel.WithTrashed().SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+			WithAggregate("Posts", "*", "exists", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return rel.WithTrashed().SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Table("c1_comments").Select("body").Where("body", "must_not_leak")
 				}, "latest_comment")
 			}).(*OrmBuilder)
@@ -560,9 +560,9 @@ func TestSelectSub_InsideWithCountAndWithExistsCallbacks(t *testing.T) {
 
 	t.Run("WithExists (WithAggregate exists) callback with SelectSub and Where keeps only Where bindings", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WithAggregate("Posts", "*", "exists", func(rel contractsorm.Query) contractsorm.Query {
+			WithAggregate("Posts", "*", "exists", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
-					SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+					SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Table("c1_comments").Select("body").Where("body", "leaked_exists_sub")
 					}, "latest_comment").
 					Where("category", "published")
@@ -580,9 +580,9 @@ func TestSelectSub_InsideWithCountAndWithExistsCallbacks(t *testing.T) {
 	t.Run("WhereHas callback with SelectSub plus Having preserves selectSub expression and binding order", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
 			Where("name", "before").
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
-					SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+					SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Table("c1_comments").SelectRaw("count(*)").Where("body", "like_sub")
 					}, "matching_comments").
 					Having("matching_comments", ">", 2)
@@ -607,7 +607,7 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 	t.Run("WhereHas with Having preserves outer-before, having-inside, outer-after binding order", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
 			Where("name", "outer_before").
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().Having("views", ">", 100)
 			}).
 			Where("status", "outer_after").(*OrmBuilder)
@@ -623,7 +623,7 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 
 	t.Run("WhereHas with Where plus OrWhere plus Having regroups wheres and preserves having", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
 					Where("category", "tech").
 					OrWhere("category", "go").
@@ -642,9 +642,9 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 	t.Run("WhereHas with ORM Join callback plus Where plus GroupBy plus Having preserves clauses and bindings order", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
 			Where("name", "outer_before").
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
-					Join("c1_comments", func(j contractsorm.Query) contractsorm.Query {
+					Join("c1_comments", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return j.WhereColumn("c1_comments.post_id", "c1_posts.id").
 							Where("c1_comments.body", "pinned")
 					}).
@@ -665,7 +665,7 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 
 	t.Run("WhereHas count subquery (>= 2) preserves Having and GroupBy", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
 					GroupBy("category").
 					Having("views", ">", 10)
@@ -682,7 +682,7 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 
 	t.Run("WhereHas with GroupBy and raw Having expression", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
 					GroupBy("user_id", "category").
 					Having("count(*) >= ?", 3)
@@ -701,9 +701,9 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 		qCount := newRelQueryWith(t, &c1User{}).WithTrashed().
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithTrashed().
-						Join("c1_comments", func(j contractsorm.Query) contractsorm.Query {
+						Join("c1_comments", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return j.WhereColumn("c1_comments.post_id", "c1_posts.id").Where("c1_comments.body", "ok")
 						}).
 						GroupBy("c1_posts.id").
@@ -720,9 +720,9 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 		assert.Equal(t, []any{"ok", 5}, bindings)
 
 		qExists := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WithAggregate("Posts", "*", "exists", func(rel contractsorm.Query) contractsorm.Query {
+			WithAggregate("Posts", "*", "exists", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
-					Join("c1_comments", func(j contractsorm.Query) contractsorm.Query {
+					Join("c1_comments", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return j.WhereColumn("c1_comments.post_id", "c1_posts.id").Where("c1_comments.body", "hi")
 					}).
 					GroupBy("c1_posts.id").
@@ -740,7 +740,7 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 
 	t.Run("OrderBy, Limit, and Offset inside WhereHas callback remain dropped for SQL Server portability", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
 					Where("category", "go").
 					GroupBy("category").
@@ -765,10 +765,10 @@ func TestWhereHas_ExistenceHavingJoinAndGroupBy(t *testing.T) {
 
 func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 	t.Run("Join with void func(Query), RelationCallback, returning func, and native builder callback", func(t *testing.T) {
-		voidCb := func(j contractsorm.Query) {
+		voidCb := func(j contractsorm.EngineQuery) {
 			j.WhereColumn("c1_posts.user_id", "c1_users.id").Where("c1_posts.category", "void_cb")
 		}
-		relCb := contractsorm.RelationCallback(func(j contractsorm.Query) contractsorm.Query {
+		relCb := contractsorm.RelationCallback(func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return j.WhereColumn("c1_comments.post_id", "c1_posts.id").Where("c1_comments.body", "rel_cb")
 		})
 		nativeCb := func(j *querybuilder.Builder) *querybuilder.Builder {
@@ -791,15 +791,15 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 	})
 
 	t.Run("WhereHas with void func(Query) and RelationCallback inside Join", func(t *testing.T) {
-		voidCb := func(j contractsorm.Query) {
+		voidCb := func(j contractsorm.EngineQuery) {
 			j.WhereColumn("c1_comments.post_id", "c1_posts.id").Where("c1_comments.body", "from_void")
 		}
-		relCb := contractsorm.RelationCallback(func(j contractsorm.Query) contractsorm.Query {
+		relCb := contractsorm.RelationCallback(func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return j.WhereColumn("c1_videos.id", "c1_comments.commentable_id").Where("c1_videos.title", "from_relcb")
 		})
 
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().
 					Join("c1_comments", voidCb).
 					Join("c1_videos", relCb)
@@ -816,9 +816,9 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 
 	t.Run("typed-nil join callbacks are guarded against panics", func(t *testing.T) {
 		var (
-			nilReturning func(contractsorm.Query) contractsorm.Query
+			nilReturning func(contractsorm.EngineQuery) contractsorm.EngineQuery
 			nilRelCb     contractsorm.RelationCallback
-			nilVoid      func(contractsorm.Query)
+			nilVoid      func(contractsorm.EngineQuery)
 			nilNative    func(*querybuilder.Builder) *querybuilder.Builder
 		)
 		for _, cb := range []any{nilReturning, nilRelCb, nilVoid, nilNative} {
@@ -841,7 +841,7 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "conditions.err from returning Join callback",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					return base.Join("c1_posts", func(j contractsorm.Query) contractsorm.Query {
+					return base.Join("c1_posts", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return j.WhereColumn("c1_posts.user_id", "c1_users.id").Has("Comments", 1.23)
 					}).(*OrmBuilder)
 				},
@@ -850,7 +850,7 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "conditions.err from void Join callback",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					return base.Join("c1_posts", func(j contractsorm.Query) {
+					return base.Join("c1_posts", func(j contractsorm.EngineQuery) {
 						j.WhereColumn("c1_posts.user_id", "c1_users.id").WhereBelongsTo([]*c1User{}, "Author")
 					}).(*OrmBuilder)
 				},
@@ -859,7 +859,7 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "query.Error from returning Join callback",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					return base.Join("c1_posts", func(j contractsorm.Query) contractsorm.Query {
+					return base.Join("c1_posts", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return j.WhereColumn("c1_posts.user_id", "c1_users.id").Where("c1_posts.views", ">", nil)
 					}).(*OrmBuilder)
 				},
@@ -868,7 +868,7 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "query.Error from void Join callback",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					return base.Join("c1_posts", func(j contractsorm.Query) {
+					return base.Join("c1_posts", func(j contractsorm.EngineQuery) {
 						j.WhereColumn("c1_posts.user_id", "c1_users.id").OrderBy("id", "invalid")
 					}).(*OrmBuilder)
 				},
@@ -877,7 +877,7 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "returning typed-nil *OrmBuilder from Join callback",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					return base.Join("c1_posts", func(_ contractsorm.Query) contractsorm.Query {
+					return base.Join("c1_posts", func(_ contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return nilOrmBuilder
 					}).(*OrmBuilder)
 				},
@@ -886,8 +886,8 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "returning non-OrmBuilder mock Query from Join callback",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					mockQ := mocksorm.NewQuery(t)
-					return base.Join("c1_posts", func(_ contractsorm.Query) contractsorm.Query {
+					mockQ := mocksorm.NewEngineQuery(t)
+					return base.Join("c1_posts", func(_ contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return mockQ
 					}).(*OrmBuilder)
 				},
@@ -905,8 +905,8 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "conditions.err from Join callback inside WhereHas",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					return base.WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
-						return rel.Join("c1_comments", func(j contractsorm.Query) contractsorm.Query {
+					return base.WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
+						return rel.Join("c1_comments", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return j.Has("Post", 1.23)
 						})
 					}).(*OrmBuilder)
@@ -916,8 +916,8 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "query.Error from Join callback inside WhereHas",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					return base.WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
-						return rel.Join("c1_comments", func(j contractsorm.Query) contractsorm.Query {
+					return base.WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
+						return rel.Join("c1_comments", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return j.Where("c1_comments.body", ">", nil)
 						})
 					}).(*OrmBuilder)
@@ -1437,7 +1437,7 @@ func TestWhereMorphedTo_CustomKeysAndErrors(t *testing.T) {
 func TestWithoutTrashed_C1Interactions(t *testing.T) {
 	t.Run("WithoutTrashed inside WhereHas callback after WithTrashed preserves single is null at call position", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Where("category", "tech").WithTrashed().WithoutTrashed().Where("views", ">", 10)
 			}).(*OrmBuilder)
 
@@ -1454,7 +1454,7 @@ func TestWithoutTrashed_C1Interactions(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithTrashed().WithoutTrashed().Where("category", "go")
 				},
 			}).(*OrmBuilder)
@@ -1470,7 +1470,7 @@ func TestWithoutTrashed_C1Interactions(t *testing.T) {
 
 	t.Run("WithoutTrashed inside WithExists (WithAggregate exists) callback after WithTrashed", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			WithAggregate("Posts", "*", "exists", func(rel contractsorm.Query) contractsorm.Query {
+			WithAggregate("Posts", "*", "exists", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().WithoutTrashed().Where("views", ">", 5)
 			}).(*OrmBuilder)
 
@@ -1508,7 +1508,7 @@ func TestWithoutTrashed_C1Interactions(t *testing.T) {
 	t.Run("WithoutTrashed inside SelectSub closure argument preserves call position without duplicate deleted_at", func(t *testing.T) {
 		outer := newRelQueryWith(t, &c1User{}).WithTrashed().
 			Select("id").
-			SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+			SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Model(&c1Post{}).
 					Select("title").
 					Where("category", "tech").
@@ -1549,18 +1549,18 @@ func (c1PlainUser) Relations() map[string]contractsorm.Relation {
 }
 
 type c1TypedNilUnwrapper struct {
-	contractsorm.Query
-	inner contractsorm.Query
+	contractsorm.EngineQuery
+	inner contractsorm.EngineQuery
 }
 
-func (u *c1TypedNilUnwrapper) UnwrapBuilder() contractsorm.Query {
+func (u *c1TypedNilUnwrapper) UnwrapBuilder() contractsorm.EngineQuery {
 	return u.inner
 }
 
 func TestRemediation_NestedTrashedDoesNotBypassMissingWhereGuard(t *testing.T) {
 	t.Run("compileForceDelete refuses nested WithoutTrashed and OnlyTrashed on non-soft-delete model", func(t *testing.T) {
 		qWithout := newRelQueryWith(t, &c1PlainUser{}).
-			Where(func(sub contractsorm.Query) contractsorm.Query {
+			Where(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.WithoutTrashed()
 			}).(*OrmBuilder)
 		_, _, err := qWithout.compileForceDelete()
@@ -1568,7 +1568,7 @@ func TestRemediation_NestedTrashedDoesNotBypassMissingWhereGuard(t *testing.T) {
 		assert.ErrorIs(t, err, errors.OrmMissingWhereClause)
 
 		qOnly := newRelQueryWith(t, &c1PlainUser{}).
-			Where(func(sub contractsorm.Query) contractsorm.Query {
+			Where(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.OnlyTrashed()
 			}).(*OrmBuilder)
 		_, _, err = qOnly.compileForceDelete()
@@ -1578,8 +1578,8 @@ func TestRemediation_NestedTrashedDoesNotBypassMissingWhereGuard(t *testing.T) {
 
 	t.Run("compileDelete and compileUpdate refuse mounted scope with nested WithoutTrashed on non-soft-delete model", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1PlainUser{}).
-			ApplyScope("s", func(s contractsorm.Query) contractsorm.Query {
-				return s.Where(func(sub contractsorm.Query) contractsorm.Query {
+			ApplyScope("s", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return s.Where(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.WithoutTrashed()
 				})
 			}).(*OrmBuilder)
@@ -1595,7 +1595,7 @@ func TestRemediation_NestedTrashedDoesNotBypassMissingWhereGuard(t *testing.T) {
 
 	t.Run("nested WhereHas still satisfies missing-WHERE guard on compileForceDelete", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1PlainUser{}).
-			Where(func(sub contractsorm.Query) contractsorm.Query {
+			Where(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.WhereHas("Posts")
 			}).(*OrmBuilder)
 
@@ -1612,7 +1612,7 @@ func TestRemediation_NestedTrashedDoesNotBypassMissingWhereGuard(t *testing.T) {
 func TestRemediation_WhereHasCountComparisonPreservesCallbackSelects(t *testing.T) {
 	t.Run("WhereHas >= 2 with WithCount and Having", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithCount("Comments").Having("comments_count", ">", 1)
 			}, ">=", 2).(*OrmBuilder)
 
@@ -1628,7 +1628,7 @@ func TestRemediation_WhereHasCountComparisonPreservesCallbackSelects(t *testing.
 	t.Run("WhereHas >= 2 with SelectSub and bindings plus Having", func(t *testing.T) {
 		sub := newRelQueryWith(t, &c1Comment{}).SelectRaw("count(*)").Where("body", "like", "%x%")
 		q := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.SelectSub(sub, "cc").Having("cc", ">", 1)
 			}, ">=", 2).(*OrmBuilder)
 
@@ -1643,7 +1643,7 @@ func TestRemediation_WhereHasCountComparisonPreservesCallbackSelects(t *testing.
 
 	t.Run("WhereHas >= 2 with explicit Select replaces count(*)", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Select("title").Where("views", ">", 5)
 			}, ">=", 2).(*OrmBuilder)
 
@@ -1658,7 +1658,7 @@ func TestRemediation_WhereHasCountComparisonPreservesCallbackSelects(t *testing.
 
 	t.Run("WhereHas >= 2 with Select(*) replaces count(*)", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Select("*")
 			}, ">=", 2).(*OrmBuilder)
 
@@ -1673,7 +1673,7 @@ func TestRemediation_WhereHasCountComparisonPreservesCallbackSelects(t *testing.
 
 	t.Run("WhereHas >= 2 with SelectRaw appends alongside count(*)", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.SelectRaw("count(distinct category)")
 			}, ">=", 2).(*OrmBuilder)
 
@@ -1690,7 +1690,7 @@ func TestRemediation_WhereHasCountComparisonPreservesCallbackSelects(t *testing.
 		withCleanMorphMap(t)
 		sub := newRelQueryWith(t, &c1Comment{}).SelectRaw("count(*)").Where("body", "like", "%z%")
 		q := newRelQueryWith(t, &c1Comment{}).
-			WhereHasMorph("Commentable", []any{&c1Post{}}, func(rel contractsorm.Query) contractsorm.Query {
+			WhereHasMorph("Commentable", []any{&c1Post{}}, func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.SelectSub(sub, "cc").Having("cc", ">", 1)
 			}, ">=", 2).(*OrmBuilder)
 
@@ -1710,7 +1710,7 @@ func TestRemediation_WithCountAndSelectSubOrderAndWildcard(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.Where("views", ">", 5)
 				},
 			}).
@@ -1733,7 +1733,7 @@ func TestRemediation_WithCountAndSelectSubOrderAndWildcard(t *testing.T) {
 			Select("id").
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.Where("views", ">", 5)
 				},
 			}).
@@ -1754,7 +1754,7 @@ func TestRemediation_WithCountAndSelectSubOrderAndWildcard(t *testing.T) {
 			SelectSub(subPost, "s").
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.Where("views", ">", 5)
 				},
 			}).(*OrmBuilder)
@@ -1771,11 +1771,11 @@ func TestRemediation_WithCountAndSelectSubOrderAndWildcard(t *testing.T) {
 	t.Run("WhereHas callback WithCount followed by SelectSub preserves order and bindings", func(t *testing.T) {
 		subComment := newRelQueryWith(t, &c1Comment{}).Select("body").Where("body", "s_bind").Limit(1)
 		q := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.
 					WithCount(contractsorm.RelationCount{
 						Name: "Comments",
-						Callback: func(c contractsorm.Query) contractsorm.Query {
+						Callback: func(c contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return c.Where("body", "c_bind")
 						},
 					}).
@@ -1795,7 +1795,7 @@ func TestRemediation_WithCountAndSelectSubOrderAndWildcard(t *testing.T) {
 func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(t *testing.T) {
 	t.Run("Distinct inside WhereHas, WhereHas >= 2, and WithCount", func(t *testing.T) {
 		q1 := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Select("id").Distinct()
 			}).(*OrmBuilder)
 		sql, bindings, err := q1.compileSelect()
@@ -1807,7 +1807,7 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 		assert.Empty(t, bindings)
 
 		q2 := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Distinct()
 			}).(*OrmBuilder)
 		sql, _, err = q2.compileSelect()
@@ -1818,7 +1818,7 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 		)
 
 		q3 := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Distinct()
 			}, ">=", 2).(*OrmBuilder)
 		sql, _, err = q3.compileSelect()
@@ -1831,7 +1831,7 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 		q4 := newRelQueryWith(t, &c1User{}).
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.Select("category").Distinct()
 				},
 			}).(*OrmBuilder)
@@ -1845,7 +1845,7 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 		q5 := newRelQueryWith(t, &c1User{}).
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.Distinct()
 				},
 			}).(*OrmBuilder)
@@ -1859,8 +1859,8 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 
 	t.Run("mounted scope inside WhereHas compiles WithCount eagerly (EXISTS and count >= 2)", func(t *testing.T) {
 		qExists := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
-				return rel.ApplyScope("wc", func(s contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return rel.ApplyScope("wc", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.WithCount("Comments")
 				})
 			}).(*OrmBuilder)
@@ -1874,8 +1874,8 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 		assert.Empty(t, bindings)
 
 		qCount := newRelQueryWith(t, &c1User{}).
-			WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
-				return rel.ApplyScope("wc", func(s contractsorm.Query) contractsorm.Query {
+			WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return rel.ApplyScope("wc", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.WithCount("Comments")
 				})
 			}, ">=", 2).(*OrmBuilder)
@@ -1893,11 +1893,11 @@ func TestRemediation_RelationCallbacksPreserveDistinctAndMountedScopeSelectSubs(
 func TestRemediation_JoinCallbackDeferredWheresClonesAndNilGuard(t *testing.T) {
 	t.Run("join callback resolves deferred WithoutTrashed and WhereHas without leaking markers", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			Join("c1_posts", func(j contractsorm.Query) contractsorm.Query {
+			Join("c1_posts", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return j.Model(&c1Post{}).
 					WhereColumn("c1_posts.user_id", "c1_users.id").
 					WithoutTrashed().
-					WhereHas("Comments", func(c contractsorm.Query) contractsorm.Query {
+					WhereHas("Comments", func(c contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return c.Where("body", "hi")
 					})
 			}).(*OrmBuilder)
@@ -1913,7 +1913,7 @@ func TestRemediation_JoinCallbackDeferredWheresClonesAndNilGuard(t *testing.T) {
 
 	t.Run("join callback returning Clone preserves ON clauses for ORM and native query builders", func(t *testing.T) {
 		qORM := newRelQueryWith(t, &c1User{}).
-			Join("c1_posts", func(j contractsorm.Query) contractsorm.Query {
+			Join("c1_posts", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return j.(*OrmBuilder).Clone().WhereColumn("c1_posts.user_id", "c1_users.id").Where("c1_posts.views", ">", 3)
 			}).(*OrmBuilder)
 
@@ -1941,7 +1941,7 @@ func TestRemediation_JoinCallbackDeferredWheresClonesAndNilGuard(t *testing.T) {
 
 	t.Run("join callback returning uninitialized OrmBuilder does not panic and records error", func(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).
-			Join("c1_posts", func(j contractsorm.Query) contractsorm.Query {
+			Join("c1_posts", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return &OrmBuilder{}
 			}).(*OrmBuilder)
 
@@ -1963,7 +1963,7 @@ func TestRemediation_TypedNilUnwrapperDoesNotPanic(t *testing.T) {
 	assert.Nil(t, built)
 
 	q := newRelQueryWith(t, &c1User{}).
-		WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+		WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 			rel.Where("views", ">", 2)
 			return nilWrapper
 		}).(*OrmBuilder)
@@ -2007,21 +2007,21 @@ type c1OfmUser struct {
 func (c1OfmUser) TableName() string { return "c1_ofm_users" }
 
 func (c1OfmUser) Relations() map[string]contractsorm.Relation {
-	scopeWithCount := func(q contractsorm.Query) contractsorm.Query {
+	scopeWithCount := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WithCount(contractsorm.RelationCount{
 			Name:  "Comments",
 			Alias: "sc_count",
-			Callback: func(c contractsorm.Query) contractsorm.Query {
+			Callback: func(c contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return c.Where("id", ">", 20)
 			},
 		})
 	}
-	closureSelectAndCount := func(q contractsorm.Query) contractsorm.Query {
+	closureSelectAndCount := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.SelectRaw("? as marker", 9).
 			WithCount(contractsorm.RelationCount{
 				Name:  "Comments",
 				Alias: "fc",
-				Callback: func(c contractsorm.Query) contractsorm.Query {
+				Callback: func(c contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return c.Where("id", ">", 10)
 				},
 			}).
@@ -2032,7 +2032,7 @@ func (c1OfmUser) Relations() map[string]contractsorm.Relation {
 			Related:    &c1Post{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("sc", scopeWithCount).OfMany("id", "max", closureSelectAndCount)
 			},
 		},
@@ -2040,7 +2040,7 @@ func (c1OfmUser) Relations() map[string]contractsorm.Relation {
 			Related:    &c1Post{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("sc", scopeWithCount).OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "views", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
@@ -2051,8 +2051,8 @@ func (c1OfmUser) Relations() map[string]contractsorm.Relation {
 			Related:    &c1Post{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.OfMany("id", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Select("title").WithCount("Comments")
 				})
 			},
@@ -2065,7 +2065,7 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		q := newRelQueryWith(t, &c1User{}).WithTrashed().
 			WithCount(contractsorm.RelationCount{
 				Name: "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithTrashed().Where("views", ">", 5)
 				},
 			}).(*OrmBuilder)
@@ -2095,12 +2095,12 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		q1.WithCount(contractsorm.RelationCount{
 			Name:  "Posts",
 			Alias: "p_cnt",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().Where("category", "a")
 			},
 		})
 		q1.query.AddSelect("name")
-		q1.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+		q1.SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("c1_posts").Select("title").Where("category", "b")
 		}, "sub_title")
 		q1.SelectRaw("? as tag", "c")
@@ -2119,11 +2119,11 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		q2.WithCount(contractsorm.RelationCount{
 			Name:  "Posts",
 			Alias: "p_cnt",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().Where("category", "y")
 			},
 		})
-		q2.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+		q2.SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("c1_posts").Select("title").Where("category", "z")
 		}, "sub_title")
 		q2.query.AddSelect("id")
@@ -2138,7 +2138,7 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 
 		// Order 3: SelectSub -> AddSelect -> SelectRaw -> WithExists -> WithCount
 		q3 := newRelQueryWith(t, &c1User{}).WithTrashed().(*OrmBuilder)
-		q3.SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+		q3.SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("c1_posts").Select("title").Where("category", "m")
 		}, "sub_title")
 		q3.query.AddSelect("id")
@@ -2147,7 +2147,7 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		q3.WithCount(contractsorm.RelationCount{
 			Name:  "Posts",
 			Alias: "p_cnt",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().Where("category", "o")
 			},
 		})
@@ -2166,7 +2166,7 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 			WithCount(contractsorm.RelationCount{
 				Name:  "Posts",
 				Alias: "base_count",
-				Callback: func(rel contractsorm.Query) contractsorm.Query {
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithTrashed().Where("views", ">", 1)
 				},
 			}).(*OrmBuilder)
@@ -2175,7 +2175,7 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		branchA.WithCount(contractsorm.RelationCount{
 			Name:  "Posts",
 			Alias: "branch_a_count",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.WithTrashed().Where("views", ">", 10)
 			},
 		})
@@ -2213,12 +2213,12 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		assert.Contains(t, sql1, `as "children_count" from "c1_self_nodes"`)
 	})
 
-	t.Run("WithCount with custom Table plus Model mirrors Laravel from.*", func(t *testing.T) {
+	t.Run("WithCount with custom Table plus Model qualifies outer select and parent correlation", func(t *testing.T) {
 		qCustom := newRelQuery(t).Table("custom_users").Model(&c1User{}).WithTrashed().WithCount("Posts").(*OrmBuilder)
 		sqlCustom, bindingsCustom, err := qCustom.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select "custom_users".*, (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_count" from "custom_users"`,
+			`select "custom_users".*, (select count(*) from "c1_posts" where "custom_users"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_count" from "custom_users"`,
 			sqlCustom,
 		)
 		assert.Empty(t, bindingsCustom)
@@ -2227,7 +2227,7 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		sqlAlias, bindingsAlias, err := qAlias.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select "c1_users" as "u.*", (select count(*) from "c1_posts" where "c1_users"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_count" from "c1_users" as "u"`,
+			`select "u".*, (select count(*) from "c1_posts" where "u"."id" = "c1_posts"."user_id" and "c1_posts"."deleted_at" is null) as "posts_count" from "c1_users" as "u"`,
 			sqlAlias,
 		)
 		assert.Empty(t, bindingsAlias)
@@ -2240,7 +2240,7 @@ func TestWithAggregate_EagerLaravelParity(t *testing.T) {
 		sqlPrefixed, bindingsPrefixed, err := qPrefixed.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select "pre_custom_users".*, (select count(*) from "pre_c1_posts" where "pre_c1_users"."id" = "pre_c1_posts"."user_id" and "pre_c1_posts"."deleted_at" is null) as "posts_count", exists(select * from "pre_c1_posts" where "pre_c1_users"."id" = "pre_c1_posts"."user_id" and "pre_c1_posts"."deleted_at" is null) as "posts_exists" from "pre_custom_users"`,
+			`select "pre_custom_users".*, (select count(*) from "pre_c1_posts" where "pre_custom_users"."id" = "pre_c1_posts"."user_id" and "pre_c1_posts"."deleted_at" is null) as "posts_count", exists(select * from "pre_c1_posts" where "pre_custom_users"."id" = "pre_c1_posts"."user_id" and "pre_c1_posts"."deleted_at" is null) as "posts_exists" from "pre_custom_users"`,
 			sqlPrefixed,
 		)
 		assert.Empty(t, bindingsPrefixed)

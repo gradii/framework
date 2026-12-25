@@ -13,14 +13,11 @@ import (
 	databaseorm "github.com/gradii/framework/database/orm"
 )
 
-func enableWithCountQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enableWithCountQueryLog(t *testing.T, tx *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, tx.WithContext(ctx)
 }
 
 type sqlAssertSDAuthor struct {
@@ -56,78 +53,64 @@ type sqlAssertSDBook struct {
 func (sqlAssertSDBook) TableName() string { return "sd_books" }
 
 func TestEloquentWithCountSQL_ScopedCallbackAndOuterWhereBindingsOrder(t *testing.T) {
-	query := newRelationQuery(t)
-	ewcSchema(t, query)
+	tx := newRelationQuery(t)
+	ewcSchema(t, tx)
 
 	one := ewcModel1{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&one))
+	require.NoError(t, tx.Query[ewcModel1]().Create(&one))
 
 	two1 := ewcModel2{}
 	two2 := ewcModel2{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Twos").Create(&two1))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Twos").Create(&two2))
+	require.NoError(t, tx.HasMany[ewcModel2](&one, "Twos").Create(&two1))
+	require.NoError(t, tx.HasMany[ewcModel2](&one, "Twos").Create(&two2))
 
 	four1 := ewcModel4{}
 	four2 := ewcModel4{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Fours").Create(&four1))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Fours").Create(&four2))
+	require.NoError(t, tx.HasMany[ewcModel4](&one, "Fours").Create(&four1))
+	require.NoError(t, tx.HasMany[ewcModel4](&one, "Fours").Create(&four2))
 
 	// Chain outer Where BEFORE and AFTER WithCount callbacks to verify select bindings always precede where bindings.
-	builder := cloneRelationQuery(t, query).Model(&ewcModel1{}).
+	builder := tx.Query[ewcModel1]().
 		Where("id", ">=", 1).
 		WithCount(
-			contractsorm.RelationCount{
-				Name: "Twos",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.Where("id", ">=", 2)
-				},
-			},
-			contractsorm.RelationCount{
-				Name:  "Fours",
-				Alias: "fours_count",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.Where("one_id", "=", 1)
-				},
-			},
+			contractsorm.CountOf[ewcModel2]("Twos", "", func(q contractsorm.Query[ewcModel2]) contractsorm.Query[ewcModel2] {
+				return q.Where("id", ">=", 2)
+			}),
+			contractsorm.CountOf[ewcModel4]("Fours", "fours_count", func(q contractsorm.Query[ewcModel4]) contractsorm.Query[ewcModel4] {
+				return q.Where("one_id", "=", 1)
+			}),
 		).
 		Where("id", "<=", 10)
 
 	assert.Equal(t,
 		`select "one".*, (select count(*) from "two" where "one"."id" = "two"."one_id" and "id" >= ?) as "twos_count", (select count(*) from "four" where "one"."id" = "four"."one_id" and "one_id" = ? and "id" > ?) as "fours_count" from "one" where "id" >= ? and "id" <= ?`,
-		builder.ToSql().Get(&[]ewcModel1{}),
+		builder.ToSql().Get(),
 	)
 	assert.Equal(t,
 		`select "one".*, (select count(*) from "two" where "one"."id" = "two"."one_id" and "id" >= 2) as "twos_count", (select count(*) from "four" where "one"."id" = "four"."one_id" and "one_id" = 1 and "id" > 1) as "fours_count" from "one" where "id" >= 1 and "id" <= 10`,
-		builder.ToRawSql().Get(&[]ewcModel1{}),
+		builder.ToRawSql().Get(),
 	)
 
 	// Inspect raw select vs where binding buckets and flattened execution order on inner query.Builder.
-	inner := builder.(*databasegorm.OrmBuilder).GetQuery()
+	inner := builder.Unwrap().(*databasegorm.OrmBuilder).GetQuery()
 	assert.Equal(t, []any{2, 1, 1}, inner.GetRawBindings()["select"])
 	assert.Equal(t, []any{1, 10}, inner.GetRawBindings()["where"])
 	assert.Equal(t, []any{2, 1, 1, 1, 10}, inner.GetBindings())
 
-	ctx, logged := enableWithCountQueryLog(t, query)
-	var results []ewcModel1
-	require.NoError(t, logged.Model(&ewcModel1{}).
+	ctx, logged := enableWithCountQueryLog(t, tx)
+	results, err := logged.Query[ewcModel1]().
 		Where("id", ">=", 1).
 		WithCount(
-			contractsorm.RelationCount{
-				Name: "Twos",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.Where("id", ">=", 2)
-				},
-			},
-			contractsorm.RelationCount{
-				Name:  "Fours",
-				Alias: "fours_count",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.Where("one_id", "=", 1)
-				},
-			},
+			contractsorm.CountOf[ewcModel2]("Twos", "", func(q contractsorm.Query[ewcModel2]) contractsorm.Query[ewcModel2] {
+				return q.Where("id", ">=", 2)
+			}),
+			contractsorm.CountOf[ewcModel4]("Fours", "fours_count", func(q contractsorm.Query[ewcModel4]) contractsorm.Query[ewcModel4] {
+				return q.Where("one_id", "=", 1)
+			}),
 		).
 		Where("id", "<=", 10).
-		Get(&results))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, results, 1)
 	require.NotNil(t, results[0].TwosCount)
@@ -144,59 +127,53 @@ func TestEloquentWithCountSQL_ScopedCallbackAndOuterWhereBindingsOrder(t *testin
 }
 
 func TestEloquentWithCountSQL_SoftDeletesInSubqueryAndOuterQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table sd_authors (id integer primary key autoincrement, name text not null, deleted_at datetime null)`,
 		`create table sd_books (id integer primary key autoincrement, author_id integer not null, status text not null, deleted_at datetime null)`,
 	)
 
 	alice := sqlAssertSDAuthor{Name: "Alice"}
 	deletedAuthor := sqlAssertSDAuthor{Name: "Alice"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&alice))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedAuthor))
-	_, err := cloneRelationQuery(t, query).Delete(&deletedAuthor)
+	require.NoError(t, tx.Query[sqlAssertSDAuthor]().Create(&alice))
+	require.NoError(t, tx.Query[sqlAssertSDAuthor]().Create(&deletedAuthor))
+	_, err := tx.Query[sqlAssertSDAuthor]().Delete(&deletedAuthor)
 	require.NoError(t, err)
 
 	liveBook := sqlAssertSDBook{AuthorID: alice.ID, Status: "published"}
 	trashedBook := sqlAssertSDBook{AuthorID: alice.ID, Status: "published"}
 	draftBook := sqlAssertSDBook{AuthorID: alice.ID, Status: "draft"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&liveBook))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&trashedBook))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&draftBook))
-	_, err = cloneRelationQuery(t, query).Delete(&trashedBook)
+	require.NoError(t, tx.Query[sqlAssertSDBook]().Create(&liveBook))
+	require.NoError(t, tx.Query[sqlAssertSDBook]().Create(&trashedBook))
+	require.NoError(t, tx.Query[sqlAssertSDBook]().Create(&draftBook))
+	_, err = tx.Query[sqlAssertSDBook]().Delete(&trashedBook)
 	require.NoError(t, err)
 
 	// 1. Default soft deletes on both inner count subquery and outer query.
-	defaultBuilder := cloneRelationQuery(t, query).Model(&sqlAssertSDAuthor{}).
+	defaultBuilder := tx.Query[sqlAssertSDAuthor]().
 		Where("name", "Alice").
-		WithCount(contractsorm.RelationCount{
-			Name: "Books",
-			Callback: func(q contractsorm.Query) contractsorm.Query {
-				return q.Where("status", "published")
-			},
-		})
+		WithCountRel[sqlAssertSDBook]("Books", "", func(q contractsorm.Query[sqlAssertSDBook]) contractsorm.Query[sqlAssertSDBook] {
+		return q.Where("status", "published")
+	})
 
 	assert.Equal(t,
 		`select "sd_authors".*, (select count(*) from "sd_books" where "sd_authors"."id" = "sd_books"."author_id" and "status" = ? and "sd_books"."deleted_at" is null) as "books_count" from "sd_authors" where "name" = ? and "sd_authors"."deleted_at" is null`,
-		defaultBuilder.ToSql().Get(&[]sqlAssertSDAuthor{}),
+		defaultBuilder.ToSql().Get(),
 	)
 	assert.Equal(t,
 		`select "sd_authors".*, (select count(*) from "sd_books" where "sd_authors"."id" = "sd_books"."author_id" and "status" = 'published' and "sd_books"."deleted_at" is null) as "books_count" from "sd_authors" where "name" = 'Alice' and "sd_authors"."deleted_at" is null`,
-		defaultBuilder.ToRawSql().Get(&[]sqlAssertSDAuthor{}),
+		defaultBuilder.ToRawSql().Get(),
 	)
-	assert.Equal(t, []any{"published", "Alice"}, defaultBuilder.(*databasegorm.OrmBuilder).GetQuery().GetBindings())
+	assert.Equal(t, []any{"published", "Alice"}, defaultBuilder.Unwrap().(*databasegorm.OrmBuilder).GetQuery().GetBindings())
 
-	ctx1, logged1 := enableWithCountQueryLog(t, query)
-	var defaultAuthors []sqlAssertSDAuthor
-	require.NoError(t, logged1.Model(&sqlAssertSDAuthor{}).
+	ctx1, logged1 := enableWithCountQueryLog(t, tx)
+	defaultAuthors, err := logged1.Query[sqlAssertSDAuthor]().
 		Where("name", "Alice").
-		WithCount(contractsorm.RelationCount{
-			Name: "Books",
-			Callback: func(q contractsorm.Query) contractsorm.Query {
-				return q.Where("status", "published")
-			},
-		}).
-		Get(&defaultAuthors))
+		WithCountRel[sqlAssertSDBook]("Books", "", func(q contractsorm.Query[sqlAssertSDBook]) contractsorm.Query[sqlAssertSDBook] {
+		return q.Where("status", "published")
+	}).
+		Get()
+	require.NoError(t, err)
 	require.Len(t, defaultAuthors, 1)
 	require.NotNil(t, defaultAuthors[0].BooksCount)
 	assert.Equal(t, int64(1), *defaultAuthors[0].BooksCount)
@@ -209,21 +186,18 @@ func TestEloquentWithCountSQL_SoftDeletesInSubqueryAndOuterQuery(t *testing.T) {
 	)
 
 	// 2. Inner WithTrashed() inside WithCount callback omits inner deleted_at is null while preserving outer deleted_at is null.
-	ctx2, logged2 := enableWithCountQueryLog(t, query)
-	var innerTrashedAuthors []sqlAssertSDAuthor
-	innerTrashedQuery := logged2.Model(&sqlAssertSDAuthor{}).
+	ctx2, logged2 := enableWithCountQueryLog(t, tx)
+	innerTrashedQuery := logged2.Query[sqlAssertSDAuthor]().
 		Where("name", "Alice").
-		WithCount(contractsorm.RelationCount{
-			Name: "Books",
-			Callback: func(q contractsorm.Query) contractsorm.Query {
-				return q.WithTrashed().Where("status", "published")
-			},
-		})
+		WithCountRel[sqlAssertSDBook]("Books", "", func(q contractsorm.Query[sqlAssertSDBook]) contractsorm.Query[sqlAssertSDBook] {
+		return q.WithTrashed().Where("status", "published")
+	})
 	assert.Equal(t,
 		`select "sd_authors".*, (select count(*) from "sd_books" where "sd_authors"."id" = "sd_books"."author_id" and "status" = ?) as "books_count" from "sd_authors" where "name" = ? and "sd_authors"."deleted_at" is null`,
-		innerTrashedQuery.ToSql().Get(&[]sqlAssertSDAuthor{}),
+		innerTrashedQuery.ToSql().Get(),
 	)
-	require.NoError(t, innerTrashedQuery.Get(&innerTrashedAuthors))
+	innerTrashedAuthors, err := innerTrashedQuery.Get()
+	require.NoError(t, err)
 	require.Len(t, innerTrashedAuthors, 1)
 	require.NotNil(t, innerTrashedAuthors[0].BooksCount)
 	assert.Equal(t, int64(2), *innerTrashedAuthors[0].BooksCount)

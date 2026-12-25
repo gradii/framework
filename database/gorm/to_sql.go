@@ -5,6 +5,7 @@ import (
 	basedb "github.com/gradii/framework/database/db"
 	databaseorm "github.com/gradii/framework/database/orm"
 	querybuilder "github.com/gradii/framework/database/query"
+	"github.com/gradii/framework/errors"
 )
 
 // ToSql reports the statement a query would run, without running it.
@@ -50,17 +51,24 @@ func (r *ToSql) Create(value any) string {
 }
 
 func (r *ToSql) Delete(dests ...any) string {
+	dest, targetModel, err := normalizeDeleteDests(dests)
+	if err != nil {
+		return r.render("", nil, err)
+	}
+
 	var (
 		origModel = r.query.model
-		dest      any
 		query     *OrmBuilder
 	)
 
-	if len(dests) > 0 {
-		dest = dests[0]
-		query = r.query.forTarget(dest)
+	if targetModel != nil {
+		query = r.query.forTarget(targetModel)
 	} else {
 		query = r.query.bindConnection()
+	}
+
+	if err := query.ensureDeleteWhere(origModel, dest, len(dests) > 0); err != nil {
+		return r.render("", nil, err)
 	}
 
 	if column, ok := query.softDeleteColumn(); ok {
@@ -80,16 +88,21 @@ func (r *ToSql) Delete(dests ...any) string {
 }
 
 func (r *ToSql) Find(dest any, conds ...any) string {
+	if err := filterFindConditions(conds...); err != nil {
+		return r.render("", nil, err)
+	}
+
 	var query *OrmBuilder
 	if len(conds) == 0 {
 		query = r.query.forTarget(dest)
 	} else {
 		query = r.query.forTarget(dest).cloneInternal()
 		query = query.withFindConditionsFor(dest, conds)
-		if isScalarFindKey(conds) {
+		if isScalarFindKey(conds) && !isSlicePointer(dest) {
 			query.query.Limit(1)
 		}
 	}
+	query = query.applyScopes()
 
 	statement, bindings, err := query.compileSelect()
 
@@ -107,17 +120,29 @@ func (r *ToSql) First(dest any) string {
 }
 
 func (r *ToSql) ForceDelete(dests ...any) string {
+	dest, targetModel, err := normalizeDeleteDests(dests)
+	if err != nil {
+		return r.render("", nil, err)
+	}
+
 	var (
 		origModel = r.query.model
-		dest      any
 		query     *OrmBuilder
 	)
 
-	if len(dests) > 0 {
-		dest = dests[0]
-		query = r.query.forTarget(dest)
+	if targetModel != nil {
+		query = r.query.forTarget(targetModel)
 	} else {
 		query = r.query.bindConnection()
+	}
+
+	if err := query.err(); err != nil {
+		return r.render("", nil, err)
+	}
+	if len(dests) > 0 {
+		if _, keys := query.modelKey(dest); len(keys) == 0 && !query.hasWhereConditions(query.query) {
+			return r.render("", nil, errors.OrmMissingWhereClause)
+		}
 	}
 
 	statement, bindings, err := query.compileForceDeleteWith(origModel, dest)
@@ -131,7 +156,7 @@ func (r *ToSql) Get(dest any) string {
 }
 
 func (r *ToSql) Pluck(column string, dest any) string {
-	query := r.query.forTarget(dest).applyScopes().bindConnection()
+	query := r.query.forReadTarget(dest).applyScopes().bindConnection()
 
 	query = query.withoutThroughReadSelect().withoutPivotReadSelect()
 
@@ -172,7 +197,7 @@ func (r *ToSql) Save(dest any) string {
 }
 
 func (r *ToSql) Sum(column string, dest any) string {
-	query := r.query.forTarget(dest)
+	query := r.query.forReadTarget(dest)
 
 	statement, bindings, err := query.compileAggregate("sum", []any{column})
 
@@ -185,6 +210,9 @@ func (r *ToSql) Update(column any, value ...any) string {
 	}
 
 	query := r.query.bindConnection()
+	if hasStringColumns(query.query.Selects()) && len(query.omit) > 0 {
+		return r.render("", nil, errors.OrmQuerySelectAndOmitsConflict)
+	}
 
 	values := column
 	if name, ok := column.(string); ok && len(value) > 0 {
@@ -194,6 +222,9 @@ func (r *ToSql) Update(column any, value ...any) string {
 	assignments, err := query.updateAssignments(values)
 	if err != nil {
 		return r.render("", nil, err)
+	}
+	if len(assignments) == 0 {
+		return ""
 	}
 
 	statement, bindings, err := query.compileUpdateScoped(assignments, query.model, nil, false)

@@ -58,6 +58,7 @@ type OrmBuilder struct {
 	// Eloquent\Builder 1:1 state:
 	query               *querybuilder.Builder
 	model               any
+	targetModel         any
 	eagerLoad           []eagerLoadEntry
 	scopes              []mountedScope
 	removedScopes       []string
@@ -68,14 +69,15 @@ type OrmBuilder struct {
 	onCloneCallbacks    []onCloneEntry
 
 	// Write-path & subquery correlation state:
-	unscopedDelete    bool
-	omit              []string
-	withZero          []string
-	withoutEvents     bool
-	withoutTimestamps int
-	withoutTouch      bool
-	existenceAlias    string
-	relation          *relationState
+	unscopedDelete     bool
+	explicitConnection bool
+	omit               []string
+	withZero           []string
+	withoutEvents      bool
+	withoutTimestamps  int
+	withoutTouch       bool
+	existenceAlias     string
+	relation           *relationState
 }
 
 func NewOrmBuilder(
@@ -215,11 +217,11 @@ func (r *OrmBuilder) ConnectionIsCurrent() bool {
 }
 
 // DEPRECATED Use BeginTransaction instead.
-func (r *OrmBuilder) Begin() (contractsorm.Query, error) {
+func (r *OrmBuilder) Begin() (contractsorm.EngineQuery, error) {
 	return r.BeginTransaction()
 }
 
-func (r *OrmBuilder) BeginTransaction() (contractsorm.Query, error) {
+func (r *OrmBuilder) BeginTransaction() (contractsorm.EngineQuery, error) {
 	if r.InTransaction() {
 		manager, parent := r.txManager, r.txRecord
 		if manager == nil {
@@ -240,24 +242,28 @@ func (r *OrmBuilder) BeginTransaction() (contractsorm.Query, error) {
 		child.txRecord = record
 		return child, nil
 	}
+	bound := r.bindConnection()
+	if err := bound.err(); err != nil {
+		return nil, err
+	}
 	// Discover capabilities before BEGIN leases the only connection in a one-connection pool.
-	if _, versioned := r.components.Dialect.(contractsdriver.DialectWithServerVersion); versioned && r.components.VersionSource != nil {
-		if _, err := r.components.VersionSource(r.ctx); err != nil {
+	if _, versioned := bound.components.Dialect.(contractsdriver.DialectWithServerVersion); versioned && bound.components.VersionSource != nil {
+		if _, err := bound.components.VersionSource(bound.ctx); err != nil {
 			return nil, err
 		}
 	}
 
-	options, err := databasedriver.TransactionOptions(r.config, r.dbConfig.Connection)
+	options, err := databasedriver.TransactionOptions(bound.config, bound.dbConfig.Connection)
 	if err != nil {
 		return nil, err
 	}
 
-	tx, err := r.writer.BeginTx(r.ctx, options)
+	tx, err := bound.writer.BeginTx(bound.ctx, options)
 	if err != nil {
 		return nil, err
 	}
 
-	return r.new(tx), nil
+	return bound.new(tx), nil
 }
 
 func (r *OrmBuilder) Commit() error {
@@ -732,7 +738,11 @@ func (r *OrmBuilder) orderedForChunk() *OrmBuilder {
 		return r.cloneInternal().withError(errors.QueryOrderRequired).(*OrmBuilder)
 	}
 
-	r.query.OrderByRaw(r.queryGrammar.Wrap(column)+" asc", nil)
+	grammar := r.queryGrammar
+	if !r.InTransaction() {
+		grammar = r.bindConnection().queryGrammar
+	}
+	r.query.OrderByRaw(grammar.Wrap(column)+" asc", nil)
 
 	return r
 }
@@ -765,7 +775,7 @@ func (r *OrmBuilder) chunkByIdColumn(column []string) (string, string) {
 			keyColumn = r.qualifiedPrimaryKeyColumn()
 		default:
 			if model := r.parentModel(); model != nil {
-				if schema, err := parseSchema(model); err == nil && len(schema.PrimaryFields) > 0 {
+				if schema, err := parseSchemaWithTable(model, r.declaredTable()); err == nil && len(schema.PrimaryFields) > 0 {
 					keyColumn = schema.PrimaryFields[0].DBName
 				}
 			}
@@ -1024,29 +1034,84 @@ func (r *OrmBuilder) Cursor() chan contractsdb.Row {
 }
 
 func (r *OrmBuilder) DB() (*sql.DB, error) {
+	if !r.InTransaction() {
+		query, err := r.effectiveConnectionBuilder()
+		if err != nil {
+			return nil, err
+		}
+
+		return query.writer, nil
+	}
+
 	return r.writer, nil
 }
 
+func normalizeDeleteDests(dests []any) (dest any, targetModel any, err error) {
+	if len(dests) == 0 {
+		return nil, nil, nil
+	}
+	var firstType reflect.Type
+	for i, d := range dests {
+		if d == nil || isTypedNil(d) {
+			return nil, nil, errors.OrmQueryInvalidModel.Args("nil")
+		}
+		m, mErr := modelToStruct(d)
+		if mErr != nil {
+			return nil, nil, mErr
+		}
+		if m == nil {
+			return nil, nil, errors.OrmQueryInvalidModel.Args("nil")
+		}
+		ind := reflect.Indirect(reflect.ValueOf(m))
+		if !ind.IsValid() || ind.Kind() != reflect.Struct {
+			return nil, nil, errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", d))
+		}
+		elemType := ind.Type()
+		if i == 0 {
+			firstType = elemType
+		} else if elemType != firstType {
+			return nil, nil, errors.OrmQueryInvalidModel.Args(elemType.String())
+		}
+	}
+	if len(dests) == 1 {
+		return dests[0], dests[0], nil
+	}
+
+	return dests, dests[0], nil
+}
+
 func (r *OrmBuilder) Delete(dests ...any) (*contractsdb.Result, error) {
+	dest, targetModel, err := normalizeDeleteDests(dests)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		origModel = r.model
-		dest      any
 		query     *OrmBuilder
 	)
 
-	if len(dests) > 0 {
-		dest = dests[0]
-		query = r.forTarget(dest)
+	if targetModel != nil {
+		query = r.forTarget(targetModel)
 	} else {
 		query = r.bindConnection()
 	}
 
-	if err := query.deletingWith(origModel, dest); err != nil {
-		return nil, err
+	if query.onDelete == nil || len(dests) > 0 {
+		if err := query.ensureDeleteWhere(origModel, dest, len(dests) > 0); err != nil {
+			return nil, err
+		}
 	}
 
-	if err := query.touchOwners(dest); err != nil {
-		return nil, err
+	for _, d := range dests {
+		if err := query.deletingWith(origModel, d); err != nil {
+			return nil, err
+		}
+		if hasID(d) {
+			if err := query.touchOwners(d); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	res, err := query.deleteOrSoftDelete(origModel, dest)
@@ -1054,8 +1119,10 @@ func (r *OrmBuilder) Delete(dests ...any) (*contractsdb.Result, error) {
 		return nil, err
 	}
 
-	if err := query.deletedWith(origModel, dest); err != nil {
-		return nil, err
+	for _, d := range dests {
+		if err := query.deletedWith(origModel, d); err != nil {
+			return nil, err
+		}
 	}
 
 	return res, nil
@@ -1074,12 +1141,12 @@ func (r *OrmBuilder) Destroy(ids ...any) (int64, error) {
 		return 0, nil
 	}
 
-	modelPtr, err := modelToStruct(r.model)
+	modelPtr, err := modelToStruct(r.parentModel())
 	if err != nil {
 		return 0, err
 	}
 
-	schema, err := parseSchema(modelPtr)
+	schema, err := parseSchemaWithTable(modelPtr, r.declaredTable())
 	if err != nil {
 		return 0, err
 	}
@@ -1109,13 +1176,18 @@ func (r *OrmBuilder) Destroy(ids ...any) (int64, error) {
 		}
 	}
 
+	declared := bound.declaredTable()
 	var count int64
 	for i := 0; i < slice.Len(); i++ {
 		elemPtr := slice.Index(i).Addr().Interface()
 		delQuery := bound.fresh()
+		if declared != "" {
+			delQuery.Table(declared)
+		}
 		delQuery.withoutEvents = bound.withoutEvents
 		delQuery.withoutTimestamps = bound.withoutTimestamps
 		delQuery.withoutTouch = bound.withoutTouch
+		delQuery.explicitConnection = bound.explicitConnection
 		if _, err := delQuery.Delete(elemPtr); err != nil {
 			return count, err
 		}
@@ -1144,7 +1216,7 @@ func flattenDestroyIDs(ids []any) []any {
 	return out
 }
 
-func (r *OrmBuilder) Distinct(columns ...string) contractsorm.Query {
+func (r *OrmBuilder) Distinct(columns ...string) contractsorm.EngineQuery {
 	cols := make([]any, len(columns))
 	for i, column := range columns {
 		cols[i] = column
@@ -1155,6 +1227,10 @@ func (r *OrmBuilder) Distinct(columns ...string) contractsorm.Query {
 }
 
 func (r *OrmBuilder) Driver() string {
+	if !r.InTransaction() {
+		return r.bindConnection().dbConfig.Driver
+	}
+
 	return r.dbConfig.Driver
 }
 
@@ -1201,7 +1277,7 @@ func (r *OrmBuilder) Find(dest any, conds ...any) error {
 		return err
 	}
 
-	if len(conds) == 1 && isSlice(conds[0]) && isSlicePointer(dest) {
+	if len(conds) == 1 && isSlice(conds[0]) && !isBinaryKey(conds[0]) && isSlicePointer(dest) {
 		keys, _ := r.keyValues(conds[0])
 
 		return r.FindMany(dest, keys)
@@ -1210,7 +1286,7 @@ func (r *OrmBuilder) Find(dest any, conds ...any) error {
 	origModel := r.model
 	if len(conds) > 0 {
 		r.withFindConditionsFor(dest, conds)
-		if isScalarFindKey(conds) {
+		if isScalarFindKey(conds) && !isSlicePointer(dest) {
 			r.query.Limit(1)
 		}
 	}
@@ -1223,6 +1299,59 @@ func (r *OrmBuilder) Find(dest any, conds ...any) error {
 	}
 
 	return scoped.execFindWith(origModel, dest, statement, bindings)
+}
+
+func (r *OrmBuilder) FindFound(dest any, conds ...any) (bool, error) {
+	if err := filterFindConditions(conds...); err != nil {
+		return false, err
+	}
+
+	if len(conds) == 1 && isSlice(conds[0]) && !isBinaryKey(conds[0]) && isSlicePointer(dest) {
+		keys, _ := r.keyValues(conds[0])
+		if err := r.FindMany(dest, keys); err != nil {
+			return false, err
+		}
+		rv := reflect.ValueOf(dest)
+		return rv.IsValid() && rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Len() > 0, nil
+	}
+
+	origModel := r.model
+	if len(conds) > 0 {
+		r.withFindConditionsFor(dest, conds)
+		if isScalarFindKey(conds) && !isSlicePointer(dest) {
+			r.query.Limit(1)
+		}
+	}
+
+	scoped := r.forTarget(dest).applyScopes()
+
+	statement, bindings, err := scoped.compileSelect()
+	if err != nil {
+		return false, err
+	}
+
+	rows, err := scoped.queryRows(statement, bindings)
+	if err != nil {
+		return false, err
+	}
+	defer errors.Ignore(rows.Close)
+
+	count, err := scoped.scanRows(rows, dest)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+
+	errors.Ignore(rows.Close)
+
+	if count == 0 {
+		return false, nil
+	}
+
+	if err := scoped.retrievedWith(origModel, dest); err != nil {
+		return true, err
+	}
+
+	return true, scoped.ApplyAfterQueryCallbacks(dest)
 }
 
 func (r *OrmBuilder) execFindWith(origModel, dest any, statement string, bindings []any) error {
@@ -1264,46 +1393,41 @@ func (r *OrmBuilder) withFindConditionsFor(dest any, conds []any) *OrmBuilder {
 		return r
 	}
 
-	if column, ok := conds[0].(string); ok {
-		if len(conds) > 1 {
-			return add(column, conds[1:])
-		}
-
-		return r
+	if column, ok := conds[0].(string); ok && len(conds) > 1 {
+		return add(column, conds[1:])
 	}
 
-	if isSlice(conds[0]) {
-		if column := r.qualifiedPrimaryKeyColumnFor(dest); column != "" {
-			return add(column, []any{conds[0]})
-		}
-
-		return r
+	keys, isList := r.keyValues(conds[0])
+	column := r.qualifiedPrimaryKeyColumnFor(dest)
+	if column == "" {
+		return r.withError(errors.OrmQueryPrimaryKeyNotFound.Args(modelName(r.resolveModel(dest)))).(*OrmBuilder)
 	}
 
-	if column := r.qualifiedPrimaryKeyColumnFor(dest); column != "" {
-		r.query.Where(column, "=", conds[0])
-
-		return r
+	if isList {
+		return add(column, []any{keys})
 	}
+
+	var key any
+	if len(keys) == 1 {
+		key = keys[0]
+	}
+	r.query.Where(column, "=", key)
 
 	return r
 }
 
-// isScalarFindKey reports whether Find's conditions address a single primary key — the lone
-// non-string scalar shape Laravel's find($id) takes, whereKey($id)->first() reading one row. A
-// column with its value, a key list, a model or a map keeps the caller's shape.
+// isScalarFindKey reports whether Find's conditions address a single primary key — a lone scalar,
+// string key, binary key, or model struct — so Find applies Eloquent's single-row limit(1).
 func isScalarFindKey(conds []any) bool {
-	if len(conds) != 1 {
+	if len(conds) != 1 || conds[0] == nil {
 		return false
 	}
-
-	switch conds[0].(type) {
-	case string:
-		return false
+	if isBinaryKey(conds[0]) {
+		return true
 	}
 
 	switch reflect.Indirect(reflect.ValueOf(conds[0])).Kind() {
-	case reflect.Slice, reflect.Array, reflect.Map, reflect.Struct:
+	case reflect.Slice, reflect.Array, reflect.Map:
 		return false
 	}
 
@@ -1324,7 +1448,7 @@ func isScalarFindKey(conds []any) bool {
 //
 // The single-condition form is unchanged: a miss reports the bare errors.OrmRecordNotFound.
 func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
-	if len(conds) == 1 && isSlice(conds[0]) && isSlicePointer(dest) {
+	if len(conds) == 1 && isSlice(conds[0]) && !isBinaryKey(conds[0]) && isSlicePointer(dest) {
 		return r.findOrFailKeyList(dest, conds[0])
 	}
 
@@ -1335,7 +1459,7 @@ func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
 	origModel := r.model
 	if len(conds) > 0 {
 		r.withFindConditionsFor(dest, conds)
-		if isScalarFindKey(conds) {
+		if isScalarFindKey(conds) && !isSlicePointer(dest) {
 			r.query.Limit(1)
 		}
 	}
@@ -1372,7 +1496,7 @@ func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
 }
 
 func (r *OrmBuilder) FindOr(dest any, id any, callback func() error) error {
-	if isSlice(id) && isSlicePointer(dest) {
+	if isSlice(id) && !isBinaryKey(id) && isSlicePointer(dest) {
 		return r.findOrKeyList(dest, id, callback)
 	}
 
@@ -1648,25 +1772,40 @@ func (r *OrmBuilder) FirstOrNew(dest any, attributes any, values ...any) error {
 }
 
 func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
+	dest, targetModel, err := normalizeDeleteDests(dests)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		origModel = r.model
-		dest      any
 		query     *OrmBuilder
 	)
 
-	if len(dests) > 0 {
-		dest = dests[0]
-		query = r.forTarget(dest)
+	if targetModel != nil {
+		query = r.forTarget(targetModel)
 	} else {
 		query = r.bindConnection()
 	}
 
-	if err := query.forceDeletingWith(origModel, dest); err != nil {
+	if err := query.err(); err != nil {
 		return nil, err
 	}
+	if len(dests) > 0 {
+		if _, keys := query.modelKey(dest); len(keys) == 0 && !query.hasWhereConditions(query.query) {
+			return nil, errors.OrmMissingWhereClause
+		}
+	}
 
-	if err := query.touchOwners(dest); err != nil {
-		return nil, err
+	for _, d := range dests {
+		if err := query.forceDeletingWith(origModel, d); err != nil {
+			return nil, err
+		}
+		if hasID(d) {
+			if err := query.touchOwners(d); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	res, err := query.execForceDelete(origModel, dest)
@@ -1675,8 +1814,10 @@ func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
 	}
 
 	if res.RowsAffected > 0 {
-		if err := query.forceDeletedWith(origModel, dest); err != nil {
-			return nil, err
+		for _, d := range dests {
+			if err := query.forceDeletedWith(origModel, d); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1739,11 +1880,11 @@ func columnsToStrings(columns []any) []string {
 }
 
 // DEPRECATED Use GroupBy instead.
-func (r *OrmBuilder) Group(column string) contractsorm.Query {
+func (r *OrmBuilder) Group(column string) contractsorm.EngineQuery {
 	return r.GroupBy(column)
 }
 
-func (r *OrmBuilder) GroupBy(column ...string) contractsorm.Query {
+func (r *OrmBuilder) GroupBy(column ...string) contractsorm.EngineQuery {
 	if len(column) == 0 {
 		return r
 	}
@@ -1757,14 +1898,111 @@ func (r *OrmBuilder) GroupBy(column ...string) contractsorm.Query {
 	return r
 }
 
-func (r *OrmBuilder) Having(query any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) Having(query any, args ...any) contractsorm.EngineQuery {
 	if value, ok := query.(string); ok && containsPlaceholder(value) {
 		r.query.HavingRaw(value, args, core.BooleanAnd)
-	} else {
-		r.query.Having(query, args...)
+		return r
+	}
+	if r.query == nil {
+		return r.withError(errors.QuerySubqueryTypeInvalid)
+	}
+
+	compiledQuery := query
+	var lhsBindings []any
+	if isOrmSubqueryArg(query) {
+		expr, binds, err := r.compileHavingSubquery(query, true)
+		if err != nil {
+			return r.withError(err)
+		}
+		compiledQuery = expr
+		lhsBindings = binds
+	}
+
+	adaptedArgs := args
+	var rhsBindings []any
+	if len(args) > 0 {
+		adaptedArgs = make([]any, len(args))
+		for i, arg := range args {
+			if !isOrmSubqueryArg(arg) {
+				adaptedArgs[i] = arg
+				continue
+			}
+			if isTypedNil(arg) {
+				adaptedArgs[i] = nil
+				continue
+			}
+			expr, binds, err := r.compileHavingSubquery(arg, false)
+			if err != nil {
+				return r.withError(err)
+			}
+			if expr == nil {
+				adaptedArgs[i] = nil
+				continue
+			}
+			adaptedArgs[i] = expr
+			rhsBindings = append(rhsBindings, binds...)
+		}
+	}
+
+	if len(lhsBindings) > 0 {
+		_ = r.query.AddBinding(lhsBindings, "having")
+	}
+	r.query.Having(compiledQuery, adaptedArgs...)
+	if len(rhsBindings) > 0 && r.query.Error() == nil {
+		_ = r.query.AddBinding(rhsBindings, "having")
 	}
 
 	return r
+}
+
+func isOrmSubqueryArg(value any) bool {
+	if value == nil {
+		return false
+	}
+	switch value.(type) {
+	case func(contractsorm.EngineQuery) contractsorm.EngineQuery,
+		contractsorm.RelationCallback,
+		func(contractsorm.EngineQuery),
+		contractsorm.EngineQuery,
+		interface {
+			UnwrapBuilder() contractsorm.EngineQuery
+		},
+		*querybuilder.Builder,
+		func(*querybuilder.Builder) *querybuilder.Builder:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *OrmBuilder) compileHavingSubquery(sub any, isLHS bool) (any, []any, error) {
+	eff, err := r.effectiveConnectionBuilder()
+	if err != nil {
+		return nil, nil, err
+	}
+	if eff.query == nil || eff.query.Grammar() == nil {
+		return nil, nil, errors.DatabaseDialectComponentsMissing
+	}
+
+	var adapted any
+	if isLHS {
+		adapted = eff.adaptWhereColumn(sub)
+	} else {
+		adapted = eff.adaptSubqueryValue(sub)
+		if adapted == nil {
+			return nil, nil, nil
+		}
+	}
+
+	sqlStr, bindings, subErr := eff.query.CreateSub(adapted)
+	if subErr != nil {
+		return nil, nil, subErr
+	}
+	if err := eff.err(); err != nil {
+		return nil, nil, err
+	}
+
+	return querybuilder.Expression{Value: "(" + sqlStr + ")"}, bindings, nil
 }
 
 // Join adds an inner join. With condition arguments it is Laravel's structured
@@ -1775,7 +2013,7 @@ func (r *OrmBuilder) Having(query any, args ...any) contractsorm.Query {
 // the "table on condition" fragment form the relation writers and the legacy callers use, handled
 // by the inner builder's raw join — which has no Laravel join() form (Laravel writes it as
 // joinRaw), so the fragment passes through as written instead of being bound as a value.
-func (r *OrmBuilder) Join(query string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) Join(query string, args ...any) contractsorm.EngineQuery {
 	if len(args) == 0 {
 		r.query.JoinRaw(query, nil, "inner")
 
@@ -1796,15 +2034,15 @@ func (r *OrmBuilder) Join(query string, args ...any) contractsorm.Query {
 	return r
 }
 
-// adaptJoinCallback translates an ORM join callback (func(contractsorm.Query) contractsorm.Query,
-// contractsorm.RelationCallback, void func(contractsorm.Query), or native
+// adaptJoinCallback translates an ORM join callback (func(contractsorm.EngineQuery) contractsorm.EngineQuery,
+// contractsorm.RelationCallback, void func(contractsorm.EngineQuery), or native
 // func(*querybuilder.Builder) *querybuilder.Builder) into database/query's join clause callback so
 // ORM callers can build structured `inner join ... on ...` conditions without importing
 // database/query, while propagating join-clause errors and guarding against typed-nil callbacks.
 func (r *OrmBuilder) adaptJoinCallback(first any) any {
-	var cb func(contractsorm.Query) contractsorm.Query
+	var cb func(contractsorm.EngineQuery) contractsorm.EngineQuery
 	switch fn := first.(type) {
-	case func(contractsorm.Query) contractsorm.Query:
+	case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		if fn == nil {
 			return nil
 		}
@@ -1814,11 +2052,11 @@ func (r *OrmBuilder) adaptJoinCallback(first any) any {
 			return nil
 		}
 		cb = fn
-	case func(contractsorm.Query):
+	case func(contractsorm.EngineQuery):
 		if fn == nil {
 			return nil
 		}
-		cb = func(q contractsorm.Query) contractsorm.Query {
+		cb = func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			fn(q)
 			return q
 		}
@@ -1855,7 +2093,11 @@ func (r *OrmBuilder) adaptJoinCallback(first any) any {
 			}
 			unwrapped, ok := ormBuilderOf(res)
 			if !ok || unwrapped == nil {
-				r.query.SetError(errors.QuerySubqueryTypeInvalid)
+				if err := builderErrOf(res); err != nil {
+					r.query.SetError(err)
+				} else {
+					r.query.SetError(errors.QuerySubqueryTypeInvalid)
+				}
 				return j
 			}
 			target = unwrapped
@@ -1893,7 +2135,7 @@ func copyJoinBuilderClauses(dst, src *querybuilder.Builder) {
 	to.Bindings["where"] = append([]any(nil), from.Bindings["where"]...)
 }
 
-func (r *OrmBuilder) Limit(limit int) contractsorm.Query {
+func (r *OrmBuilder) Limit(limit int) contractsorm.EngineQuery {
 	r.query.Limit(limit)
 
 	return r
@@ -1906,7 +2148,7 @@ func (r *OrmBuilder) Limit(limit int) contractsorm.Query {
 // plain limit for an existing parent and routes a non-existing parent through GroupLimit (oracle
 // /tmp/followup-take-grouplimit/take_grouplimit.php H1 / H7). BelongsToMany::take
 // (BelongsToMany.php:1492) is still the promoted plain limit on the many-to-many object.
-func (r *OrmBuilder) Take(limit int) contractsorm.Query {
+func (r *OrmBuilder) Take(limit int) contractsorm.EngineQuery {
 	return r.Limit(limit)
 }
 
@@ -1922,7 +2164,7 @@ func (r *OrmBuilder) Take(limit int) contractsorm.Query {
 // query and filters the chosen row (oracle, illuminate/database v12.55.1, real sqlite,
 // /Users/dog/.claude/jobs/013c27a0/tmp/ofm/closure_probe.php s1, s7). Laravel accepts the closure on the array form only; taking it on
 // the string form too is the Go convenience for a single column.
-func (r *OrmBuilder) OfMany(column, aggregate string, constraint ...func(contractsorm.Query) contractsorm.Query) contractsorm.Query {
+func (r *OrmBuilder) OfMany(column, aggregate string, constraint ...func(contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.EngineQuery {
 	if column == "" {
 		column = "id"
 	}
@@ -1937,7 +2179,7 @@ func (r *OrmBuilder) OfMany(column, aggregate string, constraint ...func(contrac
 // pair breaking ties in the earlier ones, and the related model's key is appended with MAX when
 // the columns omit it. Every pair's aggregate must be MIN or MAX, as Laravel's ofMany requires.
 // constraint is ofMany's closure, as for OfMany.
-func (r *OrmBuilder) OfManyColumns(columns []contractsorm.OfManyColumn, constraint ...func(contractsorm.Query) contractsorm.Query) contractsorm.Query {
+func (r *OrmBuilder) OfManyColumns(columns []contractsorm.OfManyColumn, constraint ...func(contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.EngineQuery {
 	cols := make([]oneOfManyColumn, 0, len(columns))
 	for _, col := range columns {
 		aggregate := col.Aggregate
@@ -1952,7 +2194,7 @@ func (r *OrmBuilder) OfManyColumns(columns []contractsorm.OfManyColumn, constrai
 // LatestOfMany is shorthand for ofMany with every column aggregated "MAX" — Laravel's
 // latestOfMany($column), which defaults to "id". The related model's key is appended as MAX when
 // the columns omit it.
-func (r *OrmBuilder) LatestOfMany(column ...string) contractsorm.Query {
+func (r *OrmBuilder) LatestOfMany(column ...string) contractsorm.EngineQuery {
 	if len(column) == 0 {
 		column = []string{"id"}
 	}
@@ -1966,7 +2208,7 @@ func (r *OrmBuilder) LatestOfMany(column ...string) contractsorm.Query {
 // OldestOfMany is shorthand for ofMany with every column aggregated "MIN" — Laravel's
 // oldestOfMany($column), which defaults to "id". The related model's key is appended as MAX when
 // the columns omit it, exactly as ofMany appends it.
-func (r *OrmBuilder) OldestOfMany(column ...string) contractsorm.Query {
+func (r *OrmBuilder) OldestOfMany(column ...string) contractsorm.EngineQuery {
 	if len(column) == 0 {
 		column = []string{"id"}
 	}
@@ -1984,7 +2226,7 @@ func (r *OrmBuilder) OldestOfMany(column ...string) contractsorm.Query {
 // aggregate; the error is carried on the query, like every condition the ORM cannot accept, and it
 // surfaces when the relation's statement is compiled. The message is Laravel's, verbatim (oracle:
 // ofMany('id', 'count') throws InvalidArgumentException).
-func (r *OrmBuilder) setOneOfMany(columns []oneOfManyColumn, keyAggregate string, constraints []func(contractsorm.Query) contractsorm.Query) contractsorm.Query {
+func (r *OrmBuilder) setOneOfMany(columns []oneOfManyColumn, keyAggregate string, constraints []func(contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.EngineQuery {
 	for _, column := range columns {
 		if !strings.EqualFold(column.aggregate, "min") && !strings.EqualFold(column.aggregate, "max") {
 			if r.relation != nil {
@@ -1998,7 +2240,7 @@ func (r *OrmBuilder) setOneOfMany(columns []oneOfManyColumn, keyAggregate string
 	state.oneOfMany = &oneOfManyConfig{
 		columns:      columns,
 		keyAggregate: keyAggregate,
-		constraints:  append([]func(contractsorm.Query) contractsorm.Query(nil), constraints...),
+		constraints:  append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), constraints...),
 		scopes:       append([]mountedScope(nil), r.scopes...),
 		removals:     scopeRemovalsOf(r),
 	}
@@ -2372,7 +2614,7 @@ func isStructRelationLoaded(v reflect.Value, relation string) bool {
 	}
 }
 
-func (r *OrmBuilder) LockForUpdate() contractsorm.Query {
+func (r *OrmBuilder) LockForUpdate() contractsorm.EngineQuery {
 	r.query.Lock(true)
 
 	return r
@@ -2403,7 +2645,7 @@ func (r *OrmBuilder) Make(dest any, attributes ...any) error {
 	return nil
 }
 
-func (r *OrmBuilder) Model(value any) contractsorm.Query {
+func (r *OrmBuilder) Model(value any) contractsorm.EngineQuery {
 	if r.model != nil {
 		return r
 	}
@@ -2427,7 +2669,7 @@ func (r *OrmBuilder) Observe(model any, observer contractsorm.Observer) {
 	})
 }
 
-func (r *OrmBuilder) Offset(offset int) contractsorm.Query {
+func (r *OrmBuilder) Offset(offset int) contractsorm.EngineQuery {
 	r.query.Offset(offset)
 
 	return r
@@ -2439,7 +2681,7 @@ func (r *OrmBuilder) Offset(offset int) contractsorm.Query {
 // way Select does: every non-zero field is still written. "*" names every column, Omit wins over
 // it, and names resolve like Select and Omit (field name or column, optionally table-qualified).
 // Calls accumulate and, like Omit and the other builder methods, stay on the query handle.
-func (r *OrmBuilder) WithZero(columns ...string) contractsorm.Query {
+func (r *OrmBuilder) WithZero(columns ...string) contractsorm.EngineQuery {
 	r.withZero = append(append([]string(nil), r.withZero...), columns...)
 
 	return r
@@ -2492,14 +2734,14 @@ func automaticTimestampColumn(schema *modelSchema, column string) bool {
 	return ok && (field.AutoCreateTime != 0 || field.AutoUpdateTime != 0)
 }
 
-func (r *OrmBuilder) Omit(columns ...string) contractsorm.Query {
+func (r *OrmBuilder) Omit(columns ...string) contractsorm.EngineQuery {
 	r.omit = columns
 
 	return r
 }
 
 // DEPRECATED: Use OrderByRaw instead
-func (r *OrmBuilder) Order(value any) contractsorm.Query {
+func (r *OrmBuilder) Order(value any) contractsorm.EngineQuery {
 	return r.OrderByRaw(fmt.Sprintf("%s", value))
 }
 
@@ -2507,7 +2749,7 @@ func (r *OrmBuilder) Order(value any) contractsorm.Query {
 // other direction is an error (errors.QueryOrderDirectionInvalid). A custom direction such as
 // "DESC NULLS LAST" goes through OrderByRaw, the only entry point that renders its argument
 // verbatim, so no caller-supplied string reaches the SQL unvalidated.
-func (r *OrmBuilder) OrderBy(column string, direction ...string) contractsorm.Query {
+func (r *OrmBuilder) OrderBy(column string, direction ...string) contractsorm.EngineQuery {
 	orderDirection := "asc"
 	if len(direction) > 0 {
 		orderDirection = strings.ToLower(direction[0])
@@ -2516,21 +2758,36 @@ func (r *OrmBuilder) OrderBy(column string, direction ...string) contractsorm.Qu
 		return r.withError(errors.QueryOrderDirectionInvalid).(*OrmBuilder)
 	}
 
-	return r.OrderByRaw(r.queryGrammar.Wrap(column) + " " + orderDirection)
+	grammar := r.queryGrammar
+	if !r.InTransaction() {
+		grammar = r.bindConnection().queryGrammar
+	}
+
+	return r.OrderByRaw(grammar.Wrap(column) + " " + orderDirection)
 }
 
-func (r *OrmBuilder) OrderByDesc(column string) contractsorm.Query {
-	return r.OrderByRaw(r.queryGrammar.Wrap(column) + " desc")
+func (r *OrmBuilder) OrderByDesc(column string) contractsorm.EngineQuery {
+	grammar := r.queryGrammar
+	if !r.InTransaction() {
+		grammar = r.bindConnection().queryGrammar
+	}
+
+	return r.OrderByRaw(grammar.Wrap(column) + " desc")
 }
 
-func (r *OrmBuilder) OrderByRaw(raw string) contractsorm.Query {
+func (r *OrmBuilder) OrderByRaw(raw string) contractsorm.EngineQuery {
 	r.query.OrderByRaw(raw, nil)
 
 	return r
 }
 
-func (r *OrmBuilder) InRandomOrder() contractsorm.Query {
-	return r.OrderByRaw(randomOrderFunction(r.dbConfig.Driver))
+func (r *OrmBuilder) InRandomOrder() contractsorm.EngineQuery {
+	driver := r.dbConfig.Driver
+	if !r.InTransaction() {
+		driver = r.bindConnection().dbConfig.Driver
+	}
+
+	return r.OrderByRaw(randomOrderFunction(driver))
 }
 
 func (r *OrmBuilder) InTransaction() bool {
@@ -2538,7 +2795,7 @@ func (r *OrmBuilder) InTransaction() bool {
 }
 
 // OrWhere mirrors Eloquent's Builder::orWhere(), which is where() with the "or" connector.
-func (r *OrmBuilder) OrWhere(query any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhere(query any, args ...any) contractsorm.EngineQuery {
 	return r.applyWhereClause(query, args, core.BooleanOr)
 }
 
@@ -2553,6 +2810,11 @@ func (r *OrmBuilder) Paginate(page, limit int, dest any, total *int64) error {
 	}
 	if limit <= 0 {
 		limit = 15
+	}
+
+	maxInt := int(^uint(0) >> 1)
+	if page-1 > maxInt/limit {
+		return errors.QueryPaginationOverflow
 	}
 
 	offset := (page - 1) * limit
@@ -2570,7 +2832,7 @@ func (r *OrmBuilder) Paginate(page, limit int, dest any, total *int64) error {
 			count int64
 			err   error
 		)
-		if r.query.State().From == nil && r.model == nil {
+		if r.parentModel() == nil && r.query.State().From == nil {
 			count, err = r.forTarget(dest).GetCountForPagination()
 		} else {
 			count, err = r.GetCountForPagination()
@@ -2683,7 +2945,7 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 		return contractsdb.CursorPaginator{}, err
 	}
 
-	scoped := r.forTarget(dest).applyScopes()
+	scoped := r.forReadTarget(dest).applyScopes()
 	builder, restore, err := scoped.compileBuilder(compileModeRawSelect, false)
 	if err != nil {
 		return contractsdb.CursorPaginator{}, err
@@ -2901,40 +3163,65 @@ func cursorPaginatorPage(page querybuilder.CursorPaginator) contractsdb.CursorPa
 	return result
 }
 
-func (r *OrmBuilder) Raw(sql string, values ...any) contractsorm.Query {
+func (r *OrmBuilder) Raw(sql string, values ...any) contractsorm.EngineQuery {
 	r.query.SetRawSQL(sql, values)
 
 	return r
 }
 
 func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
+	dest, targetModel, err := normalizeDeleteDests(dests)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		origModel = r.model
-		dest      any
 		query     *OrmBuilder
 	)
 
-	if len(dests) > 0 {
-		dest = dests[0]
-		query = r.forTarget(dest)
+	if targetModel != nil {
+		query = r.forTarget(targetModel)
 	} else {
 		query = r.bindConnection()
 	}
 
+	if err := query.err(); err != nil {
+		return nil, err
+	}
+	if len(dests) > 0 {
+		if _, keys := query.modelKey(dest); len(keys) == 0 && !query.hasWhereConditions(query.query) {
+			return nil, errors.OrmMissingWhereClause
+		}
+	}
+
 	var deletedAtColumnName string
-	if dest != nil {
-		deletedAtColumnName = getDeletedAtColumn(dest)
-	} else if query.model != nil {
-		deletedAtColumnName = getDeletedAtColumn(query.model)
+	if targetModel != nil {
+		deletedAtColumnName = getDeletedAtColumn(targetModel)
+	} else if parent := query.parentModel(); parent != nil {
+		deletedAtColumnName = getDeletedAtColumn(parent)
 	}
 	if deletedAtColumnName == "" {
 		return nil, errors.OrmDeletedAtColumnNotFound
 	}
 
 	query = query.cloneInternal().WithTrashed().(*OrmBuilder)
-
-	if err := query.restoringWith(origModel, dest); err != nil {
+	if err := query.ensureDeleteWhere(origModel, dest, len(dests) > 0); err != nil {
 		return nil, err
+	}
+
+	if len(dests) == 0 {
+		if err := query.restoringWith(origModel, nil); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, d := range dests {
+			if hasID(d) {
+				if err := query.restoringWith(origModel, d); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 
 	res, err := query.updateScopedWith(map[string]any{deletedAtColumnName: nil}, origModel, dest, true)
@@ -2942,8 +3229,18 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 		return nil, err
 	}
 
-	if err := query.restoredWith(origModel, dest); err != nil {
-		return nil, err
+	if len(dests) == 0 {
+		if err := query.restoredWith(origModel, nil); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, d := range dests {
+			if hasID(d) {
+				if err := query.restoredWith(origModel, d); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 
 	return res, nil
@@ -3036,7 +3333,7 @@ func (r *OrmBuilder) SaveQuietly(value any) error {
 }
 
 func (r *OrmBuilder) Scan(dest any) error {
-	query := r.forTarget(dest).applyScopes()
+	query := r.forReadTarget(dest).applyScopes()
 
 	statement, bindings, err := query.compileSelect()
 	if err != nil {
@@ -3057,7 +3354,7 @@ func (r *OrmBuilder) Scan(dest any) error {
 }
 
 // Select replaces the selected columns and their bindings, mirroring Laravel's select().
-func (r *OrmBuilder) Select(columns ...string) contractsorm.Query {
+func (r *OrmBuilder) Select(columns ...string) contractsorm.EngineQuery {
 	if len(columns) == 0 {
 		columns = []string{"*"}
 	}
@@ -3070,7 +3367,7 @@ func (r *OrmBuilder) Select(columns ...string) contractsorm.Query {
 	return r
 }
 
-func (r *OrmBuilder) SelectRaw(query any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) SelectRaw(query any, args ...any) contractsorm.EngineQuery {
 	r.query.SelectRaw(fmt.Sprint(query), args)
 
 	return r
@@ -3079,7 +3376,7 @@ func (r *OrmBuilder) SelectRaw(query any, args ...any) contractsorm.Query {
 // SelectSub adds a subselect expression aliased as `as`, mirroring Laravel's Builder::selectSub().
 // query may be an ORM Query, an ORM/query builder closure, a *query.Builder, or a raw SQL string.
 // ORM queries compile from an isolated clone with scopes, soft deletes, and deferred clauses applied.
-func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.Query {
+func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.EngineQuery {
 	if r.err() != nil {
 		return r
 	}
@@ -3108,7 +3405,7 @@ func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.Query {
 	return r
 }
 
-func (r *OrmBuilder) WithContext(ctx context.Context) contractsorm.Query {
+func (r *OrmBuilder) WithContext(ctx context.Context) contractsorm.EngineQuery {
 	query := *r
 	query.ctx = ctx
 	query.cloneSlicesFrom(r)
@@ -3120,7 +3417,7 @@ func (r *OrmBuilder) WithContext(ctx context.Context) contractsorm.Query {
 	return &query
 }
 
-func (r *OrmBuilder) SharedLock() contractsorm.Query {
+func (r *OrmBuilder) SharedLock() contractsorm.EngineQuery {
 	r.query.Lock(false)
 
 	return r
@@ -3130,7 +3427,7 @@ func (r *OrmBuilder) SharedLock() contractsorm.Query {
 // a read that must observe a write issued on the same connection is not served by a lagging replica.
 // It mirrors Laravel's Builder::useWritePdo(), which stores the flag the connection call reads as the
 // inverse of its $useReadPdo argument; in this port the executor's readPool honours it.
-func (r *OrmBuilder) UseWritePdo() contractsorm.Query {
+func (r *OrmBuilder) UseWritePdo() contractsorm.EngineQuery {
 	r.query.UseWritePdo()
 
 	return r
@@ -3301,17 +3598,17 @@ func (r *OrmBuilder) aggregate(function string, column string, dest any) error {
 // querybuilder.Expression is stored as given and rendered verbatim, for a caller naming a table
 // that is already qualified. The trailing arguments are accepted for the contract's signature and
 // take no part in the statement, as they never did.
-func (r *OrmBuilder) Table(name any, _ ...any) contractsorm.Query {
+func (r *OrmBuilder) Table(name any, _ ...any) contractsorm.EngineQuery {
 	r.query.From(name, "")
 
 	return r
 }
 
-func (r *OrmBuilder) ToSql() contractsorm.ToSql {
+func (r *OrmBuilder) ToSql() contractsorm.EngineToSql {
 	return NewToSql(r, r.log, false)
 }
 
-func (r *OrmBuilder) ToRawSql() contractsorm.ToSql {
+func (r *OrmBuilder) ToRawSql() contractsorm.EngineToSql {
 	return NewToSql(r, r.log, true)
 }
 
@@ -3482,7 +3779,7 @@ func (r *OrmBuilder) foldFindConditionFor(dest any, find any) (*OrmBuilder, erro
 	}
 
 	reflected := reflect.Indirect(reflect.ValueOf(find))
-	if !reflected.IsValid() || reflected.Kind() != reflect.Struct {
+	if !reflected.IsValid() || reflected.Kind() != reflect.Struct || isColumnType(reflected.Type()) {
 		return r.withFindConditionsFor(dest, []any{find}), nil
 	}
 
@@ -3513,7 +3810,7 @@ func (r *OrmBuilder) assignFindCondition(dest any, find any) error {
 	if mapping, ok := asColumnMap(find); ok {
 		for _, key := range slices.Sorted(maps.Keys(mapping)) {
 			val := mapping[key]
-			if (isSlice(val) && !isByteSlice(val)) || containsPlaceholder(key) || querybuilder.IsExpression(val) {
+			if (isSlice(val) && !isBinaryKey(val)) || containsPlaceholder(key) || querybuilder.IsExpression(val) {
 				continue
 			}
 			if err := r.assignColumn(dest, key, val); err != nil {
@@ -3527,7 +3824,7 @@ func (r *OrmBuilder) assignFindCondition(dest any, find any) error {
 	if pair, ok := find.([]any); ok && len(pair) == 2 {
 		if col, ok := pair[0].(string); ok {
 			val := pair[1]
-			if (!isSlice(val) || isByteSlice(val)) && !containsPlaceholder(col) && !querybuilder.IsExpression(val) {
+			if (!isSlice(val) || isBinaryKey(val)) && !containsPlaceholder(col) && !querybuilder.IsExpression(val) {
 				return r.assignColumn(dest, col, val)
 			}
 		}
@@ -3603,13 +3900,21 @@ func (r *OrmBuilder) assignColumn(dest any, name string, value any) error {
 	return field.Set(r.ctx, reflected, value)
 }
 
-func (r *OrmBuilder) When(condition bool, callback func(query contractsorm.Query) contractsorm.Query, falseCallback ...func(query contractsorm.Query) contractsorm.Query) contractsorm.Query {
+func (r *OrmBuilder) When(condition bool, callback func(query contractsorm.EngineQuery) contractsorm.EngineQuery, falseCallback ...func(query contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.EngineQuery {
 	if condition {
-		return callback(r)
+		if callback == nil {
+			return r
+		}
+		if res := callback(r); res != nil && !isTypedNil(res) {
+			return res
+		}
+		return r
 	}
 
-	if len(falseCallback) > 0 {
-		return falseCallback[0](r)
+	if len(falseCallback) > 0 && falseCallback[0] != nil {
+		if res := falseCallback[0](r); res != nil && !isTypedNil(res) {
+			return res
+		}
 	}
 
 	return r
@@ -3620,20 +3925,20 @@ func (r *OrmBuilder) When(condition bool, callback func(query contractsorm.Query
 // join this query as one nested group. Every other condition is handed to the inner database/query
 // builder (with ORM subquery values adapted lazily), which owns the operator and value grammar.
 // Raw SQL has its own entry point in WhereRaw, the way Eloquent separates where() from whereRaw().
-func (r *OrmBuilder) Where(query any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) Where(query any, args ...any) contractsorm.EngineQuery {
 	return r.applyWhereClause(query, args, core.BooleanAnd)
 }
 
 // WhereRaw mirrors Eloquent's Builder::whereRaw: the fragment renders verbatim and the values bind
 // to its placeholders in order.
-func (r *OrmBuilder) WhereRaw(query string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereRaw(query string, args ...any) contractsorm.EngineQuery {
 	r.query.WhereRaw(query, args, core.BooleanAnd)
 
 	return r
 }
 
 // OrWhereRaw mirrors Eloquent's Builder::orWhereRaw.
-func (r *OrmBuilder) OrWhereRaw(query string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereRaw(query string, args ...any) contractsorm.EngineQuery {
 	r.query.WhereRaw(query, args, core.BooleanOr)
 
 	return r
@@ -3641,7 +3946,7 @@ func (r *OrmBuilder) OrWhereRaw(query string, args ...any) contractsorm.Query {
 
 // WhereAll adds one condition per column, joined by "and" inside a single nested group; an IN or
 // NOT IN against a slice expands to one WhereIn per column (Builder::whereAll).
-func (r *OrmBuilder) WhereAll(columns []string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereAll(columns []string, args ...any) contractsorm.EngineQuery {
 	op, value, err := utils.PrepareWhereOperatorAndValue(args...)
 	if err != nil {
 		return r.withError(err).(*OrmBuilder)
@@ -3656,7 +3961,7 @@ func (r *OrmBuilder) WhereAll(columns []string, args ...any) contractsorm.Query 
 
 // WhereAny adds one condition per column, joined by "or" inside a single nested group
 // (Builder::whereAny).
-func (r *OrmBuilder) WhereAny(columns []string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereAny(columns []string, args ...any) contractsorm.EngineQuery {
 	op, value, err := utils.PrepareWhereOperatorAndValue(args...)
 	if err != nil {
 		return r.withError(err).(*OrmBuilder)
@@ -3673,7 +3978,7 @@ func (r *OrmBuilder) WhereAny(columns []string, args ...any) contractsorm.Query 
 // expands a slice to one placeholder per value or compiles a subquery inside the wrapped column
 // (Builder::whereIn). The raw "col in ?" fragments the pivot and Find conditions queue compile
 // through the descriptor path.
-func (r *OrmBuilder) WhereIn(column any, values any) contractsorm.Query {
+func (r *OrmBuilder) WhereIn(column any, values any) contractsorm.EngineQuery {
 	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanAnd, false)
 
 	return r
@@ -3681,7 +3986,7 @@ func (r *OrmBuilder) WhereIn(column any, values any) contractsorm.Query {
 
 // WhereJsonContains calls the inner query builder's WhereJsonContains, which prepares the JSON value
 // through the grammar before it is bound (Builder::whereJsonContains).
-func (r *OrmBuilder) WhereJsonContains(column string, value any) contractsorm.Query {
+func (r *OrmBuilder) WhereJsonContains(column string, value any) contractsorm.EngineQuery {
 	r.query.WhereJsonContains(column, value, core.BooleanAnd, false)
 
 	return r
@@ -3689,14 +3994,14 @@ func (r *OrmBuilder) WhereJsonContains(column string, value any) contractsorm.Qu
 
 // WhereJsonContainsKey calls the inner query builder's WhereJsonContainsKey, which renders the
 // dialect's key-existence check (Builder::whereJsonContainsKey).
-func (r *OrmBuilder) WhereJsonContainsKey(column string) contractsorm.Query {
+func (r *OrmBuilder) WhereJsonContainsKey(column string) contractsorm.EngineQuery {
 	r.query.WhereJsonContainsKey(column, core.BooleanAnd, false)
 
 	return r
 }
 
 // WhereJsonDoesntContain is WhereJsonContains with the negation set (Builder::whereJsonDoesntContain).
-func (r *OrmBuilder) WhereJsonDoesntContain(column string, value any) contractsorm.Query {
+func (r *OrmBuilder) WhereJsonDoesntContain(column string, value any) contractsorm.EngineQuery {
 	r.query.WhereJsonContains(column, value, core.BooleanAnd, true)
 
 	return r
@@ -3704,7 +4009,7 @@ func (r *OrmBuilder) WhereJsonDoesntContain(column string, value any) contractso
 
 // WhereJsonDoesntContainKey is WhereJsonContainsKey with the negation set
 // (Builder::whereJsonDoesntContainKey).
-func (r *OrmBuilder) WhereJsonDoesntContainKey(column string) contractsorm.Query {
+func (r *OrmBuilder) WhereJsonDoesntContainKey(column string) contractsorm.EngineQuery {
 	r.query.WhereJsonContainsKey(column, core.BooleanAnd, true)
 
 	return r
@@ -3712,56 +4017,56 @@ func (r *OrmBuilder) WhereJsonDoesntContainKey(column string) contractsorm.Query
 
 // WhereJsonLength calls the inner query builder's JSON-length comparison (Builder::whereJsonLength);
 // OrWhereJsonLength is the same comparison with the "or" connector.
-func (r *OrmBuilder) WhereJsonLength(column string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereJsonLength(column string, args ...any) contractsorm.EngineQuery {
 	r.query.WhereJsonLength(column, args...)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereIn(column any, values any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereIn(column any, values any) contractsorm.EngineQuery {
 	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanOr, false)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereJsonContains(column string, value any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereJsonContains(column string, value any) contractsorm.EngineQuery {
 	r.query.WhereJsonContains(column, value, core.BooleanOr, false)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereJsonContainsKey(column string) contractsorm.Query {
+func (r *OrmBuilder) OrWhereJsonContainsKey(column string) contractsorm.EngineQuery {
 	r.query.WhereJsonContainsKey(column, core.BooleanOr, false)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereJsonDoesntContain(column string, value any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereJsonDoesntContain(column string, value any) contractsorm.EngineQuery {
 	r.query.WhereJsonContains(column, value, core.BooleanOr, true)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereJsonDoesntContainKey(column string) contractsorm.Query {
+func (r *OrmBuilder) OrWhereJsonDoesntContainKey(column string) contractsorm.EngineQuery {
 	r.query.WhereJsonContainsKey(column, core.BooleanOr, true)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereJsonLength(column string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereJsonLength(column string, args ...any) contractsorm.EngineQuery {
 	r.query.OrWhereJsonLength(column, args...)
 
 	return r
 }
 
 // WhereNotIn mirrors Builder::whereNotIn: the same call with the negation set.
-func (r *OrmBuilder) WhereNotIn(column any, values any) contractsorm.Query {
+func (r *OrmBuilder) WhereNotIn(column any, values any) contractsorm.EngineQuery {
 	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanAnd, true)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereNotIn(column any, values any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereNotIn(column any, values any) contractsorm.EngineQuery {
 	r.query.WhereIn(column, r.adaptSubqueryValue(values), core.BooleanOr, true)
 
 	return r
@@ -3769,25 +4074,25 @@ func (r *OrmBuilder) OrWhereNotIn(column any, values any) contractsorm.Query {
 
 // WhereBetween mirrors Builder::whereBetween: the inner builder wraps the column and binds the two
 // bounds in order.
-func (r *OrmBuilder) WhereBetween(column string, x, y any) contractsorm.Query {
+func (r *OrmBuilder) WhereBetween(column string, x, y any) contractsorm.EngineQuery {
 	r.query.WhereBetween(column, []any{x, y}, core.BooleanAnd, false)
 
 	return r
 }
 
-func (r *OrmBuilder) WhereNotBetween(column string, x, y any) contractsorm.Query {
+func (r *OrmBuilder) WhereNotBetween(column string, x, y any) contractsorm.EngineQuery {
 	r.query.WhereBetween(column, []any{x, y}, core.BooleanAnd, true)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereBetween(column string, x, y any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereBetween(column string, x, y any) contractsorm.EngineQuery {
 	r.query.WhereBetween(column, []any{x, y}, core.BooleanOr, false)
 
 	return r
 }
 
-func (r *OrmBuilder) OrWhereNotBetween(column string, x, y any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereNotBetween(column string, x, y any) contractsorm.EngineQuery {
 	r.query.WhereBetween(column, []any{x, y}, core.BooleanOr, true)
 
 	return r
@@ -3796,7 +4101,7 @@ func (r *OrmBuilder) OrWhereNotBetween(column string, x, y any) contractsorm.Que
 // WhereColumn compares two columns, mirroring Builder::whereColumn: one trailing column means
 // equality, two mean the operator and then the column. The trailing arguments are normalised the
 // way the raw query's WhereColumn normalises them.
-func (r *OrmBuilder) WhereColumn(column1 string, column2 ...string) contractsorm.Query {
+func (r *OrmBuilder) WhereColumn(column1 string, column2 ...string) contractsorm.EngineQuery {
 	operator, second, err := columnComparison(column2)
 	if err != nil {
 		return r.withError(err).(*OrmBuilder)
@@ -3808,7 +4113,7 @@ func (r *OrmBuilder) WhereColumn(column1 string, column2 ...string) contractsorm
 }
 
 // OrWhereColumn compares two columns under the "or" connector, mirroring Builder::orWhereColumn.
-func (r *OrmBuilder) OrWhereColumn(column1 string, column2 ...string) contractsorm.Query {
+func (r *OrmBuilder) OrWhereColumn(column1 string, column2 ...string) contractsorm.EngineQuery {
 	operator, second, err := columnComparison(column2)
 	if err != nil {
 		return r.withError(err).(*OrmBuilder)
@@ -3832,7 +4137,7 @@ func columnComparison(column2 []string) (string, string, error) {
 	}
 }
 
-func (r *OrmBuilder) OrWhereNull(column string) contractsorm.Query {
+func (r *OrmBuilder) OrWhereNull(column string) contractsorm.EngineQuery {
 	r.query.WhereNull(column, core.BooleanOr, false)
 
 	return r
@@ -3840,7 +4145,7 @@ func (r *OrmBuilder) OrWhereNull(column string) contractsorm.Query {
 
 // WhereNone adds one condition per column, joined by "or" inside one negated group: the group
 // carries the "not" connector, as Builder::whereNone runs whereAny with it.
-func (r *OrmBuilder) WhereNone(columns []string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereNone(columns []string, args ...any) contractsorm.EngineQuery {
 	op, value, err := utils.PrepareWhereOperatorAndValue(args...)
 	if err != nil {
 		return r.withError(err).(*OrmBuilder)
@@ -3923,14 +4228,14 @@ func isArrayCondition(column any) bool {
 // expands it through addArrayOfWheres under the "and not" boolean: every column entry is negated
 // inside one nested group — `and not (not "b" = ? and not "c" = ?)` — where the raw builder's own
 // whereNot nests twice (`and not (("b" = ? and "c" = ?))`).
-func (r *OrmBuilder) WhereNot(query any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereNot(query any, args ...any) contractsorm.EngineQuery {
 	return r.applyWhereClause(query, args, core.BooleanAndNot)
 }
 
 // OrWhereNot mirrors Eloquent's Builder::orWhereNot (Builder.php:420): the same forms as WhereNot
 // with the "or not" connector; the array form expands through addArrayOfWheres under the "or not"
 // boolean, negating every column inside one group — `or not (not "b" = ? or not "c" = ?)`.
-func (r *OrmBuilder) OrWhereNot(query any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereNot(query any, args ...any) contractsorm.EngineQuery {
 	return r.applyWhereClause(query, args, core.BooleanOrNot)
 }
 
@@ -3939,7 +4244,7 @@ func (r *OrmBuilder) OrWhereNot(query any, args ...any) contractsorm.Query {
 // (1-arg or 3-arg with explicit nil operator) through addNestedWhereQuery carrying the outer model,
 // rejects bare query builders with a nil operator (QuerySubqueryTypeInvalid), and adapts LHS and
 // RHS subqueries separately so typed-nil LHS subqueries are rejected instead of rendering `<nil>`.
-func (r *OrmBuilder) applyWhereClause(query any, args []any, boolean string) contractsorm.Query {
+func (r *OrmBuilder) applyWhereClause(query any, args []any, boolean string) contractsorm.EngineQuery {
 	if isArrayCondition(query) {
 		r.query.AddArrayOfWheres(r.adaptArrayCondition(query), boolean)
 		return r
@@ -3954,7 +4259,9 @@ func (r *OrmBuilder) applyWhereClause(query any, args []any, boolean string) con
 			return r.addNestedWhereQuery(callback, boolean)
 		}
 		switch query.(type) {
-		case contractsorm.Query, *querybuilder.Builder:
+		case contractsorm.EngineQuery, *querybuilder.Builder, interface {
+			UnwrapBuilder() contractsorm.EngineQuery
+		}:
 			r.query.SetError(errors.QuerySubqueryTypeInvalid)
 			return r
 		}
@@ -4030,19 +4337,19 @@ func isTypedNil(value any) bool {
 }
 
 // nestedWhereCallback unwraps a nested-where ORM closure carrying the outer model, including void
-// `func(contractsorm.Query)` closures. A typed-nil closure returns `(nil, true)` so callers treat
+// `func(contractsorm.EngineQuery)` closures. A typed-nil closure returns `(nil, true)` so callers treat
 // it as a safe no-op.
-func nestedWhereCallback(query any) (func(contractsorm.Query) contractsorm.Query, bool) {
+func nestedWhereCallback(query any) (func(contractsorm.EngineQuery) contractsorm.EngineQuery, bool) {
 	switch cb := query.(type) {
-	case func(contractsorm.Query) contractsorm.Query:
+	case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		return cb, true
 	case contractsorm.RelationCallback:
 		return cb, true
-	case func(contractsorm.Query):
+	case func(contractsorm.EngineQuery):
 		if cb == nil {
 			return nil, true
 		}
-		return func(q contractsorm.Query) contractsorm.Query {
+		return func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			cb(q)
 			return q
 		}, true
@@ -4055,7 +4362,7 @@ func nestedWhereCallback(query any) (func(contractsorm.Query) contractsorm.Query
 // path (used inside addArrayOfWheres tuples). The closure receives a child carrying the outer
 // model without relationships, merges eager loads, propagates errors, and rejects typed-nil or
 // foreign Query return values.
-func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contractsorm.Query) func(*querybuilder.Builder) *querybuilder.Builder {
+func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.EngineQuery) contractsorm.EngineQuery) func(*querybuilder.Builder) *querybuilder.Builder {
 	return func(sub *querybuilder.Builder) *querybuilder.Builder {
 		child := r.newQueryWithoutRelationships()
 		result := cb(child)
@@ -4067,7 +4374,11 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contra
 			}
 			unwrapped, ok := ormBuilderOf(result)
 			if !ok || unwrapped == nil {
-				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				if err := builderErrOf(result); err != nil {
+					sub.SetError(err)
+				} else {
+					sub.SetError(errors.QuerySubqueryTypeInvalid)
+				}
 				return sub
 			}
 			nested = unwrapped
@@ -4085,8 +4396,8 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contra
 			nested = nested.cloneInternal()
 		}
 
-		if r.model == nil && nested.model != nil {
-			stampClosureModel(nested.query.State().Wheres, nested.model)
+		if nestedModel := nested.parentModel(); nestedModel != nil && nestedModel != r.parentModel() {
+			stampClosureModel(nested.query.State().Wheres, nestedModel)
 		}
 		for _, entry := range nested.eagerLoad {
 			r.eagerLoad = relations.MergeEagerLoadEntry(r.eagerLoad, entry)
@@ -4103,7 +4414,7 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.Query) contra
 
 // subqueryCallback wraps an ORM subquery closure lazily for database/query. Wrapping lazily ensures
 // database/query validates operators (InvalidOperator) before invoking the closure.
-func (r *OrmBuilder) subqueryCallback(fn func(contractsorm.Query) contractsorm.Query) func(*querybuilder.Builder) *querybuilder.Builder {
+func (r *OrmBuilder) subqueryCallback(fn func(contractsorm.EngineQuery) contractsorm.EngineQuery) func(*querybuilder.Builder) *querybuilder.Builder {
 	return func(sub *querybuilder.Builder) *querybuilder.Builder {
 		eff, err := r.effectiveConnectionBuilder()
 		if err != nil {
@@ -4120,7 +4431,11 @@ func (r *OrmBuilder) subqueryCallback(fn func(contractsorm.Query) contractsorm.Q
 			}
 			unwrapped, ok := ormBuilderOf(res)
 			if !ok || unwrapped == nil {
-				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				if err := builderErrOf(res); err != nil {
+					sub.SetError(err)
+				} else {
+					sub.SetError(errors.QuerySubqueryTypeInvalid)
+				}
 				return sub
 			}
 			target = unwrapped
@@ -4144,7 +4459,7 @@ func (r *OrmBuilder) adaptWhereColumn(column any) any {
 	}
 
 	switch v := column.(type) {
-	case func(contractsorm.Query) contractsorm.Query:
+	case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		if v == nil {
 			return (func(*querybuilder.Builder) *querybuilder.Builder)(nil)
 		}
@@ -4154,22 +4469,64 @@ func (r *OrmBuilder) adaptWhereColumn(column any) any {
 			return (func(*querybuilder.Builder) *querybuilder.Builder)(nil)
 		}
 		return r.subqueryCallback(v)
-	case func(contractsorm.Query):
+	case func(contractsorm.EngineQuery):
 		if v == nil {
 			return (func(*querybuilder.Builder) *querybuilder.Builder)(nil)
 		}
-		return r.subqueryCallback(func(q contractsorm.Query) contractsorm.Query {
+		return r.subqueryCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			v(q)
 			return q
 		})
-	case contractsorm.Query:
+	case contractsorm.EngineQuery:
 		if isTypedNil(v) {
 			return (*querybuilder.Builder)(nil)
 		}
 		target, ok := ormBuilderOf(v)
 		if !ok || target == nil {
+			err := builderErrOf(v)
+			if err == nil {
+				err = errors.QuerySubqueryTypeInvalid
+			}
 			return func(sub *querybuilder.Builder) *querybuilder.Builder {
-				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				sub.SetError(err)
+				return sub
+			}
+		}
+		return func(sub *querybuilder.Builder) *querybuilder.Builder {
+			compiled, err := target.compileSubqueryBuilder()
+			if err != nil {
+				sub.SetError(err)
+				return sub
+			}
+			return compiled
+		}
+	case interface {
+		UnwrapBuilder() contractsorm.EngineQuery
+	}:
+		if isTypedNil(v) {
+			return (*querybuilder.Builder)(nil)
+		}
+		inner := v.UnwrapBuilder()
+		if inner == nil || isTypedNil(inner) {
+			if err := builderErrOf(v); err != nil {
+				return func(sub *querybuilder.Builder) *querybuilder.Builder {
+					sub.SetError(err)
+					return sub
+				}
+			}
+			return (*querybuilder.Builder)(nil)
+		}
+		target, ok := ormBuilderOf(inner)
+		if !ok || target == nil {
+			err := builderErrOf(inner)
+			if err == nil {
+				err = builderErrOf(v)
+			}
+			if err == nil {
+				err = errors.QuerySubqueryTypeInvalid
+			}
+			return func(sub *querybuilder.Builder) *querybuilder.Builder {
+				sub.SetError(err)
 				return sub
 			}
 		}
@@ -4205,7 +4562,7 @@ func (r *OrmBuilder) adaptSubqueryValue(value any) any {
 	}
 
 	switch v := value.(type) {
-	case func(contractsorm.Query) contractsorm.Query:
+	case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 		if v == nil {
 			return nil
 		}
@@ -4215,22 +4572,64 @@ func (r *OrmBuilder) adaptSubqueryValue(value any) any {
 			return nil
 		}
 		return r.subqueryCallback(v)
-	case func(contractsorm.Query):
+	case func(contractsorm.EngineQuery):
 		if v == nil {
 			return nil
 		}
-		return r.subqueryCallback(func(q contractsorm.Query) contractsorm.Query {
+		return r.subqueryCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			v(q)
 			return q
 		})
-	case contractsorm.Query:
+	case contractsorm.EngineQuery:
 		if isTypedNil(v) {
 			return nil
 		}
 		target, ok := ormBuilderOf(v)
 		if !ok || target == nil {
+			err := builderErrOf(v)
+			if err == nil {
+				err = errors.QuerySubqueryTypeInvalid
+			}
 			return func(sub *querybuilder.Builder) *querybuilder.Builder {
-				sub.SetError(errors.QuerySubqueryTypeInvalid)
+				sub.SetError(err)
+				return sub
+			}
+		}
+		return func(sub *querybuilder.Builder) *querybuilder.Builder {
+			compiled, err := target.compileSubqueryBuilder()
+			if err != nil {
+				sub.SetError(err)
+				return sub
+			}
+			return compiled
+		}
+	case interface {
+		UnwrapBuilder() contractsorm.EngineQuery
+	}:
+		if isTypedNil(v) {
+			return nil
+		}
+		inner := v.UnwrapBuilder()
+		if inner == nil || isTypedNil(inner) {
+			if err := builderErrOf(v); err != nil {
+				return func(sub *querybuilder.Builder) *querybuilder.Builder {
+					sub.SetError(err)
+					return sub
+				}
+			}
+			return nil
+		}
+		target, ok := ormBuilderOf(inner)
+		if !ok || target == nil {
+			err := builderErrOf(inner)
+			if err == nil {
+				err = builderErrOf(v)
+			}
+			if err == nil {
+				err = errors.QuerySubqueryTypeInvalid
+			}
+			return func(sub *querybuilder.Builder) *querybuilder.Builder {
+				sub.SetError(err)
 				return sub
 			}
 		}
@@ -4258,6 +4657,9 @@ func (r *OrmBuilder) adaptSubqueryValue(value any) any {
 }
 
 func (r *OrmBuilder) rebindSubqueryBuilderForModelConn(v *querybuilder.Builder) any {
+	if r.explicitConnection || r.InTransaction() {
+		return v
+	}
 	connection := r.getModelConnection()
 	if connection == "" || connection == r.dbConfig.Connection {
 		return v
@@ -4276,6 +4678,9 @@ func (r *OrmBuilder) rebindSubqueryBuilderForModelConn(v *querybuilder.Builder) 
 }
 
 func (r *OrmBuilder) rebindSubqueryCallbackForModelConn(fn func(*querybuilder.Builder) *querybuilder.Builder) any {
+	if r.explicitConnection || r.InTransaction() {
+		return fn
+	}
 	connection := r.getModelConnection()
 	if connection == "" || connection == r.dbConfig.Connection {
 		return fn
@@ -4342,7 +4747,9 @@ func (r *OrmBuilder) adaptArrayCondition(condition any) any {
 					}
 				} else {
 					switch pair[0].(type) {
-					case contractsorm.Query, *querybuilder.Builder:
+					case contractsorm.EngineQuery, *querybuilder.Builder, interface {
+						UnwrapBuilder() contractsorm.EngineQuery
+					}:
 						copied[0] = (*querybuilder.Builder)(nil)
 					default:
 						copied[0] = pair[0]
@@ -4364,7 +4771,7 @@ func (r *OrmBuilder) adaptArrayCondition(condition any) any {
 		return condition
 	}
 }
-func (r *OrmBuilder) WhereNotNull(column string) contractsorm.Query {
+func (r *OrmBuilder) WhereNotNull(column string) contractsorm.EngineQuery {
 	r.query.WhereNull(column, core.BooleanAnd, true)
 
 	return r
@@ -4372,13 +4779,13 @@ func (r *OrmBuilder) WhereNotNull(column string) contractsorm.Query {
 
 // WhereNull mirrors Builder::whereNull; WhereNotNull and OrWhereNull are the same call with the
 // negation and the connector changed.
-func (r *OrmBuilder) WhereNull(column string) contractsorm.Query {
+func (r *OrmBuilder) WhereNull(column string) contractsorm.EngineQuery {
 	r.query.WhereNull(column, core.BooleanAnd, false)
 
 	return r
 }
 
-func (r *OrmBuilder) WithoutEvents() contractsorm.Query {
+func (r *OrmBuilder) WithoutEvents() contractsorm.EngineQuery {
 	r.withoutEvents = true
 
 	return r
@@ -4420,7 +4827,7 @@ func (r *OrmBuilder) usesTimestamps(model any) bool {
 	return !ok || aware.UsesTimestamps()
 }
 
-func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contractsorm.Query, boolean string) contractsorm.Query {
+func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.EngineQuery) contractsorm.EngineQuery, boolean string) contractsorm.EngineQuery {
 	child := r.newQueryWithoutRelationships()
 	result := callback(child)
 	nested := child
@@ -4434,6 +4841,9 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 		unwrapped, ok := ormBuilderOf(result)
 		if !ok || unwrapped == nil {
 			if r.err() == nil {
+				if err := builderErrOf(result); err != nil {
+					return r.withError(err)
+				}
 				return r.withError(errors.QuerySubqueryTypeInvalid)
 			}
 			return r
@@ -4451,8 +4861,8 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 		nested = nested.cloneInternal()
 	}
 
-	if r.model == nil && nested.model != nil {
-		stampClosureModel(nested.query.State().Wheres, nested.model)
+	if nestedModel := nested.parentModel(); nestedModel != nil && nestedModel != r.parentModel() {
+		stampClosureModel(nested.query.State().Wheres, nestedModel)
 	}
 
 	for _, entry := range nested.eagerLoad {
@@ -4477,6 +4887,7 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.Query) contr
 func (r *OrmBuilder) newQueryWithoutRelationships() *OrmBuilder {
 	child := r.fresh()
 	child.model = r.model
+	child.targetModel = r.targetModel
 	child.scopes = append([]mountedScope(nil), r.scopes...)
 	child.removedScopes = append([]string(nil), r.removedScopes...)
 	child.scopesApplied = r.scopesApplied
@@ -4485,6 +4896,7 @@ func (r *OrmBuilder) newQueryWithoutRelationships() *OrmBuilder {
 	child.withoutEvents = r.withoutEvents
 	child.withoutTimestamps = r.withoutTimestamps
 	child.withoutTouch = r.withoutTouch
+	child.explicitConnection = r.explicitConnection
 	child.existenceAlias = r.existenceAlias
 	child.pendingAttributes = maps.Clone(r.pendingAttributes)
 	child.relation = r.relation.clone()
@@ -4492,7 +4904,7 @@ func (r *OrmBuilder) newQueryWithoutRelationships() *OrmBuilder {
 	return child
 }
 
-func (r *OrmBuilder) addWhere(where contractsdriver.Where) contractsorm.Query {
+func (r *OrmBuilder) addWhere(where contractsdriver.Where) contractsorm.EngineQuery {
 	boolean := core.BooleanAnd
 	if where.Or {
 		boolean = core.BooleanOr
@@ -4640,6 +5052,39 @@ func (r *OrmBuilder) deletedWith(origModel, dest any) error {
 	return err
 }
 
+// BuilderErr reports the first deferred error recorded on the underlying SQL builder.
+func (r *OrmBuilder) BuilderErr() error {
+	return r.err()
+}
+
+// SetExplicitConnection marks this builder as pinned to an explicit connection selected via
+// orm.Connection(name), suppressing automatic per-model Connection() switching on top-level
+// queries while still allowing fresh child relation queries to resolve their own Connection().
+func (r *OrmBuilder) SetExplicitConnection(explicit bool) *OrmBuilder {
+	r.explicitConnection = explicit
+
+	return r
+}
+
+// NewSessionQuery creates an isolated session query preserving connection, transaction, context,
+// and session-level behavioral flags (withoutEvents, withoutTimestamps, withoutTouch,
+// explicitConnection, UseWritePdo) with clean model, targetModel, scopes, and SQL clauses.
+func (r *OrmBuilder) NewSessionQuery() contractsorm.EngineQuery {
+	if r == nil {
+		return nil
+	}
+	q := r.fresh()
+	q.withoutEvents = r.withoutEvents
+	q.withoutTimestamps = r.withoutTimestamps
+	q.withoutTouch = r.withoutTouch
+	q.explicitConnection = r.explicitConnection
+	if err := r.err(); err != nil {
+		q.withError(err)
+	}
+
+	return q
+}
+
 // err returns the first deferred error recorded on the underlying SQL builder.
 func (r *OrmBuilder) err() error {
 	if r == nil || r.query == nil {
@@ -4655,7 +5100,7 @@ func (r *OrmBuilder) effectiveConnectionBuilder() (*OrmBuilder, error) {
 }
 
 // withError records a condition error on the underlying query builder, preserving any earlier error.
-func (r *OrmBuilder) withError(err error) contractsorm.Query {
+func (r *OrmBuilder) withError(err error) contractsorm.EngineQuery {
 	if err == nil || r.err() != nil {
 		return r
 	}
@@ -4680,6 +5125,17 @@ func (r *OrmBuilder) forTarget(dest any) *OrmBuilder {
 	}
 
 	return target.bindConnection()
+}
+
+// forReadTarget preserves an already-bound model or explicit table when dest is an output DTO,
+// scalar, or slice buffer (Scan, CursorPaginate, ToSql.Pluck, ToSql.Sum), falling back to
+// forTarget(dest) only when neither model nor FROM table has been set.
+func (r *OrmBuilder) forReadTarget(dest any) *OrmBuilder {
+	if r.parentModel() == nil && (r.query == nil || r.query.State().From == nil) {
+		return r.forTarget(dest)
+	}
+
+	return r.bindConnection()
 }
 
 // --- Eloquent\Builder 1:1 accessors & hooks -----------------------------------------------------
@@ -4712,7 +5168,7 @@ func (r *OrmBuilder) ToBase() *querybuilder.Builder {
 
 // GetModel returns the model instance being queried, mirroring Eloquent's Builder::getModel().
 func (r *OrmBuilder) GetModel() any {
-	return r.model
+	return r.parentModel()
 }
 
 // SetModel sets a model instance for the model being queried, mirroring Eloquent's
@@ -4747,7 +5203,7 @@ func (r *OrmBuilder) SetEagerLoads(eagerLoad []eagerLoadEntry) *OrmBuilder {
 
 // WithoutEagerLoads clears every relationship queued for eager loading, mirroring Eloquent's
 // Builder::withoutEagerLoads().
-func (r *OrmBuilder) WithoutEagerLoads() contractsorm.Query {
+func (r *OrmBuilder) WithoutEagerLoads() contractsorm.EngineQuery {
 	r.eagerLoad = nil
 
 	return r
@@ -4755,7 +5211,7 @@ func (r *OrmBuilder) WithoutEagerLoads() contractsorm.Query {
 
 // OnDelete registers a custom delete handler on this builder, mirroring Eloquent's
 // Builder::onDelete().
-func (r *OrmBuilder) OnDelete(callback func(contractsorm.Query) (*contractsdb.Result, error)) {
+func (r *OrmBuilder) OnDelete(callback func(contractsorm.EngineQuery) (*contractsdb.Result, error)) {
 	if callback == nil {
 		r.onDelete = nil
 
@@ -4777,7 +5233,7 @@ func (r *OrmBuilder) OnDelete(callback func(contractsorm.Query) (*contractsdb.Re
 
 // AfterQuery registers a callback to be invoked on hydrated results, mirroring Eloquent's
 // Builder::afterQuery().
-func (r *OrmBuilder) AfterQuery(callback func(dest any) error) contractsorm.Query {
+func (r *OrmBuilder) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
 	if callback == nil {
 		return r
 	}
@@ -4806,7 +5262,7 @@ func (r *OrmBuilder) ApplyAfterQueryCallbacks(dest any) error {
 
 // OnClone registers a callback invoked whenever this builder is cloned, mirroring Eloquent's
 // Builder::onClone().
-func (r *OrmBuilder) OnClone(callback func(contractsorm.Query)) contractsorm.Query {
+func (r *OrmBuilder) OnClone(callback func(contractsorm.EngineQuery)) contractsorm.EngineQuery {
 	if callback == nil {
 		return r
 	}
@@ -4825,7 +5281,7 @@ func (r *OrmBuilder) OnClone(callback func(contractsorm.Query)) contractsorm.Que
 
 // Pipe passes the builder to callback and returns its result, or the receiver when callback is nil
 // or returns nil, mirroring Laravel's BuildsQueries::pipe().
-func (r *OrmBuilder) Pipe(callback func(contractsorm.Query) any) any {
+func (r *OrmBuilder) Pipe(callback func(contractsorm.EngineQuery) any) any {
 	if callback != nil {
 		if result := callback(r); result != nil && !isTypedNil(result) {
 			return result
@@ -4856,21 +5312,7 @@ func (r *OrmBuilder) forceDeletedWith(origModel, dest any) error {
 }
 
 func (r *OrmBuilder) getModelConnection() string {
-	if r.model == nil {
-		return ""
-	}
-
-	model, err := modelToStruct(r.model)
-	if err != nil {
-		return ""
-	}
-
-	connectionModel, ok := model.(contractsorm.ModelWithConnection)
-	if !ok {
-		return ""
-	}
-
-	return connectionModel.Connection()
+	return declaredConnectionName(r.parentModel())
 }
 
 func (r *OrmBuilder) getObserver(dest any) contractsorm.Observer {
@@ -4929,6 +5371,10 @@ func (r *OrmBuilder) fresh() *OrmBuilder {
 }
 
 func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
+	if r.explicitConnection || r.InTransaction() {
+		return r, nil
+	}
+
 	connection := r.getModelConnection()
 	if connection == "" || connection == r.dbConfig.Connection {
 		return r, nil
@@ -4954,6 +5400,10 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 	}
 
 	rebound := *query
+	rebound.ctx = r.ctx
+	rebound.modelToObserver = slices.Clone(r.modelToObserver)
+	rebound.components = rebound.components.WithContext(r.ctx)
+	rebound.queryGrammar = rebound.components.Grammar
 	rebound.copyStateFrom(r)
 	rebound.queries = nextQueries
 	rebound.query = r.query.RebindGrammar(rebound.queryGrammar, rebound.components.Processor, rebound.dbConfig.Driver)
@@ -4964,9 +5414,11 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 
 func (r *OrmBuilder) copyStateFrom(src *OrmBuilder) {
 	r.model = src.model
+	r.targetModel = src.targetModel
 	r.scopesApplied = src.scopesApplied
 	r.onDelete = src.onDelete
 	r.unscopedDelete = src.unscopedDelete
+	r.explicitConnection = src.explicitConnection
 	r.withoutEvents = src.withoutEvents
 	r.withoutTimestamps = src.withoutTimestamps
 	r.withoutTouch = src.withoutTouch
@@ -5060,8 +5512,36 @@ func (r *OrmBuilder) savingWith(origModel, dest any) (any, error) {
 	return r.event(contractsorm.EventSaving, origModel, dest)
 }
 
-func (r *OrmBuilder) Clone() contractsorm.Query {
+func (r *OrmBuilder) Clone() contractsorm.EngineQuery {
 	return r.clone()
+}
+
+// WithTargetModel binds a fallback target model struct type on an internal copy without setting
+// r.model (which serves as origModel for Event.GetOriginal / Event.IsDirty) and without firing
+// user-registered OnClone callbacks. Non-struct generic type parameters return a guarded builder
+// reporting OrmQueryTypeMustBeStruct.
+func (r *OrmBuilder) WithTargetModel(target reflect.Type) contractsorm.EngineQuery {
+	if r == nil {
+		return nil
+	}
+	if target == nil || target.Kind() != reflect.Struct {
+		name := "<nil>"
+		if target != nil {
+			name = target.String()
+		}
+		return r.guardedQuery(errors.OrmQueryTypeMustBeStruct.Args(name))
+	}
+	if r.err() != nil {
+		return r
+	}
+
+	next := r.cloneInternal()
+	next.targetModel = reflect.New(target).Interface()
+	if !next.InTransaction() {
+		next = next.bindConnection()
+	}
+
+	return next
 }
 
 func (r *OrmBuilder) clone() *OrmBuilder {
@@ -5235,7 +5715,7 @@ func filterFindConditions(conds ...any) error {
 			reflectValue := reflect.Indirect(reflect.ValueOf(cond))
 			switch reflectValue.Kind() {
 			case reflect.Slice, reflect.Array:
-				if reflectValue.Len() == 0 {
+				if !isBinaryKey(cond) && reflectValue.Len() == 0 {
 					return errors.OrmMissingWhereClause
 				}
 			}

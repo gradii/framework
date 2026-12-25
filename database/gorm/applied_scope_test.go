@@ -60,8 +60,8 @@ func appliedScopeSQL(t *testing.T, q *OrmBuilder) (string, []any) {
 // across compiles: the statement is built from a copy, so nothing is consumed.
 func TestApplyScope_MountsInOrderAndAppliesOnCompile(t *testing.T) {
 	query := compiledQuery(t, &relUser{}).
-		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).
-		ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).(*OrmBuilder)
+		ApplyScope("first_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a_col", 1) }).
+		ApplyScope("second_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("b_col", 2) }).(*OrmBuilder)
 
 	statement, bindings := appliedScopeSQL(t, query)
 	assert.Contains(t, statement, `where "a_col" = ? and "b_col" = ?`)
@@ -77,9 +77,9 @@ func TestApplyScope_MountsInOrderAndAppliesOnCompile(t *testing.T) {
 // mounting it again replaces the callback and keeps the position the first mount gave it.
 func TestApplyScope_RemountReplacesInPlace(t *testing.T) {
 	query := compiledQuery(t, &relUser{}).
-		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).
-		ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).
-		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("z_col", 9) }).(*OrmBuilder)
+		ApplyScope("first_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a_col", 1) }).
+		ApplyScope("second_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("b_col", 2) }).
+		ApplyScope("first_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("z_col", 9) }).(*OrmBuilder)
 
 	statement, bindings := appliedScopeSQL(t, query)
 	assert.Contains(t, statement, `where "z_col" = ? and "b_col" = ?`)
@@ -92,10 +92,10 @@ func TestApplyScope_RemountReplacesInPlace(t *testing.T) {
 // resurrection of the old position — and clears the removal it recorded.
 func TestApplyScope_AfterRemoveScopeIsAFreshMount(t *testing.T) {
 	query := compiledQuery(t, &relUser{}).
-		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).
-		ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).
+		ApplyScope("first_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a_col", 1) }).
+		ApplyScope("second_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("b_col", 2) }).
 		RemoveScope("first_scope").
-		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("z_col", 9) }).(*OrmBuilder)
+		ApplyScope("first_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("z_col", 9) }).(*OrmBuilder)
 
 	statement, bindings := appliedScopeSQL(t, query)
 	assert.Contains(t, statement, `where "b_col" = ? and "z_col" = ?`)
@@ -151,10 +151,10 @@ func TestRemoveScope_LeavesClausesAlreadyWritten(t *testing.T) {
 // and the clauses the earlier scope already wrote stay.
 func TestApplyScope_AScopeThatRemovesALaterScopeSkipsIt(t *testing.T) {
 	query := compiledQuery(t, &relUser{}).
-		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query {
+		ApplyScope("first_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("a_col", 1).RemoveScope("second_scope")
 		}).
-		ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).(*OrmBuilder)
+		ApplyScope("second_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("b_col", 2) }).(*OrmBuilder)
 
 	statement, bindings := appliedScopeSQL(t, query)
 	assert.Contains(t, statement, `where "a_col" = ?`)
@@ -167,11 +167,11 @@ func TestApplyScope_AScopeThatRemovesALaterScopeSkipsIt(t *testing.T) {
 // Orm.Query() hands a caller — starts with none.
 func TestApplyScope_BelongsToTheBuilder(t *testing.T) {
 	original := compiledQuery(t, &relUser{}).
-		ApplyScope("first_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 1) }).(*OrmBuilder)
+		ApplyScope("first_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a_col", 1) }).(*OrmBuilder)
 
 	cloned, ok := original.Clone().(*OrmBuilder)
 	require.True(t, ok)
-	cloned = cloned.ApplyScope("second_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("b_col", 2) }).(*OrmBuilder)
+	cloned = cloned.ApplyScope("second_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("b_col", 2) }).(*OrmBuilder)
 
 	statement, bindings := appliedScopeSQL(t, original)
 	assert.Contains(t, statement, `where "a_col" = ?`)
@@ -202,7 +202,7 @@ func TestApplyScope_NilMountsNothing(t *testing.T) {
 func TestApplyScope_GroupsAnOrChain(t *testing.T) {
 	query := compiledQuery(t, &relUser{}).
 		Where("foo", "foo").OrWhere("bar", "bar").
-		ApplyScope("or_scope", func(q contractsorm.Query) contractsorm.Query {
+		ApplyScope("or_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("approved", 1).OrWhere("should_approve", 0)
 		}).(*OrmBuilder)
 
@@ -215,8 +215,8 @@ func TestApplyScope_GroupsAnOrChain(t *testing.T) {
 // by the statement rather than swallowed, the way a model scope's is.
 func TestApplyScope_ErrorReachesTheStatement(t *testing.T) {
 	query := compiledQuery(t, &relUser{}).
-		ApplyScope("broken_scope", func(q contractsorm.Query) contractsorm.Query {
-			return q.WhereHas("Nope", func(q contractsorm.Query) contractsorm.Query { return q })
+		ApplyScope("broken_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.WhereHas("Nope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q })
 		}).(*OrmBuilder)
 
 	_, _, err := query.compileSelect()
@@ -229,7 +229,7 @@ func TestApplyScope_ErrorReachesTheStatement(t *testing.T) {
 // registration under the same key.
 func TestApplyScope_ReplacesTheBuiltInSoftDeleteScope(t *testing.T) {
 	query := compiledQuery(t, &appliedScopeUser{}).
-		ApplyScope(contractsorm.SoftDeletingScope, func(q contractsorm.Query) contractsorm.Query {
+		ApplyScope(contractsorm.SoftDeletingScope, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("name", "mine")
 		}).(*OrmBuilder)
 
@@ -242,7 +242,7 @@ func TestApplyScope_ReplacesTheBuiltInSoftDeleteScope(t *testing.T) {
 // remove any scope mounted under SoftDeletingScope (matching Laravel's macro calling
 // withoutGlobalScope(SoftDeletingScope::class)).
 func TestWithTrashedAndOnlyTrashed_DropCustomSoftDeletingScope(t *testing.T) {
-	custom := func(q contractsorm.Query) contractsorm.Query {
+	custom := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Where("name", "custom_sd")
 	}
 
@@ -268,11 +268,11 @@ func TestWithTrashedAndOnlyTrashed_DropCustomSoftDeletingScope(t *testing.T) {
 func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *testing.T) {
 	t.Run("WhereHas", func(t *testing.T) {
 		q := newRelQueryWith(t, &relDeepOwner{}).
-			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("outer_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("id", ">", 10)
 			}).
-			WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("sub_only", func(q contractsorm.Query) contractsorm.Query {
+			WhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("sub_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.Where("id", "<", 99)
 				})
 			}).(*OrmBuilder)
@@ -285,13 +285,13 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 
 	t.Run("WithCount and WithExists", func(t *testing.T) {
 		q := newRelQueryWith(t, &relDeepOwner{}).
-			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("outer_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("id", ">", 10)
 			}).
 			WithCount(contractsorm.RelationCount{
 				Name: "Mids",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("count_only", func(q contractsorm.Query) contractsorm.Query {
+				Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+					return q.ApplyScope("count_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return q.Where("id", "<", 50)
 					})
 				},
@@ -311,11 +311,11 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 
 		var users []eagerScopeUser
 		err := q.
-			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("outer_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("name", "alice")
 			}).
-			With("Posts", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("child_only", func(q contractsorm.Query) contractsorm.Query {
+			With("Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("child_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.Where("title", "hello")
 				})
 			}).
@@ -339,11 +339,11 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 
 		var countries []eagerScopeCountry
 		err := q.
-			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("outer_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("name", "US")
 			}).
-			With("Posts", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("through_child_only", func(q contractsorm.Query) contractsorm.Query {
+			With("Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("through_child_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.Where("title", "news")
 				})
 			}).
@@ -365,7 +365,7 @@ func TestApplyScope_DoesNotPropagateToSubqueriesAndSubqueryOwnMountsWork(t *test
 // applyScopes runs, so a mounted scope that sets its own Limit is not overwritten back to 1.
 func TestFirst_MountedScopeLimitSurvivesFirst(t *testing.T) {
 	q := compiledQuery(t, &relUser{}).
-		ApplyScope("top5", func(q contractsorm.Query) contractsorm.Query {
+		ApplyScope("top5", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Limit(5)
 		}).(*OrmBuilder)
 
@@ -379,8 +379,8 @@ func TestFirst_MountedScopeLimitSurvivesFirst(t *testing.T) {
 func TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses(t *testing.T) {
 	q := compiledQuery(t, &appliedScopeUser{}).
 		Where("id", 7).
-		Scopes(func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "kept") }).
-		ApplyScope("mounted_a", func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "dropped") }).(*OrmBuilder)
+		Scopes(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("name", "kept") }).
+		ApplyScope("mounted_a", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("name", "dropped") }).(*OrmBuilder)
 
 	unscoped := q.clone().RemoveAllScopes().(*OrmBuilder)
 	statement, bindings := appliedScopeSQL(t, unscoped)
@@ -388,7 +388,7 @@ func TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses(t *
 	assert.Equal(t, []any{7, "kept"}, bindings)
 
 	// Re-mounting after RemoveAllScopes still works (no persistent wildcard poisoning).
-	remounted := unscoped.clone().ApplyScope("after", func(q contractsorm.Query) contractsorm.Query {
+	remounted := unscoped.clone().ApplyScope("after", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Where("name", "new")
 	}).(*OrmBuilder)
 	statement, bindings = appliedScopeSQL(t, remounted)
@@ -411,7 +411,7 @@ func TestRemoveAllScopes_DropsMountedAndBuiltInScopesButKeepsExplicitClauses(t *
 func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
 	t.Run("plain where", func(t *testing.T) {
 		q := compiledQuery(t, &appliedScopeUser{}).
-			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("name", "active")
 			}).
 			Where("id", 9).(*OrmBuilder)
@@ -424,7 +424,7 @@ func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
 
 	t.Run("keeps explicit OnlyTrashed while skipping mounted scope", func(t *testing.T) {
 		q := compiledQuery(t, &appliedScopeUser{}).
-			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("name", "active")
 			}).
 			OnlyTrashed().
@@ -443,10 +443,10 @@ func TestForceDelete_SkipsAllScopesAndLeavesReceiverUnchanged(t *testing.T) {
 
 	t.Run("keeps explicit WhereHas while skipping outer mounted scope", func(t *testing.T) {
 		q := newRelQueryWith(t, &relDeepOwner{}).
-			ApplyScope("outer_only", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("outer_only", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("id", ">", 100)
 			}).
-			WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+			WhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("id", 20)
 			}).(*OrmBuilder)
 

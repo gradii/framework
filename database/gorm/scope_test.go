@@ -14,10 +14,10 @@ import (
 // statementScopes mounts the two scopes the pins in this file compile against — "active" then
 // "verified", in that order — the way the model that used to declare them did. Scopes mount on the
 // builder (ApplyScope) rather than on a model, so the pins keep asserting the same statements.
-func statementScopes(query contractsorm.Query) *OrmBuilder {
+func statementScopes(query contractsorm.EngineQuery) *OrmBuilder {
 	return query.
-		ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", true) }).
-		ApplyScope("verified", func(q contractsorm.Query) contractsorm.Query { return q.Where("verified", true) }).(*OrmBuilder)
+		ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", true) }).
+		ApplyScope("verified", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("verified", true) }).(*OrmBuilder)
 }
 
 // TestCompileSelect_AppliesMountedScopes pins that the scopes a query carries reach the compiled
@@ -41,7 +41,7 @@ func TestCompileSelect_AppliesMountedScopes(t *testing.T) {
 func TestCompileSelect_AppliesUserScopes(t *testing.T) {
 	query := compiledQueryWhere(t, &relUser{}, []contractsdriver.Where{{Query: "id", Args: []any{1}}}...)
 
-	scoped, ok := query.Scopes(func(scoped contractsorm.Query) contractsorm.Query {
+	scoped, ok := query.Scopes(func(scoped contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return scoped.Where("name", "scoped")
 	}).(*OrmBuilder)
 	require.True(t, ok)
@@ -106,7 +106,7 @@ func TestCompileUpdate_AppliesMountedScopes(t *testing.T) {
 // not merely that a scope ran: a scope that constrains nothing does not make an unrestricted delete
 // safe, so the statement is still refused.
 func TestCompileDelete_ScopeWithoutWhereStillRefused(t *testing.T) {
-	query := compiledQuery(t, &relUser{}).Scopes(func(scoped contractsorm.Query) contractsorm.Query {
+	query := compiledQuery(t, &relUser{}).Scopes(func(scoped contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return scoped.OrderBy("id")
 	}).(*OrmBuilder)
 
@@ -122,10 +122,10 @@ type orderedScopeModel struct {
 
 func (orderedScopeModel) TableName() string { return "model_with_ordered_global_scopes" }
 
-func orderedScopes(query contractsorm.Query) *OrmBuilder {
+func orderedScopes(query contractsorm.EngineQuery) *OrmBuilder {
 	return query.
-		ApplyScope("z_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("z_col", 1) }).
-		ApplyScope("a_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("a_col", 2) }).(*OrmBuilder)
+		ApplyScope("z_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("z_col", 1) }).
+		ApplyScope("a_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("a_col", 2) }).(*OrmBuilder)
 }
 
 // TestCompileSelect_AppliesMountedScopesInMountOrder pins that scopes apply in the order they were
@@ -157,7 +157,7 @@ func TestCompileSelect_AppliesMountedScopesInMountOrder(t *testing.T) {
 func TestCompileSelect_GroupsAScopesOrChain(t *testing.T) {
 	scoped, ok := compiledQuery(t, &relUser{}).
 		Where("foo", "foo").OrWhere("bar", "bar").
-		Scopes(func(query contractsorm.Query) contractsorm.Query {
+		Scopes(func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return query.Where("approved", 1).OrWhere("should_approve", 0)
 		}).(*OrmBuilder)
 	require.True(t, ok)
@@ -174,7 +174,7 @@ func TestCompileSelect_GroupsAScopesOrChain(t *testing.T) {
 func TestCompileSelect_KeepsALeadingOrBoolean(t *testing.T) {
 	scoped, ok := compiledQuery(t, &relUser{}).
 		Where("foo", "foo").OrWhere("bar", "bar").
-		Scopes(func(query contractsorm.Query) contractsorm.Query {
+		Scopes(func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return query.OrWhere("approved", 1).OrWhere("should_approve", 0)
 		}).(*OrmBuilder)
 	require.True(t, ok)
@@ -195,7 +195,7 @@ func TestCompileSelect_KeepsALeadingOrBoolean(t *testing.T) {
 //	->orX()->where('c', 1)->orWhere('d', 2) -> where ("x" = ? or "y" = ?) and "c" = ? or "d" = ? [1,2,1,2]
 //	->where('c', 1)->orX()                  -> where "c" = ? and ("x" = ? or "y" = ?)       [1,1,2]
 func TestCompileSelect_ScopesApplyImmediately(t *testing.T) {
-	orX := func(scoped contractsorm.Query) contractsorm.Query {
+	orX := func(scoped contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return scoped.Where("x", 1).OrWhere("y", 2)
 	}
 
@@ -232,7 +232,7 @@ func TestCompileSelect_ScopesApplyImmediately(t *testing.T) {
 // first clause, so a where chained afterwards follows it. Oracle (/tmp/scope_order_repin.php):
 // ->orApproved()->where('c', 1) -> where ("approved" = ? or "should_approve" = ?) and "c" = ?.
 func TestCompileSelect_ScopesLeadingOrAppliesImmediately(t *testing.T) {
-	orApproved := func(scoped contractsorm.Query) contractsorm.Query {
+	orApproved := func(scoped contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return scoped.OrWhere("approved", 1).OrWhere("should_approve", 0)
 	}
 
@@ -257,7 +257,7 @@ func (scopeOrderContrastModel) TableName() string { return "rel_users" }
 // orXScope is the or-chain the deferred pin mounts: a mounted scope applies when the statement
 // compiles (applyScopes), so it lands after every where the caller wrote — the contrast to the
 // immediate Scopes() above.
-func orXScope(query contractsorm.Query) contractsorm.Query {
+func orXScope(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return query.Where("x", 1).OrWhere("y", 2)
 }
 
@@ -280,7 +280,9 @@ func TestCompileSelect_MountedScopesStayDeferred(t *testing.T) {
 
 // withRelatedScope is a scope whose with() must reach the query the statement is compiled from: the
 // read's eager-load pass runs from that query, not from a copy.
-func withRelatedScope(query contractsorm.Query) contractsorm.Query { return query.With("related") }
+func withRelatedScope(query contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return query.With("related")
+}
 
 // eagerLoadScopeModel is the table the scope-added eager-load pin compiles against.
 type eagerLoadScopeModel struct {

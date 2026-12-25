@@ -154,7 +154,7 @@ func TestToSqlSaveMatchesTheExecutedStatement(t *testing.T) {
 	assert.Equal(t, preview, recorder.last(t).sql)
 }
 
-var _ contractsorm.Query = (*OrmBuilder)(nil)
+var _ contractsorm.EngineQuery = (*OrmBuilder)(nil)
 
 func TestSaveWithZeroUpdatedAtClearsInsteadOfStamping(t *testing.T) {
 	query, recorder := newSaveSemanticsQuery(t)

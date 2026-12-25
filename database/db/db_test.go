@@ -11,6 +11,7 @@ import (
 
 	contractsdatabase "github.com/gradii/framework/contracts/database"
 	contractsdb "github.com/gradii/framework/contracts/database/db"
+	contractsdriver "github.com/gradii/framework/contracts/database/driver"
 	"github.com/gradii/framework/errors"
 	mocksconfig "github.com/gradii/framework/mocks/config"
 	mocksdb "github.com/gradii/framework/mocks/database/db"
@@ -217,4 +218,99 @@ func TestNewTx_UnrecognisedDriverWarning(t *testing.T) {
 		assert.NotNil(t, tx)
 		assert.NotNil(t, tx.queryGrammar)
 	})
+}
+
+func TestDB_WithContextSharesCacheAndPreservesContextAcrossConnectionOrders(t *testing.T) {
+	type ctxKey string
+	const reqKey ctxKey = "request_id"
+
+	pool := contractsdatabase.Pool{
+		Writers: []contractsdatabase.Config{
+			{Driver: "mysql", Connection: "primary", Database: ""},
+		},
+	}
+	analyticsPool := contractsdatabase.Pool{
+		Writers: []contractsdatabase.Config{
+			{Driver: "mysql", Connection: "analytics", Database: ""},
+		},
+	}
+
+	rootDriver := mocksdriver.NewDriver(t)
+	rootDriver.EXPECT().Pool().Return(pool)
+	rootDriver.EXPECT().Grammar().Return(nil)
+
+	mockConfig := mocksconfig.NewConfig(t)
+	mockLogger := mockslogger.NewLogger(t)
+	mockLogger.EXPECT().Log().Return(nil).Once()
+
+	buildCalls := 0
+	mockConfig.EXPECT().Get("database.connections.analytics.via").Return(func() (contractsdriver.Driver, error) {
+		buildCalls++
+		analyticsDriver := mocksdriver.NewDriver(t)
+		analyticsDriver.EXPECT().Pool().Return(analyticsPool)
+		analyticsDriver.EXPECT().Grammar().Return(nil)
+		return mysqlTestDriver{analyticsDriver}, nil
+	}).Once()
+	mockConfig.EXPECT().GetBool("app.debug").Return(false).Once()
+	mockConfig.EXPECT().GetInt("database.slow_threshold", 200).Return(200).Once()
+
+	rootDB, err := NewDB(context.Background(), mockConfig, mysqlTestDriver{rootDriver}, mockLogger, nil, nil)
+	require.NoError(t, err)
+
+	// Order 1: WithContext(reqCtx1).Connection("analytics") with a short-lived cancelable context.
+	reqCtx1, cancel1 := context.WithCancel(context.WithValue(context.Background(), reqKey, "req-1"))
+	scopedFirst := rootDB.WithContext(reqCtx1)
+	require.NotNil(t, scopedFirst)
+	assert.Same(t, rootDB.queries, scopedFirst.(*DB).queries)
+
+	analyticsFromScoped := scopedFirst.Connection("analytics")
+	require.NotNil(t, analyticsFromScoped)
+	assert.Equal(t, 1, buildCalls)
+	assert.Equal(t, reqCtx1, analyticsFromScoped.(*DB).ctx)
+	assert.Same(t, rootDB.queries, analyticsFromScoped.(*DB).queries)
+
+	// The cached entry in rootDB.queries must hold context.Background(), NOT reqCtx1.
+	cachedAnalytics := rootDB.queries.m["analytics"].(*DB)
+	assert.Equal(t, context.Background(), cachedAnalytics.ctx)
+
+	// Canceling reqCtx1 must not poison the cached connection or future requests.
+	cancel1()
+	assert.NoError(t, cachedAnalytics.ctx.Err())
+
+	// Order 2: Connection("analytics").WithContext(reqCtx2) hits the shared cache without rebuilding.
+	reqCtx2 := context.WithValue(context.Background(), reqKey, "req-2")
+	analyticsDirect := rootDB.Connection("analytics")
+	require.Same(t, cachedAnalytics, analyticsDirect)
+
+	analyticsScopedSecond := analyticsDirect.WithContext(reqCtx2)
+	require.NotNil(t, analyticsScopedSecond)
+	assert.Equal(t, 1, buildCalls)
+	assert.Equal(t, reqCtx2, analyticsScopedSecond.(*DB).ctx)
+	assert.Same(t, rootDB.queries, analyticsScopedSecond.(*DB).queries)
+}
+
+func TestDB_HasConnection(t *testing.T) {
+	var nilDB *DB
+	assert.False(t, nilDB.HasConnection())
+	assert.False(t, (&DB{}).HasConnection())
+
+	pool := contractsdatabase.Pool{
+		Writers: []contractsdatabase.Config{
+			{Driver: "mysql", Connection: "primary", Database: ""},
+		},
+	}
+	driver := mocksdriver.NewDriver(t)
+	driver.EXPECT().Pool().Return(pool)
+	driver.EXPECT().Grammar().Return(nil)
+	logger := mockslogger.NewLogger(t)
+
+	unconfiguredDB, err := NewDB(context.Background(), nil, mysqlTestDriver{driver}, logger, nil, nil)
+	require.NoError(t, err)
+	assert.False(t, unconfiguredDB.HasConnection())
+
+	_, err = unconfiguredDB.Pretend(func(pretendDB contractsdb.DB) error {
+		assert.True(t, pretendDB.(*DB).HasConnection())
+		return nil
+	})
+	require.NoError(t, err)
 }

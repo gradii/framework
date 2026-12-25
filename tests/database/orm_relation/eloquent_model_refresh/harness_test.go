@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newRelationQuery opens a fresh sqlite database for one test and returns an ORM query bound to it.
-func newRelationQuery(t *testing.T) contractsorm.Query {
+// newRelationQuery opens a fresh sqlite database for one test and returns an ORM handle bound to it.
+func newRelationQuery(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	connection := "orm_relation_" + str.Random(6)
@@ -49,25 +49,15 @@ func newRelationQuery(t *testing.T) contractsorm.Query {
 	query, _, err := databasegorm.BuildQuery(ctx, config, connection, log, nil, nil)
 	require.NoError(t, err)
 
-	return query
-}
-
-// cloneRelationQuery returns an independent copy of the test's query handle.
-func cloneRelationQuery(t *testing.T, query contractsorm.Query) contractsorm.Query {
-	t.Helper()
-
-	cloner, ok := query.(contractsorm.QueryWithClone)
-	require.True(t, ok, "the ORM query must support Clone so one chain cannot leak into the next")
-
-	return cloner.Clone()
+	return contractsorm.NewTx(query)
 }
 
 // runRelationSchema executes DDL statements, one statement per string, against the test's database.
-func runRelationSchema(t *testing.T, query contractsorm.Query, statements ...string) {
+func runRelationSchema(t *testing.T, tx *contractsorm.Tx, statements ...string) {
 	t.Helper()
 
 	for _, statement := range statements {
-		_, err := query.Exec(statement)
+		_, err := tx.Exec(statement)
 		require.NoError(t, err, statement)
 	}
 }
@@ -80,15 +70,16 @@ type relationSmokeUser struct {
 func (relationSmokeUser) TableName() string { return "users" }
 
 func TestRelationHarnessSmoke(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table users (id integer primary key autoincrement, name text)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table users (id integer primary key autoincrement, name text)`)
 
 	user := relationSmokeUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[relationSmokeUser]().Create(&user))
 	require.NotZero(t, user.ID, "Create must read the generated key back")
 
-	var reloaded relationSmokeUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := tx.Query[relationSmokeUser]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, user.ID, reloaded.ID)
 	require.Equal(t, "Taylor", reloaded.Name)
 }

@@ -36,19 +36,25 @@ type freshKey struct {
 // key (see freshKeys) or one the database no longer holds leaves dest zero-valued, Laravel's
 // null. with names relations to eager-load on the fresh instance.
 func (r *OrmBuilder) Fresh(model any, dest any, with ...string) error {
+	_, err := r.FreshFound(model, dest, with...)
+
+	return err
+}
+
+func (r *OrmBuilder) FreshFound(model any, dest any, with ...string) (bool, error) {
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Pointer || destValue.IsNil() || destValue.Elem().Kind() != reflect.Struct {
-		return errors.OrmQueryModelNotPointer
+		return false, errors.OrmQueryModelNotPointer
 	}
 
 	query, _, keys, stored, err := r.freshReadQuery(model, with)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !stored {
 		destValue.Elem().SetZero()
 
-		return nil
+		return false, nil
 	}
 	_ = keys
 
@@ -56,26 +62,34 @@ func (r *OrmBuilder) Fresh(model any, dest any, with ...string) error {
 
 	statement, bindings, err := query.compileSelect()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	rows, err := query.queryRows(statement, bindings)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer errors.Ignore(rows.Close)
 
 	destValue.Elem().SetZero()
-	if _, err := query.scanRows(rows, dest); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	count, err := query.scanRows(rows, dest)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
 	}
 
 	// The single-row scan leaves the result set open; close it before the with() eager loads run,
 	// so a small connection pool cannot deadlock on the fresh read's own cursor.
 	_ = rows.Close()
+	if count == 0 {
+		return false, nil
+	}
 
 	// first() fires the retrieved event and runs the with() eager loads, Laravel's fresh path.
-	return query.retrieved(dest)
+	if err := query.retrieved(dest); err != nil {
+		return true, err
+	}
+
+	return true, nil
 }
 
 // Refresh re-reads model's row into model itself, mirroring Eloquent's Model::refresh: the same
@@ -138,7 +152,8 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 		return nil, nil, nil, false, errors.OrmQueryModelNotPointer
 	}
 
-	schema, err := parseSchema(model)
+	declared := r.declaredTable()
+	schema, err := parseSchemaWithTable(model, declared)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
@@ -152,6 +167,10 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 	}
 
 	query := r.fresh()
+	query.explicitConnection = r.explicitConnection
+	if declared != "" {
+		query.Table(declared)
+	}
 	if built, ok := query.Model(model).(*OrmBuilder); ok {
 		query = built
 	}
@@ -159,7 +178,7 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 	query = query.WithTrashed().(*OrmBuilder)
 	query = query.UseWritePdo().(*OrmBuilder)
 	for _, key := range keys {
-		query = query.Where(key.column, key.value).(*OrmBuilder)
+		query = query.Where(key.column, normalizeBinaryKeyValue(key.value)).(*OrmBuilder)
 	}
 	for _, relation := range with {
 		query = query.With(relation).(*OrmBuilder)
@@ -235,7 +254,7 @@ func emptyKeyValue(value any) bool {
 
 	reflected := reflect.ValueOf(value)
 	switch reflected.Kind() {
-	case reflect.String:
+	case reflect.String, reflect.Slice:
 		return reflected.Len() == 0
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return reflected.Int() == 0
@@ -243,6 +262,8 @@ func emptyKeyValue(value any) bool {
 		return reflected.Uint() == 0
 	case reflect.Pointer, reflect.Interface:
 		return reflected.IsNil()
+	case reflect.Array, reflect.Struct:
+		return reflected.IsZero()
 	}
 
 	return false

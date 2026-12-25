@@ -20,88 +20,88 @@ type ofmClosureRegressionUser struct {
 func (ofmClosureRegressionUser) TableName() string { return "u" }
 
 func (ofmClosureRegressionUser) Relations() map[string]contractsorm.Relation {
-	hasOne := func(constraint func(contractsorm.Query) contractsorm.Query) contractsorm.HasOne {
+	hasOne := func(constraint func(contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.HasOne {
 		return contractsorm.HasOne{
 			Related: &ofmcPost{}, ForeignKey: "u_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfMany("id", "max", constraint)
 			},
 		}
 	}
-	countCandidates := func(q contractsorm.Query) contractsorm.Query {
+	countCandidates := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.SelectRaw("count(*) + ? as candidate_count", 10).
 			Having("candidate_count > ?", 11).
 			OrderBy("candidate_count", "desc")
 	}
-	countFilteredComments := func(q contractsorm.Query) contractsorm.Query {
+	countFilteredComments := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.SelectRaw("? as closure_marker", 9).
 			WithCount(contractsorm.RelationCount{
 				Name: "Cms", Alias: "filtered_count",
-				Callback: func(comments contractsorm.Query) contractsorm.Query {
+				Callback: func(comments contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return comments.Where("cm.id", ">", 10)
 				},
 			}).Having("filtered_count > ?", 0)
 	}
 
 	return map[string]contractsorm.Relation{
-		"Missing": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"Missing": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WhereHas("MissingRelation")
 		}),
-		"Invalid": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"Invalid": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.OfMany("id", "count")
 		}),
-		"Key": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"Key": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WhereKey(uint(1))
 		}),
-		"Having": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"Having": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Having("max(p.id) > ?", 10)
 		}),
-		"ZeroLimit": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"ZeroLimit": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Limit(0)
 		}),
-		"BuilderError": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"BuilderError": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Having("p.id", ">", nil)
 		}),
-		"SelectHaving": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"SelectHaving": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.SelectRaw("count(*) as candidate_count").Having("candidate_count > ?", 1)
 		}),
 		"SelectHavingBound": hasOne(countCandidates),
 		"SelectHavingMulti": contractsorm.HasOne{
 			Related: &ofmcPost{}, ForeignKey: "u_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "published_at", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
 				}, countCandidates)
 			},
 		},
-		"DeferredCount": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"DeferredCount": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WithCount("Cms").Having("cms_count > ?", 0)
 		}),
-		"DeferredExists": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"DeferredExists": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WithExists("Cms").Having("cms_exists = ?", true)
 		}),
 		"DeferredBoundCount": hasOne(countFilteredComments),
 		"DeferredMultiCount": contractsorm.HasOne{
 			Related: &ofmcPost{}, ForeignKey: "u_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "published_at", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
 				}, countFilteredComments)
 			},
 		},
-		"DeferredMissing": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"DeferredMissing": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WithCount("MissingRelation")
 		}),
 		"Through": contractsorm.HasOneThrough{
 			Related: &ofmClosureRegressionPrice{}, Through: &ofmClosureRegressionMiddle{},
 			FirstKey: "u_id", SecondKey: "mid_id", LocalKey: "id", SecondLocalKey: "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "published_at", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
-				}, func(sub contractsorm.Query) contractsorm.Query {
+				}, func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 				})
 			},
@@ -131,15 +131,15 @@ func (ofmClosureRegressionPrice) TableName() string { return "p" }
 func TestOfManyClosureRegression_ErrorPropagation(t *testing.T) {
 	paths := []struct {
 		name  string
-		build func(contractsorm.Query, string) contractsorm.Query
+		build func(contractsorm.EngineQuery, string) contractsorm.EngineQuery
 	}{
-		{"WhereHas", func(q contractsorm.Query, relation string) contractsorm.Query {
+		{"WhereHas", func(q contractsorm.EngineQuery, relation string) contractsorm.EngineQuery {
 			return q.WhereHas(relation)
 		}},
-		{"WithCount", func(q contractsorm.Query, relation string) contractsorm.Query {
+		{"WithCount", func(q contractsorm.EngineQuery, relation string) contractsorm.EngineQuery {
 			return q.WithCount(relation)
 		}},
-		{"WithExists", func(q contractsorm.Query, relation string) contractsorm.Query {
+		{"WithExists", func(q contractsorm.EngineQuery, relation string) contractsorm.EngineQuery {
 			return q.WithExists(relation)
 		}},
 	}
@@ -247,21 +247,21 @@ func TestOfManyClosureRegression_ThroughScopeRemoval(t *testing.T) {
 func TestOfManyClosureRegression_QueryBuilderError(t *testing.T) {
 	for _, path := range []struct {
 		name  string
-		build func(contractsorm.Query) contractsorm.Query
+		build func(contractsorm.EngineQuery) contractsorm.EngineQuery
 	}{
-		{"Plain", func(q contractsorm.Query) contractsorm.Query {
+		{"Plain", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Model(&ofmcPost{}).Having("p.id", ">", nil)
 		}},
-		{"Related", func(q contractsorm.Query) contractsorm.Query {
+		{"Related", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Related(&ofmClosureRegressionUser{ID: 7}, "BuilderError")
 		}},
-		{"WhereHas", func(q contractsorm.Query) contractsorm.Query {
+		{"WhereHas", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WhereHas("BuilderError")
 		}},
-		{"WithCount", func(q contractsorm.Query) contractsorm.Query {
+		{"WithCount", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WithCount("BuilderError")
 		}},
-		{"WithExists", func(q contractsorm.Query) contractsorm.Query {
+		{"WithExists", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WithExists("BuilderError")
 		}},
 	} {
@@ -355,21 +355,21 @@ func TestOfManyClosureRegression_DeferredSelectAggregates(t *testing.T) {
 func TestOfManyClosureRegression_DeferredSelectErrors(t *testing.T) {
 	for _, path := range []struct {
 		name  string
-		build func(contractsorm.Query) contractsorm.Query
+		build func(contractsorm.EngineQuery) contractsorm.EngineQuery
 	}{
-		{"Plain", func(q contractsorm.Query) contractsorm.Query {
+		{"Plain", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Model(&ofmcPost{}).WithCount("MissingRelation")
 		}},
-		{"Related", func(q contractsorm.Query) contractsorm.Query {
+		{"Related", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Related(&ofmClosureRegressionUser{ID: 7}, "DeferredMissing")
 		}},
-		{"WhereHas", func(q contractsorm.Query) contractsorm.Query {
+		{"WhereHas", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WhereHas("DeferredMissing")
 		}},
-		{"WithCount", func(q contractsorm.Query) contractsorm.Query {
+		{"WithCount", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WithCount("DeferredMissing")
 		}},
-		{"WithExists", func(q contractsorm.Query) contractsorm.Query {
+		{"WithExists", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WithExists("DeferredMissing")
 		}},
 	} {

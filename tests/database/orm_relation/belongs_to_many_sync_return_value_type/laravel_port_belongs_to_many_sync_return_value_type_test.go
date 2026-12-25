@@ -125,10 +125,10 @@ func (belongsToManySyncReturnValueTypePivot) TableName() string { return "articl
 // belongsToManySyncReturnValueTypeSchema mirrors the corpus's createSchema() in sqlite DDL, shaped
 // like Laravel's compiled statements (the string primary key on articles, varchar article_id,
 // integer user_id and `visible tinyint(1) not null default '0'` on the pivot).
-func belongsToManySyncReturnValueTypeSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManySyncReturnValueTypeSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement not null, email varchar not null unique)`,
 		`create table articles (id varchar not null, title varchar not null, primary key (id))`,
 		`create table article_user (article_id varchar not null, user_id integer not null, visible tinyint(1) not null default '0', foreign key (article_id) references articles (id), foreign key (user_id) references users (id))`,
@@ -139,29 +139,29 @@ func belongsToManySyncReturnValueTypeSchema(t *testing.T, query contractsorm.Que
 // ids exercise the key-type casting — a uuid, the science-notation string PHP's
 // (string) (PHP_INT_MAX + 1) produces, and '1'. Laravel bulk-inserts the articles through the
 // query builder; the port creates them row by row — same rows, same ids.
-func belongsToManySyncReturnValueTypeSeedData(t *testing.T, query contractsorm.Query) {
+func belongsToManySyncReturnValueTypeSeedData(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	user := belongsToManySyncReturnValueTypeUser{ID: 1, Email: "taylorotwell@gmail.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[belongsToManySyncReturnValueTypeUser]().Create(&user))
 
 	for _, article := range []belongsToManySyncReturnValueTypeArticle{
 		{ID: "7b7306ae-5a02-46fa-a84c-9538f45c7dd4", Title: "uuid title"},
 		{ID: "9.2233720368548E+18", Title: "Another title"},
 		{ID: "1", Title: "Another title"},
 	} {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+		require.NoError(t, tx.Query[belongsToManySyncReturnValueTypeArticle]().Create(&article))
 	}
 }
 
 // belongsToManySyncReturnValueTypePluckArticleIDs ports
 // BelongsToManySyncTestTestArticle::all()->pluck('id')->toArray(): one read of every article, in
 // table order, taking just the ids — all Go strings, the model's string key type.
-func belongsToManySyncReturnValueTypePluckArticleIDs(t *testing.T, query contractsorm.Query) []any {
+func belongsToManySyncReturnValueTypePluckArticleIDs(t *testing.T, tx *contractsorm.Tx) []any {
 	t.Helper()
 
-	var articles []belongsToManySyncReturnValueTypeArticle
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManySyncReturnValueTypeArticle{}).Get(&articles))
+	articles, err := tx.Query[belongsToManySyncReturnValueTypeArticle]().Get()
+	require.NoError(t, err)
 	require.Len(t, articles, 3)
 
 	ids := make([]any, 0, len(articles))
@@ -173,29 +173,30 @@ func belongsToManySyncReturnValueTypePluckArticleIDs(t *testing.T, query contrac
 }
 
 // belongsToManySyncReturnValueTypeFirstUser ports User::query()->first().
-func belongsToManySyncReturnValueTypeFirstUser(t *testing.T, query contractsorm.Query) belongsToManySyncReturnValueTypeUser {
+func belongsToManySyncReturnValueTypeFirstUser(t *testing.T, tx *contractsorm.Tx) belongsToManySyncReturnValueTypeUser {
 	t.Helper()
 
-	user := belongsToManySyncReturnValueTypeUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&user).First(&user))
+	user, err := tx.Query[belongsToManySyncReturnValueTypeUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, user)
 	require.Equal(t, uint(1), user.ID)
 
-	return user
+	return *user
 }
 
 // --- ports of the corpus -----------------------------------------------------
 
 // TestBelongsToManySyncReturnValueType_SyncReturnValueType ports testSyncReturnValueType.
 func TestBelongsToManySyncReturnValueType_SyncReturnValueType(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManySyncReturnValueTypeSchema(t, query)
-	belongsToManySyncReturnValueTypeSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManySyncReturnValueTypeSchema(t, tx)
+	belongsToManySyncReturnValueTypeSeedData(t, tx)
 
-	user := belongsToManySyncReturnValueTypeFirstUser(t, query)
-	articleIDs := belongsToManySyncReturnValueTypePluckArticleIDs(t, query)
+	user := belongsToManySyncReturnValueTypeFirstUser(t, tx)
+	articleIDs := belongsToManySyncReturnValueTypePluckArticleIDs(t, tx)
 
 	// Laravel: $changes = $user->articles()->sync($articleIDs).
-	changes, err := cloneRelationQuery(t, query).Relation(&user, "Articles").Sync(articleIDs)
+	changes, err := tx.Many2Many[belongsToManySyncReturnValueTypeArticle](&user, "Articles").Sync(articleIDs)
 	require.NoError(t, err)
 
 	// Laravel: collect($changes['attached'])->map(fn ($id) => assertSame(gettype($id),
@@ -209,7 +210,7 @@ func TestBelongsToManySyncReturnValueType_SyncReturnValueType(t *testing.T) {
 
 	// Laravel: $user->articles->each(fn ($article) => assertSame('0',
 	// (string) $article->pivot->visible)) — plain sync leaves visible at its false/0 default.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "Articles"))
+	require.NoError(t, tx.Query[belongsToManySyncReturnValueTypeUser]().Load(&user, "Articles"))
 	require.Len(t, user.Articles, 3)
 	for _, article := range user.Articles {
 		// Go's int zero value would let this "0" check pass even when the loader hydrated
@@ -224,15 +225,15 @@ func TestBelongsToManySyncReturnValueType_SyncReturnValueType(t *testing.T) {
 // TestBelongsToManySyncReturnValueType_SyncWithPivotDefaultsReturnValueType ports
 // testSyncWithPivotDefaultsReturnValueType.
 func TestBelongsToManySyncReturnValueType_SyncWithPivotDefaultsReturnValueType(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManySyncReturnValueTypeSchema(t, query)
-	belongsToManySyncReturnValueTypeSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManySyncReturnValueTypeSchema(t, tx)
+	belongsToManySyncReturnValueTypeSeedData(t, tx)
 
-	user := belongsToManySyncReturnValueTypeFirstUser(t, query)
-	articleIDs := belongsToManySyncReturnValueTypePluckArticleIDs(t, query)
+	user := belongsToManySyncReturnValueTypeFirstUser(t, tx)
+	articleIDs := belongsToManySyncReturnValueTypePluckArticleIDs(t, tx)
 
 	// Laravel: $changes = $user->articles()->syncWithPivotValues($articleIDs, ['visible' => true]).
-	changes, err := cloneRelationQuery(t, query).Relation(&user, "Articles").SyncWithPivotValues(articleIDs, map[string]any{"visible": true})
+	changes, err := tx.Many2Many[belongsToManySyncReturnValueTypeArticle](&user, "Articles").SyncWithPivotValues(articleIDs, map[string]any{"visible": true})
 	require.NoError(t, err)
 
 	// Same attached-type check as above. Oracle: attached holds all three ids, each gettype string.
@@ -244,7 +245,7 @@ func TestBelongsToManySyncReturnValueType_SyncWithPivotDefaultsReturnValueType(t
 
 	// Laravel: each loaded article's pivot->visible stringifies to '1' — the defaults this call
 	// wrote (stored as integer 1).
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "Articles"))
+	require.NoError(t, tx.Query[belongsToManySyncReturnValueTypeUser]().Load(&user, "Articles"))
 	require.Len(t, user.Articles, 3)
 	for _, article := range user.Articles {
 		require.Equal(t, "1", strconv.Itoa(article.Pivot.Visible))

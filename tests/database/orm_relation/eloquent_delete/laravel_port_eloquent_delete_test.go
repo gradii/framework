@@ -10,7 +10,6 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	frameworkdb "github.com/gradii/framework/database/db"
-	databasegorm "github.com/gradii/framework/database/gorm"
 	databaseorm "github.com/gradii/framework/database/orm"
 	frameworkerrors "github.com/gradii/framework/errors"
 )
@@ -128,17 +127,17 @@ func eventUintID(event contractsorm.Event, key string) (uint, bool) {
 	}
 }
 
-func registerObserver(t *testing.T, query contractsorm.Query, model any, observer contractsorm.Observer) {
+func registerObserver(t *testing.T, query *contractsorm.Tx, model any, observer contractsorm.Observer) {
 	t.Helper()
 
-	obs, ok := query.(contractsorm.QueryWithObserver)
+	obs, ok := query.EngineQuery().(contractsorm.QueryWithObserver)
 	require.True(t, ok, "the ORM query must support Observe")
 	obs.Observe(model, observer)
 }
 
 // --- schema ------------------------------------------------------------------
 
-func eloquentDeleteSchema(t *testing.T, query contractsorm.Query) {
+func eloquentDeleteSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -156,18 +155,18 @@ func TestEloquentDelete_DeleteWithLimit(t *testing.T) {
 
 	for i := 1; i <= 10; i++ {
 		post := deletePost{}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+		require.NoError(t, query.Query[deletePost]().Create(&post))
 		comment := deleteComment{PostID: post.ID}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&comment))
+		require.NoError(t, query.Query[deleteComment]().Create(&comment))
 	}
 
 	// Goravel intentionally refuses a WHERE-less delete even when Limit(1) is set, returning
 	// errors.OrmMissingWhereClause, while the joined delete carrying Where("posts.id", ">", 8)
 	// executes cleanly on SQLite via the rowid subquery rewrite and removes 1 row.
-	_, firstErr := cloneRelationQuery(t, query).Model(&deletePost{}).Latest("id").Limit(1).Delete()
+	_, firstErr := query.Query[deletePost]().Latest("id").Limit(1).Delete()
 	require.ErrorIs(t, firstErr, frameworkerrors.OrmMissingWhereClause)
 
-	_, secondErr := cloneRelationQuery(t, query).Model(&deletePost{}).
+	_, secondErr := query.Query[deletePost]().
 		Join("comments", "comments.post_id", "=", "posts.id").
 		Where("posts.id", ">", 8).
 		OrderBy("posts.id").
@@ -175,8 +174,8 @@ func TestEloquentDelete_DeleteWithLimit(t *testing.T) {
 		Delete()
 	require.NoError(t, secondErr)
 
-	var remaining []deletePost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&deletePost{}).Get(&remaining))
+	remaining, err := query.Query[deletePost]().Get()
+	require.NoError(t, err)
 	assert.Len(t, remaining, 9)
 }
 
@@ -185,17 +184,17 @@ func TestEloquentDelete_ForceDeletedEventIsFired(t *testing.T) {
 	eloquentDeleteSchema(t, query)
 
 	role := deleteRole{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&role))
+	require.NoError(t, query.Query[deleteRole]().Create(&role))
 	require.NotZero(t, role.ID)
 
 	observer := &roleObserver{}
 	registerObserver(t, query, &deleteRole{}, observer)
 
-	_, err := cloneRelationQuery(t, query).Delete(&role)
+	_, err := query.Query[deleteRole]().Delete(&role)
 	require.NoError(t, err)
 	assert.Nil(t, observer.forceDeletedID)
 
-	_, err = cloneRelationQuery(t, query).ForceDelete(&role)
+	_, err = query.Query[deleteRole]().ForceDelete(&role)
 	require.NoError(t, err)
 	require.NotNil(t, observer.forceDeletedID)
 	assert.Equal(t, role.ID, *observer.forceDeletedID)
@@ -206,13 +205,13 @@ func TestEloquentDelete_ForceDeletingEventIsFired(t *testing.T) {
 	eloquentDeleteSchema(t, query)
 
 	role := deleteRole{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&role))
+	require.NoError(t, query.Query[deleteRole]().Create(&role))
 	require.NotZero(t, role.ID)
 
 	observer := &roleObserver{}
 	registerObserver(t, query, &deleteRole{}, observer)
 
-	_, err := cloneRelationQuery(t, query).ForceDelete(&role)
+	_, err := query.Query[deleteRole]().ForceDelete(&role)
 	require.NoError(t, err)
 	require.NotNil(t, observer.forceDeletingID)
 	assert.Equal(t, role.ID, *observer.forceDeletingID)
@@ -231,34 +230,34 @@ func TestEloquentDelete_DeleteQuietly(t *testing.T) {
 	registerObserver(t, query, &deleteRole{}, observer)
 
 	post := deletePost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, query.Query[deletePost]().Create(&post))
 	require.NotZero(t, post.ID)
 
 	// WithoutEvents().Delete(&post) is the Go counterpart of $post->deleteQuietly().
-	res, err := cloneRelationQuery(t, query).WithoutEvents().Delete(&post)
+	res, err := query.Query[deletePost]().WithoutEvents().Delete(&post)
 	require.NoError(t, err)
 	assert.Equal(t, untouched, sentinel)
 	assert.EqualValues(t, 1, res.RowsAffected)
 
-	postExists, err := cloneRelationQuery(t, query).Model(&deletePost{}).Where("id", post.ID).Exists()
+	postExists, err := query.Query[deletePost]().Where("id", post.ID).Exists()
 	require.NoError(t, err)
 	assert.False(t, postExists)
 
 	// For a soft-deleted model:
 	role := deleteRole{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&role))
+	require.NoError(t, query.Query[deleteRole]().Create(&role))
 	require.NotZero(t, role.ID)
 
-	res, err = cloneRelationQuery(t, query).WithoutEvents().Delete(&role)
+	res, err = query.Query[deleteRole]().WithoutEvents().Delete(&role)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, res.RowsAffected)
 	assert.Equal(t, untouched, sentinel)
 
-	roleVisible, err := cloneRelationQuery(t, query).Model(&deleteRole{}).Where("id", role.ID).Exists()
+	roleVisible, err := query.Query[deleteRole]().Where("id", role.ID).Exists()
 	require.NoError(t, err)
 	assert.False(t, roleVisible)
 
-	roleTrashed, err := cloneRelationQuery(t, query).Model(&deleteRole{}).OnlyTrashed().Where("id", role.ID).Exists()
+	roleTrashed, err := query.Query[deleteRole]().OnlyTrashed().Where("id", role.ID).Exists()
 	require.NoError(t, err)
 	assert.True(t, roleTrashed)
 }
@@ -311,18 +310,16 @@ func TestEloquentDelete_Destroy(t *testing.T) {
 	)
 
 	first := deletePostStringyKey{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&first))
+	require.NoError(t, query.Query[deletePostStringyKey]().Create(&first))
 	second := deletePostStringyKey{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&second))
+	require.NoError(t, query.Query[deletePostStringyKey]().Create(&second))
 
 	observer := &destroyObserver{}
 	registerObserver(t, query, &deletePostStringyKey{}, observer)
 
 	ctx := frameworkdb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
 
-	deletedCount, err := withCtx.WithContext(ctx).Model(&deletePostStringyKey{}).(*databasegorm.OrmBuilder).Destroy(1, 2, 3, 4)
+	deletedCount, err := query.WithContext(ctx).Query[deletePostStringyKey]().Destroy(1, 2, 3, 4)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), deletedCount)
 
@@ -332,7 +329,7 @@ func TestEloquentDelete_Destroy(t *testing.T) {
 
 	logs := frameworkdb.GetQueryLog(ctx)
 
-	remaining, err := cloneRelationQuery(t, query).Model(&deletePostStringyKey{}).Count()
+	remaining, err := query.Query[deletePostStringyKey]().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), remaining)
 

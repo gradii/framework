@@ -99,7 +99,7 @@ func eagerLimitTimestamp(value string) *carbon.DateTime {
 
 // eloquentEagerLoadingLimitSetup ports afterRefreshingDatabase(): creates the five tables and
 // seeds two users, six posts, six comments, six roles, and six role_user pivot rows.
-func eloquentEagerLoadingLimitSetup(t *testing.T, query contractsorm.Query) {
+func eloquentEagerLoadingLimitSetup(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -111,8 +111,8 @@ func eloquentEagerLoadingLimitSetup(t *testing.T, query contractsorm.Query) {
 	)
 
 	// User::create(); User::create(); (id-only table: spell out ids so SQLite receives column values).
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).Create(map[string]any{"id": 1}))
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).Create(map[string]any{"id": 2}))
+	require.NoError(t, query.Query[eagerLimitUser]().Create(&eagerLimitUser{ID: 1}))
+	require.NoError(t, query.Query[eagerLimitUser]().Create(&eagerLimitUser{ID: 2}))
 
 	posts := []eagerLimitPost{
 		{UserID: 1, Timestamps: databaseorm.Timestamps{CreatedAt: eagerLimitTimestamp("2024-01-01 00:00:01")}},
@@ -123,7 +123,7 @@ func eloquentEagerLoadingLimitSetup(t *testing.T, query contractsorm.Query) {
 		{UserID: 2, Timestamps: databaseorm.Timestamps{CreatedAt: eagerLimitTimestamp("2024-01-01 00:00:06")}},
 	}
 	for i := range posts {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&posts[i]))
+		require.NoError(t, query.Query[eagerLimitPost]().Create(&posts[i]))
 	}
 
 	comments := []eagerLimitComment{
@@ -135,7 +135,7 @@ func eloquentEagerLoadingLimitSetup(t *testing.T, query contractsorm.Query) {
 		{PostID: 6, CreatedAt: eagerLimitTimestamp("2024-01-01 00:00:06")},
 	}
 	for i := range comments {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&comments[i]))
+		require.NoError(t, query.Query[eagerLimitComment]().Create(&comments[i]))
 	}
 
 	roles := []eagerLimitRole{
@@ -147,7 +147,7 @@ func eloquentEagerLoadingLimitSetup(t *testing.T, query contractsorm.Query) {
 		{Timestamps: databaseorm.Timestamps{CreatedAt: eagerLimitTimestamp("2024-01-01 00:00:06")}},
 	}
 	for i := range roles {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&roles[i]))
+		require.NoError(t, query.Query[eagerLimitRole]().Create(&roles[i]))
 	}
 
 	pivotRows := []map[string]any{
@@ -159,7 +159,7 @@ func eloquentEagerLoadingLimitSetup(t *testing.T, query contractsorm.Query) {
 		{"role_id": 6, "user_id": 2},
 	}
 	for _, row := range pivotRows {
-		require.NoError(t, cloneRelationQuery(t, query).Table("role_user").Create(row))
+		require.NoError(t, cloneEngineQuery(t, query).Table("role_user").Create(row))
 	}
 }
 
@@ -193,13 +193,13 @@ func TestEloquentEagerLoadingLimit_BelongsToMany(t *testing.T) {
 	query := newRelationQuery(t)
 	eloquentEagerLoadingLimitSetup(t, query)
 
-	var users []eagerLimitUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).
-		With("Roles", func(q contractsorm.Query) contractsorm.Query {
+	users, err := query.Query[eagerLimitUser]().
+		WithRel[eagerLimitRole]("Roles", func(q contractsorm.Query[eagerLimitRole]) contractsorm.Query[eagerLimitRole] {
 			return q.Limit(2).Latest()
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{3, 2}, pluckRoleIDs(users[0].Roles))
@@ -210,13 +210,13 @@ func TestEloquentEagerLoadingLimit_BelongsToManyWithOffset(t *testing.T) {
 	query := newRelationQuery(t)
 	eloquentEagerLoadingLimitSetup(t, query)
 
-	var users []eagerLimitUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).
-		With("Roles", func(q contractsorm.Query) contractsorm.Query {
+	users, err := query.Query[eagerLimitUser]().
+		WithRel[eagerLimitRole]("Roles", func(q contractsorm.Query[eagerLimitRole]) contractsorm.Query[eagerLimitRole] {
 			return q.Limit(2).Offset(1).Latest()
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{2, 1}, pluckRoleIDs(users[0].Roles))
@@ -227,13 +227,13 @@ func TestEloquentEagerLoadingLimit_HasMany(t *testing.T) {
 	query := newRelationQuery(t)
 	eloquentEagerLoadingLimitSetup(t, query)
 
-	var users []eagerLimitUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).
-		With("Posts", func(q contractsorm.Query) contractsorm.Query {
+	users, err := query.Query[eagerLimitUser]().
+		WithRel[eagerLimitPost]("Posts", func(q contractsorm.Query[eagerLimitPost]) contractsorm.Query[eagerLimitPost] {
 			return q.Limit(2).Latest()
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{3, 2}, pluckPostIDs(users[0].Posts))
@@ -244,13 +244,13 @@ func TestEloquentEagerLoadingLimit_HasManyWithOffset(t *testing.T) {
 	query := newRelationQuery(t)
 	eloquentEagerLoadingLimitSetup(t, query)
 
-	var users []eagerLimitUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).
-		With("Posts", func(q contractsorm.Query) contractsorm.Query {
+	users, err := query.Query[eagerLimitUser]().
+		WithRel[eagerLimitPost]("Posts", func(q contractsorm.Query[eagerLimitPost]) contractsorm.Query[eagerLimitPost] {
 			return q.Limit(2).Offset(1).Latest()
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{2, 1}, pluckPostIDs(users[0].Posts))
@@ -261,13 +261,13 @@ func TestEloquentEagerLoadingLimit_HasManyThrough(t *testing.T) {
 	query := newRelationQuery(t)
 	eloquentEagerLoadingLimitSetup(t, query)
 
-	var users []eagerLimitUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).
-		With("Comments", func(q contractsorm.Query) contractsorm.Query {
+	users, err := query.Query[eagerLimitUser]().
+		WithRel[eagerLimitComment]("Comments", func(q contractsorm.Query[eagerLimitComment]) contractsorm.Query[eagerLimitComment] {
 			return q.Limit(2).Latest("comments.created_at")
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{3, 2}, pluckCommentIDs(users[0].Comments))
@@ -278,13 +278,13 @@ func TestEloquentEagerLoadingLimit_HasManyThroughWithOffset(t *testing.T) {
 	query := newRelationQuery(t)
 	eloquentEagerLoadingLimitSetup(t, query)
 
-	var users []eagerLimitUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&eagerLimitUser{}).
-		With("Comments", func(q contractsorm.Query) contractsorm.Query {
+	users, err := query.Query[eagerLimitUser]().
+		WithRel[eagerLimitComment]("Comments", func(q contractsorm.Query[eagerLimitComment]) contractsorm.Query[eagerLimitComment] {
 			return q.Limit(2).Offset(1).Latest("comments.created_at")
 		}).
 		OrderBy("id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 2)
 	assert.Equal(t, []uint64{2, 1}, pluckCommentIDs(users[0].Comments))

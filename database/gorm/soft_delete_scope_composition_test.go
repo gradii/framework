@@ -53,7 +53,7 @@ func (scpSrUser) TableName() string { return "sr_users" }
 
 // scpActiveScope is the "active" scope the soft-delete composition fixtures used to declare; the
 // builders below mount it (ApplyScope), which is where a scope lives now.
-func scpActiveScope(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
+func scpActiveScope(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }
 
 type scpSoUser struct {
 	ID     uint
@@ -65,11 +65,11 @@ type scpSoUser struct {
 func (scpSoUser) TableName() string { return "so_users" }
 
 // scpRegionScope is the "region" or-chain scope the fixture used to declare.
-func scpRegionScope(q contractsorm.Query) contractsorm.Query {
+func scpRegionScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return q.Where("region", "x").OrWhere("region", "y")
 }
 
-func scpSelect(t *testing.T, q contractsorm.Query) (string, []any) {
+func scpSelect(t *testing.T, q contractsorm.EngineQuery) (string, []any) {
 	t.Helper()
 
 	statement, bindings, err := q.(*OrmBuilder).compileSelect()
@@ -89,7 +89,7 @@ func TestSoftDeleteScopeComposition_Select(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		query    contractsorm.Query
+		query    contractsorm.EngineQuery
 		sql      string
 		bindings []any
 	}{
@@ -199,7 +199,9 @@ type scpSr2User struct {
 func (scpSr2User) TableName() string { return "sr_users" }
 
 // scpMailScope is the second scope the two-scope fixture used to declare.
-func scpMailScope(q contractsorm.Query) contractsorm.Query { return q.WhereNotNull("email") }
+func scpMailScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return q.WhereNotNull("email")
+}
 
 // TestSoftDeleteScopeComposition_OrderAndOnlyTrashedPosition pins the two facets the round-14
 // composition mutants target: the default predicate is applied before every user scope (not after
@@ -231,7 +233,7 @@ func TestSoftDeleteScopeComposition_OrderAndOnlyTrashedPosition(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		query    contractsorm.Query
+		query    contractsorm.EngineQuery
 		sql      string
 		bindings []any
 	}{
@@ -259,13 +261,13 @@ func TestSoftDeleteScopeComposition_OrderAndOnlyTrashedPosition(t *testing.T) {
 			`select * from "sd_users" where "email" = ? and "sd_users"."deleted_at" is not null and ` + sdExists, []any{"a"}},
 		{"R4 whereHas, where, onlyTrashed", sd().WhereHas("Posts").Where("email", "a").OnlyTrashed(),
 			`select * from "sd_users" where ` + sdExists + ` and "email" = ? and "sd_users"."deleted_at" is not null`, []any{"a"}},
-		{"N1 closure onlyTrashed keeps its call position inside the group", sr().Where("id", 1).Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed().Where("email", "a") }),
+		{"N1 closure onlyTrashed keeps its call position inside the group", sr().Where("id", 1).Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed().Where("email", "a") }),
 			`select * from "sr_users" where "id" = ? and ("sr_users"."deleted_at" is not null and "email" = ?) and "sr_users"."deleted_at" is null and "active" = ?`, []any{1, "a", 1}},
-		{"N2 closure where then onlyTrashed", sr().Where("id", 1).Where(func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "a").OnlyTrashed() }),
+		{"N2 closure where then onlyTrashed", sr().Where("id", 1).Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("email", "a").OnlyTrashed() }),
 			`select * from "sr_users" where "id" = ? and ("email" = ? and "sr_users"."deleted_at" is not null) and "sr_users"."deleted_at" is null and "active" = ?`, []any{1, "a", 1}},
-		{"N3 parent onlyTrashed does not reach the closure group", sr().OnlyTrashed().Where(func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "a") }),
+		{"N3 parent onlyTrashed does not reach the closure group", sr().OnlyTrashed().Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("email", "a") }),
 			`select * from "sr_users" where "sr_users"."deleted_at" is not null and ("email" = ?) and "active" = ?`, []any{"a", 1}},
-		{"N4 parent and closure onlyTrashed each write their own", sr().Where("id", 1).OnlyTrashed().Where(func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "a").OnlyTrashed() }),
+		{"N4 parent and closure onlyTrashed each write their own", sr().Where("id", 1).OnlyTrashed().Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("email", "a").OnlyTrashed() }),
 			`select * from "sr_users" where "id" = ? and "sr_users"."deleted_at" is not null and ("email" = ? and "sr_users"."deleted_at" is not null) and "active" = ?`, []any{1, "a", 1}},
 		{"R5 onlyTrashed, whereHas, where under a user scope", srp().OnlyTrashed().WhereHas("Posts").Where("email", "a"),
 			`select * from "sr_users" where "sr_users"."deleted_at" is not null and ` + srExists + ` and "email" = ? and "active" = ?`, []any{"a", 1}},

@@ -118,7 +118,9 @@ func valuerKeyValue(valuer driver.Valuer) any {
 // ormBuilderOf does for the concrete *OrmBuilder; the write workers' (*OrmBuilder) casts re-home
 // onto this assertion.
 func BuilderOf(query any) (Builder, bool) {
-	if unwrapper, ok := query.(interface{ UnwrapBuilder() contractsorm.Query }); ok {
+	if unwrapper, ok := query.(interface {
+		UnwrapBuilder() contractsorm.EngineQuery
+	}); ok {
 		return BuilderOf(unwrapper.UnwrapBuilder())
 	}
 	if built, ok := query.(Builder); ok {

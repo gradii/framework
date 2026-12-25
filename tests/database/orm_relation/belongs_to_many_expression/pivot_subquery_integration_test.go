@@ -32,10 +32,10 @@ func (psMember) Relations() map[string]contractsorm.Relation {
 			RelatedKey:      "id",
 			OnPivotQuery: func(q contractsorm.PivotQuery) contractsorm.PivotQuery {
 				return q.
-					Where("scope", func(sub contractsorm.Query) contractsorm.Query {
+					Where("scope", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Table("ps_allowed_scopes").Select("scope").Where("primary_flag", 1)
 					}).
-					WhereIn("tier", func(sub contractsorm.Query) contractsorm.Query {
+					WhereIn("tier", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Table("ps_allowed_tiers").Select("tier").Where("enabled", 1)
 					})
 			},
@@ -69,7 +69,7 @@ type psPivotRow struct {
 
 func (psPivotRow) TableName() string { return "ps_member_badges" }
 
-func psSetupSQLite(t *testing.T) (contractsorm.Query, *psMember, *psMember, *psBadge, *psBadge, *psBadge) {
+func psSetupSQLite(t *testing.T) (*contractsorm.Tx, *psMember, *psMember, *psBadge, *psBadge, *psBadge) {
 	t.Helper()
 
 	base := newRelationQuery(t)
@@ -84,23 +84,23 @@ func psSetupSQLite(t *testing.T) (contractsorm.Query, *psMember, *psMember, *psB
 
 	m1 := &psMember{Name: "m1"}
 	m2 := &psMember{Name: "m2"}
-	require.NoError(t, cloneRelationQuery(t, base).Create(m1))
-	require.NoError(t, cloneRelationQuery(t, base).Create(m2))
+	require.NoError(t, base.Query[psMember]().Create(m1))
+	require.NoError(t, base.Query[psMember]().Create(m2))
 
 	b1 := &psBadge{Name: "b1"}
 	b2 := &psBadge{Name: "b2"}
 	b3 := &psBadge{Name: "b3"}
 	for _, b := range []*psBadge{b1, b2, b3} {
-		require.NoError(t, cloneRelationQuery(t, base).Create(b))
+		require.NoError(t, base.Query[psBadge]().Create(b))
 	}
 
 	// Lookup tables driving the subqueries:
 	// primary allowed scope = "prod", enabled tiers = {"gold", "silver"}
-	_, err := cloneRelationQuery(t, base).Exec(`insert into ps_allowed_scopes (scope, primary_flag) values ('prod', 1), ('dev', 0)`)
+	_, err := base.Exec(`insert into ps_allowed_scopes (scope, primary_flag) values ('prod', 1), ('dev', 0)`)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, base).Exec(`insert into ps_allowed_tiers (tier, enabled) values ('gold', 1), ('silver', 1), ('legacy', 0)`)
+	_, err = base.Exec(`insert into ps_allowed_tiers (tier, enabled) values ('gold', 1), ('silver', 1), ('legacy', 0)`)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, base).Exec(`insert into ps_allowed_pairs (pair_key, enabled) values ('prod_gold', 1), ('dev_silver', 1), ('prod_legacy', 0)`)
+	_, err = base.Exec(`insert into ps_allowed_pairs (pair_key, enabled) values ('prod_gold', 1), ('dev_silver', 1), ('prod_legacy', 0)`)
 	require.NoError(t, err)
 
 	// Pivot rows:
@@ -108,7 +108,7 @@ func psSetupSQLite(t *testing.T) (contractsorm.Query, *psMember, *psMember, *psB
 	// m1 -> b2 (prod, legacy) excluded by tier WhereIn subquery
 	// m1 -> b3 (dev,  gold)   excluded by scope Where subquery
 	// m2 -> b2 (dev,  silver) excluded by scope Where subquery
-	_, err = cloneRelationQuery(t, base).Exec(
+	_, err = base.Exec(
 		`insert into ps_member_badges (member_id, badge_id, scope, tier, note) values
 		 (?, ?, 'prod', 'gold',   'init'),
 		 (?, ?, 'prod', 'legacy', 'init'),
@@ -124,7 +124,15 @@ func psSetupSQLite(t *testing.T) (contractsorm.Query, *psMember, *psMember, *psB
 	return base, m1, m2, b1, b2, b3
 }
 
-func badgeNames(badges []*psBadge) []string {
+func badgeNames(badges []psBadge) []string {
+	out := make([]string, len(badges))
+	for i, b := range badges {
+		out[i] = b.Name
+	}
+	return out
+}
+
+func badgePtrNames(badges []*psBadge) []string {
 	out := make([]string, len(badges))
 	for i, b := range badges {
 		out[i] = b.Name
@@ -136,40 +144,38 @@ func TestOnPivotQuerySubquery_GetWithWhereHasSyncDetachUpdate_SQLite(t *testing.
 	base, m1, _, b1, b2, b3 := psSetupSQLite(t)
 
 	t.Run("Related.Get applies OnPivotQuery subqueries (qualified)", func(t *testing.T) {
-		var badges []*psBadge
-		require.NoError(t, cloneRelationQuery(t, base).Related(m1, "Badges").OrderBy("ps_badges.id").Get(&badges))
+		badges, err := base.BelongsToMany[psBadge](m1, "Badges").OrderBy("ps_badges.id").Get()
+		require.NoError(t, err)
 		assert.Equal(t, []string{"b1"}, badgeNames(badges))
 	})
 
 	t.Run("With eager load applies OnPivotQuery subqueries", func(t *testing.T) {
-		var members []psMember
-		require.NoError(t, cloneRelationQuery(t, base).Model(&psMember{}).With("Badges").OrderBy("id").Get(&members))
+		members, err := base.Query[psMember]().With("Badges").OrderBy("id").Get()
+		require.NoError(t, err)
 		require.Len(t, members, 2)
-		assert.Equal(t, []string{"b1"}, badgeNames(members[0].Badges))
+		assert.Equal(t, []string{"b1"}, badgePtrNames(members[0].Badges))
 		assert.Empty(t, members[1].Badges)
 	})
 
 	t.Run("WhereHas applies OnPivotQuery subqueries", func(t *testing.T) {
-		var members []psMember
-		require.NoError(t, cloneRelationQuery(t, base).Model(&psMember{}).WhereHas("Badges").OrderBy("id").Get(&members))
+		members, err := base.Query[psMember]().WhereHas("Badges").OrderBy("id").Get()
+		require.NoError(t, err)
 		require.Len(t, members, 1)
 		assert.Equal(t, "m1", members[0].Name)
 	})
 
 	t.Run("UpdateExistingPivot uses bare replay and updates only matching scoped pivot rows", func(t *testing.T) {
-		rel := cloneRelationQuery(t, base).Related(m1, "Badges").(contractsorm.BelongsToManyRelation)
 		// Attempt to update b1 (matches scope) and b2 (does not match scope).
-		affected1, err := rel.UpdateExistingPivot(b1.ID, map[string]any{"note": "updated"})
+		affected1, err := base.BelongsToMany[psBadge](m1, "Badges").UpdateExistingPivot(b1.ID, map[string]any{"note": "updated"})
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), affected1)
 
-		affected2, err := cloneRelationQuery(t, base).Related(m1, "Badges").(contractsorm.BelongsToManyRelation).
-			UpdateExistingPivot(b2.ID, map[string]any{"note": "should_not_change"})
+		affected2, err := base.BelongsToMany[psBadge](m1, "Badges").UpdateExistingPivot(b2.ID, map[string]any{"note": "should_not_change"})
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), affected2)
 
-		var rows []psPivotRow
-		require.NoError(t, cloneRelationQuery(t, base).Model(&psPivotRow{}).Where("member_id", m1.ID).OrderBy("badge_id").Get(&rows))
+		rows, err := base.Query[psPivotRow]().Where("member_id", m1.ID).OrderBy("badge_id").Get()
+		require.NoError(t, err)
 		require.Len(t, rows, 3)
 		assert.Equal(t, "updated", rows[0].Note)
 		assert.Equal(t, "init", rows[1].Note)
@@ -181,34 +187,32 @@ func TestOnPivotQuerySubquery_GetWithWhereHasSyncDetachUpdate_SQLite(t *testing.
 		// - Current scoped ids for m1 is [b1], so b1 is detached (prod, gold),
 		// - b2 is attached as a new (prod, gold) row,
 		// - Unscoped rows (m1->b2 prod/legacy and m1->b3 dev/gold) MUST remain untouched!
-		rel := cloneRelationQuery(t, base).Related(m1, "Badges").(contractsorm.BelongsToManyRelation)
-		res, err := rel.SyncWithPivot(map[any]map[string]any{
+		res, err := base.BelongsToMany[psBadge](m1, "Badges").SyncWithPivot(map[any]map[string]any{
 			b2.ID: {"scope": "prod", "tier": "gold", "note": "synced"},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, []any{b2.ID}, res.Attached)
 		assert.Equal(t, []any{b1.ID}, res.Detached)
 
-		var scopedBadges []*psBadge
-		require.NoError(t, cloneRelationQuery(t, base).Related(m1, "Badges").OrderBy("ps_badges.id").Get(&scopedBadges))
+		scopedBadges, err := base.BelongsToMany[psBadge](m1, "Badges").OrderBy("ps_badges.id").Get()
+		require.NoError(t, err)
 		assert.Equal(t, []string{"b2"}, badgeNames(scopedBadges))
 
-		var allPivotRows []psPivotRow
-		require.NoError(t, cloneRelationQuery(t, base).Model(&psPivotRow{}).Where("member_id", m1.ID).OrderBy("badge_id").Get(&allPivotRows))
+		allPivotRows, err := base.Query[psPivotRow]().Where("member_id", m1.ID).OrderBy("badge_id").Get()
+		require.NoError(t, err)
 		// Remaining for m1: (b2, prod, legacy), (b2, prod, gold, synced), (b3, dev, gold)
 		assert.Len(t, allPivotRows, 3)
 		assert.Equal(t, b3.ID, allPivotRows[2].BadgeID)
 	})
 
 	t.Run("Detach uses bare replay and removes only rows matching OnPivotQuery subqueries", func(t *testing.T) {
-		rel := cloneRelationQuery(t, base).Related(m1, "Badges").(contractsorm.BelongsToManyRelation)
-		detached, err := rel.Detach()
+		detached, err := base.BelongsToMany[psBadge](m1, "Badges").Detach()
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), detached, "only the single prod/gold row (b2) should be detached")
 
 		// Non-matching pivot rows for m1 (prod/legacy and dev/gold) must still exist!
-		var remaining []psPivotRow
-		require.NoError(t, cloneRelationQuery(t, base).Model(&psPivotRow{}).Where("member_id", m1.ID).OrderBy("badge_id").Get(&remaining))
+		remaining, err := base.Query[psPivotRow]().Where("member_id", m1.ID).OrderBy("badge_id").Get()
+		require.NoError(t, err)
 		assert.Len(t, remaining, 2)
 	})
 }
@@ -217,26 +221,25 @@ func TestBelongsToMany_WherePivotAndWherePivotInSubquery_SQLite(t *testing.T) {
 	base, m1, _, _, _, _ := psSetupSQLite(t)
 
 	t.Run("WherePivot and OrWherePivot with subqueries", func(t *testing.T) {
-		rel := cloneRelationQuery(t, base).Related(m1, "AllBadges").(contractsorm.BelongsToManyRelation)
-		var badges []*psBadge
-		err := rel.
-			WherePivot("scope", func(sub contractsorm.Query) contractsorm.Query {
+		badges, err := base.BelongsToMany[psBadge](m1, "AllBadges").
+			WherePivot("scope", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Table("ps_allowed_scopes").Select("scope").Where("primary_flag", 1)
 			}).
-			WherePivotIn("tier", func(sub contractsorm.Query) contractsorm.Query {
+			WherePivotIn("tier", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Table("ps_allowed_tiers").Select("tier").Where("enabled", 1)
 			}).
 			OrderBy("ps_badges.id").
-			Get(&badges)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []string{"b1"}, badgeNames(badges))
 	})
 
 	t.Run("WherePivotNotIn with OrmBuilder subquery", func(t *testing.T) {
-		disabledTiers := cloneRelationQuery(t, base).Table("ps_allowed_tiers").Select("tier").Where("enabled", 0)
-		rel := cloneRelationQuery(t, base).Related(m1, "AllBadges").(contractsorm.BelongsToManyRelation)
-		var badges []*psBadge
-		err := rel.WherePivotNotIn("tier", disabledTiers).OrderBy("ps_badges.id").Get(&badges)
+		disabledTiers := cloneEngineQuery(t, base).Table("ps_allowed_tiers").Select("tier").Where("enabled", 0)
+		badges, err := base.BelongsToMany[psBadge](m1, "AllBadges").
+			WherePivotNotIn("tier", disabledTiers).
+			OrderBy("ps_badges.id").
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []string{"b1", "b3"}, badgeNames(badges))
 	})
@@ -244,21 +247,19 @@ func TestBelongsToMany_WherePivotAndWherePivotInSubquery_SQLite(t *testing.T) {
 	t.Run("Expression column with WherePivotIn and WherePivotNotIn subqueries", func(t *testing.T) {
 		expr := querybuilder.Raw("ps_member_badges.scope || '_' || ps_member_badges.tier")
 
-		var matched []*psBadge
-		err := cloneRelationQuery(t, base).Related(m1, "AllBadges").(contractsorm.BelongsToManyRelation).
-			WherePivotIn(expr, func(sub contractsorm.Query) contractsorm.Query {
+		matched, err := base.BelongsToMany[psBadge](m1, "AllBadges").
+			WherePivotIn(expr, func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Table("ps_allowed_pairs").Select("pair_key").Where("enabled", 1)
 			}).
 			OrderBy("ps_badges.id").
-			Get(&matched)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []string{"b1"}, badgeNames(matched))
 
-		var excluded []*psBadge
-		err = cloneRelationQuery(t, base).Related(m1, "AllBadges").(contractsorm.BelongsToManyRelation).
-			WherePivotNotIn(expr, cloneRelationQuery(t, base).Table("ps_allowed_pairs").Select("pair_key").Where("enabled", 1)).
+		excluded, err := base.BelongsToMany[psBadge](m1, "AllBadges").
+			WherePivotNotIn(expr, cloneEngineQuery(t, base).Table("ps_allowed_pairs").Select("pair_key").Where("enabled", 1)).
 			OrderBy("ps_badges.id").
-			Get(&excluded)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []string{"b2", "b3"}, badgeNames(excluded))
 	})

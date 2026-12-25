@@ -79,9 +79,9 @@ func (belongsToManyWithAttributesPendingPost) Relations() map[string]contractsor
 			Table:           "pending_attributes_pivot",
 			ForeignPivotKey: "tag_id",
 			RelatedPivotKey: "post_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[belongsToManyWithAttributesPendingTag](func(query contractsorm.Query[belongsToManyWithAttributesPendingTag]) contractsorm.Query[belongsToManyWithAttributesPendingTag] {
 				return query.WithAttributes("visible", true, false)
-			},
+			}),
 			OnPivotQuery: func(query contractsorm.PivotQuery) contractsorm.PivotQuery {
 				return query.Where("type", "meta")
 			},
@@ -95,9 +95,9 @@ func (belongsToManyWithAttributesPendingPost) Relations() map[string]contractsor
 			Name:            "taggable",
 			Table:           "pending_attributes_taggables",
 			RelatedPivotKey: "tag_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[belongsToManyWithAttributesPendingTag](func(query contractsorm.Query[belongsToManyWithAttributesPendingTag]) contractsorm.Query[belongsToManyWithAttributesPendingTag] {
 				return query.WithAttributes("visible", true, false)
-			},
+			}),
 			OnPivotQuery: func(query contractsorm.PivotQuery) contractsorm.PivotQuery {
 				return query.Where("type", "meta")
 			},
@@ -133,9 +133,9 @@ func (belongsToManyWithAttributesPendingTag) Relations() map[string]contractsorm
 			Table:           "pending_attributes_taggables",
 			ForeignPivotKey: "tag_id",
 			RelatedPivotKey: "taggable_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[belongsToManyWithAttributesPendingPost](func(query contractsorm.Query[belongsToManyWithAttributesPendingPost]) contractsorm.Query[belongsToManyWithAttributesPendingPost] {
 				return query.WithAttributes("title", "Title!", false)
-			},
+			}),
 			OnPivotQuery: func(query contractsorm.PivotQuery) contractsorm.PivotQuery {
 				return query.Where("type", "meta")
 			},
@@ -150,10 +150,10 @@ func (belongsToManyWithAttributesPendingTag) Relations() map[string]contractsorm
 // posts carry a nullable title, tags a name and a nullable visible flag, and both pivot tables the
 // corpus's extra NOT NULL `type` (Laravel's $table->string('type')). created_at / updated_at exist
 // as the corpus's timestamps() create them; no assertion reads them.
-func belongsToManyWithAttributesPendingSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyWithAttributesPendingSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table pending_attributes_posts (id integer primary key autoincrement, title varchar null, created_at datetime null, updated_at datetime null)`,
 		`create table pending_attributes_tags (id integer primary key autoincrement, name varchar not null, visible integer null, created_at datetime null, updated_at datetime null)`,
 		`create table pending_attributes_pivot (post_id integer not null, tag_id integer not null, type varchar not null)`,
@@ -181,20 +181,21 @@ func whereClause(t *testing.T, statement string) string {
 // visible: 1} and the pivot row {post_id: $post->id, tag_id: $tag->id, type: 'meta'} (both ids are
 // 1, so the swapped key columns cannot be told apart by this test).
 func TestBelongsToManyWithAttributesPending_CreatesPendingAttributesAndPivotValues(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesPendingSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesPendingSchema(t, tx)
 
 	post := belongsToManyWithAttributesPendingPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[belongsToManyWithAttributesPendingPost]().Create(&post))
 
 	tag := belongsToManyWithAttributesPendingTag{Name: "long article"}
-	require.NoError(t, relatedBelongsToMany(t, query, &post, "MetaTags").Create(&tag))
+	require.NoError(t, tx.Many2Many[belongsToManyWithAttributesPendingTag](&post, "MetaTags").Create(&tag))
 
 	assert.Equal(t, "long article", tag.Name)
 	assert.True(t, tag.Visible, "the pending visible => true lands on the related row even with asConditions: false")
 
-	pivot := withAttributesPendingPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("post_id", post.ID).Where("tag_id", tag.ID).First(&pivot))
+	pivot, err := tx.Query[withAttributesPendingPivotRow]().Where("post_id", post.ID).Where("tag_id", tag.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, pivot)
 	assert.Equal(t, "meta", pivot.Type, "the declared withPivotValue pair stamps the pivot row")
 	assert.Equal(t, post.ID, pivot.PostID)
 	assert.Equal(t, tag.ID, pivot.TagID)
@@ -206,13 +207,12 @@ func TestBelongsToManyWithAttributesPending_CreatesPendingAttributesAndPivotValu
 // assertCount 2 (no visible condition; the corpus's asConditions: false). The Go observable is the
 // compiled relation query.
 func TestBelongsToManyWithAttributesPending_QueriesPendingAttributesAndPivotValues(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesPendingSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesPendingSchema(t, tx)
 
 	// Laravel: new ManyToManyPendingAttributesPost(['id' => 2]) — unsaved; the constraints read the
 	// parent key off the model.
 	post := belongsToManyWithAttributesPendingPost{ID: 2}
-	dest := &belongsToManyWithAttributesPendingTag{}
 
 	// Oracle (12.55.1 and the 12.43.1 checkout agree, sqlite): the relation compiles
 	//   select * from "pending_attributes_tags" inner join "pending_attributes_pivot" on
@@ -220,7 +220,7 @@ func TestBelongsToManyWithAttributesPending_QueriesPendingAttributesAndPivotValu
 	//   "pending_attributes_pivot"."tag_id" = ? and "pending_attributes_pivot"."type" = ?
 	// with bindings [2, 'meta']. Our where clause is that string byte for byte; the join differs
 	// only in operand order and the ON keyword's case, which this test does not observe.
-	statement := cloneRelationQuery(t, query).Related(&post, "MetaTags").ToSql().Get(dest)
+	statement := tx.Many2Many[belongsToManyWithAttributesPendingTag](&post, "MetaTags").ToSql().Get()
 	assert.Equal(t,
 		`where "pending_attributes_pivot"."tag_id" = ? and "pending_attributes_pivot"."type" = ?`,
 		whereClause(t, statement))
@@ -228,7 +228,7 @@ func TestBelongsToManyWithAttributesPending_QueriesPendingAttributesAndPivotValu
 
 	// The oracle's toRawSql renders the values as
 	//   ... where "pending_attributes_pivot"."tag_id" = 2 and "pending_attributes_pivot"."type" = 'meta'
-	raw := cloneRelationQuery(t, query).Related(&post, "MetaTags").ToRawSql().Get(dest)
+	raw := tx.Many2Many[belongsToManyWithAttributesPendingTag](&post, "MetaTags").ToRawSql().Get()
 	assert.Equal(t,
 		`where "pending_attributes_pivot"."tag_id" = 2 and "pending_attributes_pivot"."type" = 'meta'`,
 		whereClause(t, raw))
@@ -240,30 +240,21 @@ func TestBelongsToManyWithAttributesPending_QueriesPendingAttributesAndPivotValu
 // asConditions: false)->withPivotValue('type', 'meta'). The test pins the relation's three wheres
 // (taggable_id = 2, taggable_type = the post class, type = 'meta'), then create(['name' => 'new
 // tag']) — visible true on the tag, first() finding it back through the relation.
-//
-// The read half is expressible and was measured: "MorphedTags" compiles the oracle's where clause
-// byte for byte, from
-//
-//	... where "pending_attributes_taggables"."taggable_id" = ? and
-//	"pending_attributes_taggables"."taggable_type" = ? and "pending_attributes_taggables"."type" = ?
-//
-// with our morph value ('pending_attributes_posts', the parent's table name) in place of Laravel's
-// ManyToManyPendingAttributesPost::class. The create half is what cannot run.
 func TestBelongsToManyWithAttributesPending_MorphToManyPendingAttributes(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesPendingSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesPendingSchema(t, tx)
 
 	post := belongsToManyWithAttributesPendingPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[belongsToManyWithAttributesPendingPost]().Create(&post))
 
 	tag := belongsToManyWithAttributesPendingTag{Name: "new tag"}
-	require.NoError(t, relatedBelongsToMany(t, query, &post, "MorphedTags").Create(&tag))
+	require.NoError(t, tx.MorphToMany[belongsToManyWithAttributesPendingTag](&post, "MorphedTags").Create(&tag))
 
 	assert.True(t, tag.Visible, "the pending visible => true lands on the morphed tag insert")
 	assert.Equal(t, "new tag", tag.Name)
 
-	found := []belongsToManyWithAttributesPendingTag{}
-	require.NoError(t, relatedBelongsToMany(t, query, &post, "MorphedTags").Get(&found))
+	found, err := tx.MorphToMany[belongsToManyWithAttributesPendingTag](&post, "MorphedTags").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	assert.Equal(t, tag.ID, found[0].ID, "first() finds the created tag back through the relation")
 }
@@ -274,44 +265,24 @@ func TestBelongsToManyWithAttributesPending_MorphToManyPendingAttributes(t *test
 // false)->withPivotValue('type', 'meta'). The test pins the relation's three wheres (tag_id = 4,
 // taggable_type = the post class, type = 'meta'), then create() — title 'Title!' on the post,
 // first() finding it back through the relation.
-//
-// The read half is expressible and was measured: "MorphedPosts" compiles the oracle's where clause
-// byte for byte, from
-//
-//	... where "pending_attributes_taggables"."tag_id" = ? and
-//	"pending_attributes_taggables"."taggable_type" = ? and "pending_attributes_taggables"."type" = ?
-//
-// with our morph value ('pending_attributes_posts', the related model's table name) in place of
-// Laravel's ManyToManyPendingAttributesPost::class. The create half is what cannot run.
 func TestBelongsToManyWithAttributesPending_MorphedByManyPendingAttributes(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesPendingSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesPendingSchema(t, tx)
 
 	tag := belongsToManyWithAttributesPendingTag{ID: 4}
 
 	post := belongsToManyWithAttributesPendingPost{}
-	require.NoError(t, relatedBelongsToMany(t, query, &tag, "MorphedPosts").Create(&post))
+	require.NoError(t, tx.MorphedByMany[belongsToManyWithAttributesPendingPost](&tag, "MorphedPosts").Create(&post))
 
 	assert.Equal(t, "Title!", post.Title, "the pending title => 'Title!' lands on the morphed post insert")
 
-	found := []belongsToManyWithAttributesPendingPost{}
-	require.NoError(t, relatedBelongsToMany(t, query, &tag, "MorphedPosts").Get(&found))
+	found, err := tx.MorphedByMany[belongsToManyWithAttributesPendingPost](&tag, "MorphedPosts").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	assert.Equal(t, post.ID, found[0].ID, "first() finds the created post back through the relation")
 }
 
 // --- round 10: relation create-path helpers ----------------------------------------------------
-
-// relatedBelongsToMany resolves query.Related(parent, name) and narrows it to the many-to-many
-// relation object the corpus's $post->metaTags() / morphedTags() / morphedPosts() calls return.
-func relatedBelongsToMany(t *testing.T, query contractsorm.Query, parent any, name string) contractsorm.BelongsToManyRelation {
-	t.Helper()
-
-	relation, ok := query.Related(parent, name).(contractsorm.BelongsToManyRelation)
-	require.True(t, ok, "Related(%q) must return a many-to-many relation object", name)
-
-	return relation
-}
 
 // withAttributesPendingPivotRow reads a pending_attributes_pivot row back for the create
 // assertions.

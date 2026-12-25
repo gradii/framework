@@ -97,7 +97,7 @@ func (emelComment) Relations() map[string]contractsorm.Relation {
 }
 
 // emelPlainComment shares the comments table without declaring MorphWith on MorphTo, so
-// Query.LoadMorph can be exercised with a single string relation spec per morph type without
+// Query.LoadMorphMany can be exercised with a single string relation spec per morph type without
 // MorphTo pre-loading Post.User.
 type emelPlainComment struct {
 	ID              uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
@@ -117,7 +117,7 @@ func (emelPlainComment) Relations() map[string]contractsorm.Relation {
 
 // --- schema & seeding --------------------------------------------------------
 
-func emelSetup(t *testing.T) contractsorm.Query {
+func emelSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	morphmap.Reset()
@@ -128,8 +128,8 @@ func emelSetup(t *testing.T) contractsorm.Query {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, deleted_at datetime null)`,
 		`create table posts (post_id integer primary key autoincrement, user_id integer not null)`,
 		`create table videos (video_id integer primary key autoincrement)`,
@@ -138,44 +138,44 @@ func emelSetup(t *testing.T) contractsorm.Query {
 	)
 
 	user := emelUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[emelUser]().Create(&user))
 
 	user2 := emelUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user2))
-	_, err := cloneRelationQuery(t, query).Delete(&user2)
+	require.NoError(t, tx.Query[emelUser]().Create(&user2))
+	_, err := tx.Query[emelUser]().Delete(&user2)
 	require.NoError(t, err)
 
 	post := emelPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "User").(contractsorm.BelongsToRelation).Associate(&user))
+	require.NoError(t, tx.BelongsTo[emelUser](&post, "User").Associate(&user))
 
 	video := emelVideo{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&video))
+	require.NoError(t, tx.Query[emelVideo]().Create(&video))
 
 	comment1 := emelComment{CommentableType: emelPostClass, CommentableID: post.PostID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&comment1))
+	require.NoError(t, tx.Query[emelComment]().Create(&comment1))
 
 	comment2 := emelComment{CommentableType: emelVideoClass, CommentableID: video.VideoID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&comment2))
+	require.NoError(t, tx.Query[emelComment]().Create(&comment2))
 
 	action1 := emelAction{TargetType: emelVideoClass, TargetID: video.VideoID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&action1))
+	require.NoError(t, tx.Query[emelAction]().Create(&action1))
 
 	action2 := emelAction{TargetType: emelUserClass, TargetID: user2.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&action2))
+	require.NoError(t, tx.Query[emelAction]().Create(&action2))
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentMorphEagerLoading_WithMorphLoading(t *testing.T) {
-	query := emelSetup(t)
+	tx := emelSetup(t)
 
-	var comments []emelComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emelComment{}).
+	comments, err := tx.Query[emelComment]().
 		With("Commentable").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 2)
 	require.NotNil(t, comments[0].Commentable)
@@ -189,17 +189,17 @@ func TestEloquentMorphEagerLoading_WithMorphLoading(t *testing.T) {
 }
 
 func TestEloquentMorphEagerLoading_WithMorphLoadingWithSingleRelation(t *testing.T) {
-	query := emelSetup(t)
+	tx := emelSetup(t)
 
 	// 1. Eager With("Commentable") using MorphTo.MorphWith with a single relation entry.
 	eagerCtx := databasedb.EnableQueryLog(context.Background())
-	eagerLogged := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(eagerCtx)
+	eagerLogged := tx.WithContext(eagerCtx)
 
-	var comments []emelComment
-	require.NoError(t, eagerLogged.Model(&emelComment{}).
+	comments, err := eagerLogged.Query[emelComment]().
 		With("Commentable").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	eagerLogs := databasedb.GetQueryLog(eagerCtx)
 	assert.Len(t, eagerLogs, 4, "eager MorphWith must execute 4 queries (comments, posts, users, videos)")
@@ -214,27 +214,27 @@ func TestEloquentMorphEagerLoading_WithMorphLoadingWithSingleRelation(t *testing
 	_, ok = comments[1].Commentable.(*emelVideo)
 	assert.True(t, ok, "comments[1].Commentable must be *emelVideo")
 
-	// 2. Query.LoadMorph passing a single string relation name (not a slice) per morph type,
+	// 2. Query.LoadMorphMany passing a single string relation name (not a slice) per morph type,
 	// directly mirroring Laravel's `[Post::class => 'user']` scalar syntax.
-	var freshComments []emelPlainComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emelPlainComment{}).
+	freshComments, err := tx.Query[emelPlainComment]().
 		OrderBy("id").
-		Get(&freshComments))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, freshComments, 2)
 
 	loadCtx := databasedb.EnableQueryLog(context.Background())
-	loadLogged := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(loadCtx)
-	require.NoError(t, loadLogged.LoadMorph(&freshComments, "Commentable", map[string]any{
+	loadLogged := tx.WithContext(loadCtx)
+	require.NoError(t, loadLogged.Query[emelPlainComment]().LoadMorphMany(&freshComments, "Commentable", map[string]any{
 		emelPostClass: "User",
 	}))
 
 	loadLogs := databasedb.GetQueryLog(loadCtx)
-	assert.Len(t, loadLogs, 3, "LoadMorph on unloaded comments must execute 3 queries (posts, videos, users)")
+	assert.Len(t, loadLogs, 3, "LoadMorphMany on unloaded comments must execute 3 queries (posts, videos, users)")
 
 	require.NotNil(t, freshComments[0].Commentable)
 	loadedPost, ok := freshComments[0].Commentable.(*emelPost)
 	require.True(t, ok, "freshComments[0].Commentable must be *emelPost")
-	assert.NotNil(t, loadedPost.User, "Post.User must be loaded via single-string LoadMorph")
+	assert.NotNil(t, loadedPost.User, "Post.User must be loaded via single-string LoadMorphMany")
 
 	require.NotNil(t, freshComments[1].Commentable)
 	_, ok = freshComments[1].Commentable.(*emelVideo)
@@ -242,13 +242,13 @@ func TestEloquentMorphEagerLoading_WithMorphLoadingWithSingleRelation(t *testing
 }
 
 func TestEloquentMorphEagerLoading_MorphLoadingMixedWithTrashedRelations(t *testing.T) {
-	query := emelSetup(t)
+	tx := emelSetup(t)
 
-	var actions []emelAction
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emelAction{}).
+	actions, err := tx.Query[emelAction]().
 		With("Target").
 		OrderBy("id").
-		Get(&actions))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, actions, 2)
 	require.NotNil(t, actions[0].Target)
@@ -261,15 +261,15 @@ func TestEloquentMorphEagerLoading_MorphLoadingMixedWithTrashedRelations(t *test
 }
 
 func TestEloquentMorphEagerLoading_MorphWithTrashedRelationLazyLoading(t *testing.T) {
-	query := emelSetup(t)
+	tx := emelSetup(t)
 
 	deletedUser := emelUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedUser))
-	_, err := cloneRelationQuery(t, query).Delete(&deletedUser)
+	require.NoError(t, tx.Query[emelUser]().Create(&deletedUser))
+	_, err := tx.Query[emelUser]().Delete(&deletedUser)
 	require.NoError(t, err)
 
 	action := emelAction{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&action, "Target").(contractsorm.MorphToRelation).Associate(&deletedUser))
+	require.NoError(t, tx.MorphTo[emelUser](&action, "Target").Associate(&deletedUser))
 	action.Target = &deletedUser
 
 	_, ok := action.Target.(*emelUser)
@@ -277,7 +277,7 @@ func TestEloquentMorphEagerLoading_MorphWithTrashedRelationLazyLoading(t *testin
 
 	// Equivalent to $action->unsetRelation('target') followed by lazy-loading $action->target.
 	action.Target = nil
-	require.NoError(t, cloneRelationQuery(t, query).Load(&action, "Target"))
+	require.NoError(t, tx.Query[emelAction]().Load(&action, "Target"))
 
 	loadedUser, ok := action.Target.(*emelUser)
 	require.True(t, ok, "Load must resolve soft-deleted *emelUser when MorphTo declares WithTrashed: true")

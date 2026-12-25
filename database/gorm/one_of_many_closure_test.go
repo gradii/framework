@@ -46,49 +46,49 @@ type ofmcUser struct {
 
 func (ofmcUser) TableName() string { return "u" }
 
-func ofmcByID(constraint func(contractsorm.Query) contractsorm.Query) func(contractsorm.Query) contractsorm.Query {
-	return func(q contractsorm.Query) contractsorm.Query {
+func ofmcByID(constraint func(contractsorm.EngineQuery) contractsorm.EngineQuery) func(contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, constraint)
 	}
 }
 
 func (ofmcUser) Relations() map[string]contractsorm.Relation {
-	hasOne := func(onQuery func(contractsorm.Query) contractsorm.Query) contractsorm.HasOne {
+	hasOne := func(onQuery func(contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.HasOne {
 		return contractsorm.HasOne{Related: &ofmcPost{}, ForeignKey: "u_id", OnQuery: onQuery}
 	}
 
 	return map[string]contractsorm.Relation{
 		// ofMany(['id' => 'max'], fn ($q) => $q->where('title', 'x'))
-		"S1": hasOne(ofmcByID(func(q contractsorm.Query) contractsorm.Query { return q.Where("title", "x") })),
+		"S1": hasOne(ofmcByID(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("title", "x") })),
 		// ofMany(['id' => 'max'], fn ($q) => $q->where('title', 'x')->orWhere('title', 'y'))
-		"S2": hasOne(ofmcByID(func(q contractsorm.Query) contractsorm.Query {
+		"S2": hasOne(ofmcByID(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("title", "x").OrWhere("title", "y")
 		})),
 		// ofMany(['published_at' => 'max', 'id' => 'max'], fn ($q) => $q->where('title', 'x'))
-		"S3": hasOne(func(q contractsorm.Query) contractsorm.Query {
+		"S3": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.OfManyColumns([]contractsorm.OfManyColumn{
 				{Column: "published_at", Aggregate: "max"},
 				{Column: "id", Aggregate: "max"},
-			}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("title", "x") })
+			}, func(sub contractsorm.EngineQuery) contractsorm.EngineQuery { return sub.Where("title", "x") })
 		}),
 		// ofMany(['id' => 'max'], fn ($q) => $q->withTrashed())
-		"S4": hasOne(ofmcByID(func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() })),
+		"S4": hasOne(ofmcByID(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WithTrashed() })),
 		// ofMany(['id' => 'max'], fn ($q) => $q->onlyTrashed())
-		"S5": hasOne(ofmcByID(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() })),
+		"S5": hasOne(ofmcByID(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() })),
 		// ofMany(['id' => 'max'], fn ($q) => $q->whereHas('cms'))
-		"S6": hasOne(ofmcByID(func(q contractsorm.Query) contractsorm.Query { return q.WhereHas("Cms") })),
+		"S6": hasOne(ofmcByID(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WhereHas("Cms") })),
 		// ofMany(['id' => 'max'], fn ($q) => $q->where('title', 'x'))->where('title', 'after')
-		"S7": hasOne(func(q contractsorm.Query) contractsorm.Query {
-			return ofmcByID(func(sub contractsorm.Query) contractsorm.Query { return sub.Where("title", "x") })(q).
+		"S7": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return ofmcByID(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery { return sub.Where("title", "x") })(q).
 				Where("title", "after")
 		}),
 		// ofMany(['id' => 'max'], fn ($q) => $q->join('cm', 'cm.p_id', '=', 'p.id')->where('cm.id', '>', 3))
-		"S8": hasOne(ofmcByID(func(q contractsorm.Query) contractsorm.Query {
+		"S8": hasOne(ofmcByID(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Join("cm", "cm.p_id", "=", "p.id").Where("cm.id", ">", 3)
 		})),
 		// The Go convenience: the string form takes the closure too, and keeps its own casing.
-		"S9": hasOne(func(q contractsorm.Query) contractsorm.Query {
-			return q.OfMany("id", "MAX", func(sub contractsorm.Query) contractsorm.Query { return sub.Where("title", "x") })
+		"S9": hasOne(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.OfMany("id", "MAX", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery { return sub.Where("title", "x") })
 		}),
 	}
 }
@@ -169,32 +169,32 @@ func TestOfManyClosure_RelationReadCompilesTwice(t *testing.T) {
 func TestOfManyClosure_ExistenceAndCount(t *testing.T) {
 	tests := []struct {
 		name     string
-		query    func(q *OrmBuilder) contractsorm.Query
+		query    func(q *OrmBuilder) contractsorm.EngineQuery
 		sql      string
 		bindings []any
 	}{
-		{"S1 whereHas", func(q *OrmBuilder) contractsorm.Query { return q.WhereHas("S1") },
+		{"S1 whereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHas("S1") },
 			`select * from "u" where exists (select * from "p" inner join (select max("p"."id") as "id_aggregate", "p"."u_id" from "p" where "title" = ? and "p"."deleted_at" is null group by "p"."u_id") as "s1" on "s1"."id_aggregate" = "p"."id" and "s1"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "p"."deleted_at" is null)`,
 			[]any{"x"}},
-		{"S1 withCount", func(q *OrmBuilder) contractsorm.Query { return q.WithCount("S1") },
+		{"S1 withCount", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WithCount("S1") },
 			`select "u".*, (select count(*) from "p" inner join (select max("p"."id") as "id_aggregate", "p"."u_id" from "p" where "title" = ? and "p"."deleted_at" is null group by "p"."u_id") as "s1" on "s1"."id_aggregate" = "p"."id" and "s1"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "p"."deleted_at" is null) as "s1_count" from "u"`,
 			[]any{"x"}},
-		{"S2 whereHas", func(q *OrmBuilder) contractsorm.Query { return q.WhereHas("S2") },
+		{"S2 whereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHas("S2") },
 			`select * from "u" where exists (select * from "p" inner join (select max("p"."id") as "id_aggregate", "p"."u_id" from "p" where ("title" = ? or "title" = ?) and "p"."deleted_at" is null group by "p"."u_id") as "s2" on "s2"."id_aggregate" = "p"."id" and "s2"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "p"."deleted_at" is null)`,
 			[]any{"x", "y"}},
-		{"S3 whereHas", func(q *OrmBuilder) contractsorm.Query { return q.WhereHas("S3") },
+		{"S3 whereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHas("S3") },
 			`select * from "u" where exists (select * from "p" inner join (select max("p"."id") as "id_aggregate", min("p"."published_at") as "published_at_aggregate", "p"."u_id" from "p" inner join (select max("p"."published_at") as "published_at_aggregate", "p"."u_id" from "p" where "title" = ? and "p"."deleted_at" is null group by "p"."u_id") as "s3" on "s3"."published_at_aggregate" = "p"."published_at" and "s3"."u_id" = "p"."u_id" where "title" = ? and "p"."deleted_at" is null group by "p"."u_id") as "s3" on "s3"."id_aggregate" = "p"."id" and "s3"."published_at_aggregate" = "p"."published_at" and "s3"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "p"."deleted_at" is null)`,
 			[]any{"x", "x"}},
-		{"S5 whereHas", func(q *OrmBuilder) contractsorm.Query { return q.WhereHas("S5") },
+		{"S5 whereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHas("S5") },
 			`select * from "u" where exists (select * from "p" inner join (select max("p"."id") as "id_aggregate", "p"."u_id" from "p" where "p"."deleted_at" is not null group by "p"."u_id") as "s5" on "s5"."id_aggregate" = "p"."id" and "s5"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "p"."deleted_at" is null)`,
 			nil},
-		{"S6 whereHas", func(q *OrmBuilder) contractsorm.Query { return q.WhereHas("S6") },
+		{"S6 whereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHas("S6") },
 			`select * from "u" where exists (select * from "p" inner join (select max("p"."id") as "id_aggregate", "p"."u_id" from "p" where exists (select * from "cm" where "p"."id" = "cm"."p_id") and "p"."deleted_at" is null group by "p"."u_id") as "s6" on "s6"."id_aggregate" = "p"."id" and "s6"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "p"."deleted_at" is null)`,
 			nil},
-		{"S7 whereHas", func(q *OrmBuilder) contractsorm.Query { return q.WhereHas("S7") },
+		{"S7 whereHas", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WhereHas("S7") },
 			`select * from "u" where exists (select * from "p" inner join (select max("p"."id") as "id_aggregate", "p"."u_id" from "p" where "title" = ? and "p"."deleted_at" is null group by "p"."u_id") as "s7" on "s7"."id_aggregate" = "p"."id" and "s7"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "title" = ? and "p"."deleted_at" is null)`,
 			[]any{"x", "after"}},
-		{"S7 withCount", func(q *OrmBuilder) contractsorm.Query { return q.WithCount("S7") },
+		{"S7 withCount", func(q *OrmBuilder) contractsorm.EngineQuery { return q.WithCount("S7") },
 			`select "u".*, (select count(*) from "p" inner join (select max("p"."id") as "id_aggregate", "p"."u_id" from "p" where "title" = ? and "p"."deleted_at" is null group by "p"."u_id") as "s7" on "s7"."id_aggregate" = "p"."id" and "s7"."u_id" = "p"."u_id" where "u"."id" = "p"."u_id" and "title" = ? and "p"."deleted_at" is null) as "s7_count" from "u"`,
 			[]any{"x", "after"}},
 	}
@@ -286,7 +286,7 @@ func TestOfManyClosure_EagerRead(t *testing.T) {
 // error when the relation compiles, rather than being dropped with the subquery.
 func TestOfManyClosure_ClosureErrorSurfaces(t *testing.T) {
 	q := newRelQueryWith(t, &ofmcPost{})
-	child := q.Model(&ofmcPost{}).OfMany("id", "MAX", func(sub contractsorm.Query) contractsorm.Query {
+	child := q.Model(&ofmcPost{}).OfMany("id", "MAX", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return sub.OfMany("id", "count")
 	}).(*OrmBuilder)
 

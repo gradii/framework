@@ -130,11 +130,125 @@ func (m *morphToManyRelationQuery) Using(factory contractsorm.PivotFactory) cont
 // MorphToMany leaf. The promoted base methods would return the embedded base object, dropping the
 // morph leaf from the chain; PHP's `return $this` keeps the MorphToMany instance, so the pair is
 // re-declared here for the same reason Using is overridden above.
-func (m *morphToManyRelationQuery) Take(value int) contractsorm.Query { return m.Limit(value) }
+func (m *morphToManyRelationQuery) Take(value int) contractsorm.EngineQuery { return m.Limit(value) }
 
 // Limit — BelongsToMany::limit on the MorphToMany leaf.
-func (m *morphToManyRelationQuery) Limit(value int) contractsorm.Query {
+func (m *morphToManyRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	m.belongsToManyRelationQuery.Limit(value)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WherePivot(column any, args ...any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WherePivot(column, args...)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrWherePivot(column any, args ...any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrWherePivot(column, args...)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WherePivotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WherePivotIn(column, values)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WherePivotNotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WherePivotNotIn(column, values)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrWherePivotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrWherePivotIn(column, values)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrWherePivotNotIn(column any, values any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrWherePivotNotIn(column, values)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WherePivotNull(column any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WherePivotNull(column)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WherePivotNotNull(column any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WherePivotNotNull(column)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrWherePivotNull(column any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrWherePivotNull(column)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrWherePivotNotNull(column any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrWherePivotNotNull(column)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WherePivotBetween(column any, x, y any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WherePivotBetween(column, x, y)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WherePivotNotBetween(column any, x, y any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WherePivotNotBetween(column, x, y)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrWherePivotBetween(column any, x, y any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrWherePivotBetween(column, x, y)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrWherePivotNotBetween(column any, x, y any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrWherePivotNotBetween(column, x, y)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WithPivotValue(column any, value any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WithPivotValue(column, value)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrderByPivot(column any, direction ...string) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrderByPivot(column, direction...)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) OrderByPivotDesc(column any) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.OrderByPivotDesc(column)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) WithPivot(columns ...string) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.WithPivot(columns...)
+
+	return m
+}
+
+func (m *morphToManyRelationQuery) As(accessor string) contractsorm.BelongsToManyRelation {
+	m.belongsToManyRelationQuery.As(accessor)
 
 	return m
 }

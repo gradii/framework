@@ -33,7 +33,7 @@ func (b *recordingBuilder) record(name string, arg any) {
 	b.args = append(b.args, arg)
 }
 
-func (b *recordingBuilder) Clone() contractsorm.Query {
+func (b *recordingBuilder) Clone() contractsorm.EngineQuery {
 	b.record("Clone", nil)
 
 	return &recordingQuery{parent: b}
@@ -54,7 +54,7 @@ func (b *recordingBuilder) First(dest any) error {
 	return b.getErr
 }
 
-func (b *recordingBuilder) WhereKey(id any) contractsorm.Query {
+func (b *recordingBuilder) WhereKey(id any) contractsorm.EngineQuery {
 	b.record("WhereKey", id)
 
 	return &recordingQuery{parent: b}
@@ -69,18 +69,18 @@ func (b *recordingBuilder) Exists() (bool, error) {
 // recordingQuery is the handle a builder method returned: the write chain continues on it and its
 // statements land in the same record.
 type recordingQuery struct {
-	contractsorm.Query
+	contractsorm.EngineQuery
 
 	parent *recordingBuilder
 }
 
-func (q *recordingQuery) RemoveAllScopes() contractsorm.Query {
+func (q *recordingQuery) RemoveAllScopes() contractsorm.EngineQuery {
 	q.parent.record("RemoveAllScopes", nil)
 
 	return q
 }
 
-func (q *recordingQuery) RemoveScope(name string) contractsorm.Query {
+func (q *recordingQuery) RemoveScope(name string) contractsorm.EngineQuery {
 	q.parent.record("RemoveScope", name)
 
 	return q
@@ -95,7 +95,7 @@ func (q *recordingQuery) Update(column any, value ...any) (*dbcontract.Result, e
 	return &dbcontract.Result{RowsAffected: 1}, nil
 }
 
-func (q *recordingQuery) WhereKey(id any) contractsorm.Query {
+func (q *recordingQuery) WhereKey(id any) contractsorm.EngineQuery {
 	q.parent.record("WhereKey", id)
 
 	return q
@@ -173,7 +173,7 @@ func mapHooks(log *[]string) Hooks {
 // baseHooks is mapHooks plus the read / default hooks the GetResults paths use.
 func baseHooks(log *[]string, found bool, build func() (any, bool, error)) Hooks {
 	hooks := mapHooks(log)
-	hooks.FirstRow = func(contractsorm.Query, any) (bool, error) {
+	hooks.FirstRow = func(contractsorm.EngineQuery, any) (bool, error) {
 		if log != nil {
 			*log = append(*log, "firstRow")
 		}
@@ -544,7 +544,7 @@ func TestRelationQuery_GetResults_NoReadHookFallsBackToFirst(t *testing.T) {
 	// runs, preserving the builder fallback.
 	var log []string
 	hooks := Hooks{
-		FirstRow: func(contractsorm.Query, any) (bool, error) {
+		FirstRow: func(contractsorm.EngineQuery, any) (bool, error) {
 			log = append(log, "firstRow")
 
 			return false, nil

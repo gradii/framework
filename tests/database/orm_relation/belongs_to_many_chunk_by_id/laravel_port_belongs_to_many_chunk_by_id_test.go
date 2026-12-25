@@ -15,10 +15,10 @@ import (
 // onto the framework ORM: one Go test per Laravel test method, named
 // TestBelongsToManyChunkById_<method without the test prefix>. The three tables mirror the corpus's
 // createSchema() — users, articles, article_user — with the corpus's seed rows created through the
-// ORM and the pivot written through the relation writer's Sync (Laravel's sync([3, 1, 2])).
+// ORM and the pivot written through the relation builder's Sync (Laravel's sync([3, 1, 2])).
 //
 // Both corpus tests drive a chunked read on the belongs-to-many relation — chunkById(1) and
-// chunkByIdDesc(1) — and both now run for real: Query.Related returns a query whose ChunkById
+// chunkByIdDesc(1) — and both now run for real: tx.BelongsToMany returns a query whose ChunkById
 // walks the keyset of the related model's qualified key, the defaults BelongsToMany::orderedChunkById
 // installs for the joined read (column = the related key qualified by its table, alias = the bare
 // key name). The page SQL is the oracle's (illuminate/database v12.55.1, executed against sqlite
@@ -69,31 +69,31 @@ func (belongsToManyChunkByIdArticle) TableName() string { return "articles" }
 // --- schema and seeding ------------------------------------------------------
 
 // belongsToManyChunkByIdSchema mirrors the corpus's createSchema() in sqlite DDL.
-func belongsToManyChunkByIdSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyChunkByIdSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, email varchar not null unique)`,
 		`create table articles (id integer primary key autoincrement, title varchar not null)`,
 		`create table article_user (id integer primary key autoincrement, article_id integer not null, user_id integer not null, foreign key (article_id) references articles (id), foreign key (user_id) references users (id))`)
 }
 
 // belongsToManyChunkByIdSeed mirrors seedData(): the one user, the three articles, sync([3, 1, 2]).
-func belongsToManyChunkByIdSeed(t *testing.T, query contractsorm.Query) belongsToManyChunkByIdUser {
+func belongsToManyChunkByIdSeed(t *testing.T, tx *contractsorm.Tx) belongsToManyChunkByIdUser {
 	t.Helper()
 
 	user := belongsToManyChunkByIdUser{ID: 1, Email: "taylorotwell@gmail.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[belongsToManyChunkByIdUser]().Create(&user))
 
 	for _, article := range []belongsToManyChunkByIdArticle{
 		{ID: 1, Title: "Another title"},
 		{ID: 2, Title: "Another title"},
 		{ID: 3, Title: "Another title"},
 	} {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+		require.NoError(t, tx.Query[belongsToManyChunkByIdArticle]().Create(&article))
 	}
 
-	_, err := cloneRelationQuery(t, query).Relation(&user, "Articles").Sync([]any{3, 1, 2})
+	_, err := tx.BelongsToMany[belongsToManyChunkByIdArticle](&user, "Articles").Sync([]any{3, 1, 2})
 	require.NoError(t, err)
 
 	return user
@@ -104,17 +104,14 @@ func belongsToManyChunkByIdSeed(t *testing.T, query contractsorm.Query) belongsT
 // Laravel: seedData(); $user->articles()->chunkById(1, cb) — the callback fires three times, the
 // page's first id equalling 1, 2, 3, and the test ends with i === 3 (the callback's counter).
 func TestBelongsToManyChunkById_BelongsToChunkById(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyChunkByIdSchema(t, query)
-	user := belongsToManyChunkByIdSeed(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyChunkByIdSchema(t, tx)
+	user := belongsToManyChunkByIdSeed(t, tx)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	articles := []belongsToManyChunkByIdArticle{}
 	i := 0
-	require.NoError(t, withContext.WithContext(ctx).Related(&user, "Articles").ChunkById(1, &articles, func(page int) error {
+	require.NoError(t, tx.WithContext(ctx).BelongsToMany[belongsToManyChunkByIdArticle](&user, "Articles").ChunkById(1, func(articles []belongsToManyChunkByIdArticle, page int) error {
 		i++
 		require.Len(t, articles, 1)
 		require.Equal(t, i, int(articles[0].ID))
@@ -134,17 +131,14 @@ func TestBelongsToManyChunkById_BelongsToChunkById(t *testing.T) {
 // Laravel: seedData(); $user->articles()->chunkByIdDesc(1, cb) — the callback fires three times,
 // the page's first id being 3, 2, 1 (the corpus asserts 3 - i), and the test ends with i === 3.
 func TestBelongsToManyChunkById_BelongsToChunkByIdDesc(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyChunkByIdSchema(t, query)
-	user := belongsToManyChunkByIdSeed(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyChunkByIdSchema(t, tx)
+	user := belongsToManyChunkByIdSeed(t, tx)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	articles := []belongsToManyChunkByIdArticle{}
 	i := 0
-	require.NoError(t, withContext.WithContext(ctx).Related(&user, "Articles").ChunkByIdDesc(1, &articles, func(page int) error {
+	require.NoError(t, tx.WithContext(ctx).BelongsToMany[belongsToManyChunkByIdArticle](&user, "Articles").ChunkByIdDesc(1, func(articles []belongsToManyChunkByIdArticle, page int) error {
 		require.Len(t, articles, 1)
 		require.Equal(t, 3-i, int(articles[0].ID))
 		i++

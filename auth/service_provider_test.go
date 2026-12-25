@@ -104,7 +104,7 @@ func TestAuthServiceProviderRegister(t *testing.T) {
 		ctx := mockshttp.NewContext(t)
 		request := mockshttp.NewContextRequest(t)
 		session := mockssession.NewSession(t)
-		useApplication(t).EXPECT().MakeOrm().Return(mocksorm.NewOrm(t)).Once()
+		useApplication(t).EXPECT().MakeOrm().Return(mocksorm.NewEngine(t)).Once()
 
 		callbackApp.EXPECT().MakeConfig().Return(config).Once()
 		callbackApp.EXPECT().MakeLog().Return(log).Once()
@@ -139,7 +139,7 @@ func TestAuthServiceProviderBoot(t *testing.T) {
 	provider := &ServiceProvider{}
 	app := mocksfoundation.NewApplication(t)
 	config := mocksconfig.NewConfig(t)
-	orm := mocksorm.NewOrm(t)
+	orm := mocksorm.NewEngine(t)
 
 	app.EXPECT().MakeOrm().Return(orm).Once()
 	app.EXPECT().MakeConfig().Return(config).Once()
@@ -195,8 +195,8 @@ func TestMakeCache(t *testing.T) {
 }
 
 func TestMakeOrm(t *testing.T) {
-	first := mocksorm.NewOrm(t)
-	second := mocksorm.NewOrm(t)
+	first := mocksorm.NewEngine(t)
+	second := mocksorm.NewEngine(t)
 	mockApp := mocksfoundation.NewApplication(t)
 	mockApp.EXPECT().MakeOrm().Return(first).Once()
 	mockApp.EXPECT().MakeOrm().Return(second).Once()
@@ -204,10 +204,10 @@ func TestMakeOrm(t *testing.T) {
 	tests := []struct {
 		name string
 		app  contractsfoundation.Application
-		want []contractsorm.Orm
+		want []contractsorm.Engine
 	}{
-		{name: "returns nil when the provider never registered", want: []contractsorm.Orm{nil, nil}},
-		{name: "resolves the new instance after the binding is dropped", app: mockApp, want: []contractsorm.Orm{first, second}},
+		{name: "returns nil when the provider never registered", want: []contractsorm.Engine{nil, nil}},
+		{name: "resolves the new instance after the binding is dropped", app: mockApp, want: []contractsorm.Engine{first, second}},
 	}
 
 	for _, tt := range tests {
@@ -218,7 +218,7 @@ func TestMakeOrm(t *testing.T) {
 			})
 			registeredApp = tt.app
 
-			got := []contractsorm.Orm{makeOrm(), makeOrm()}
+			got := []contractsorm.Engine{makeOrm(), makeOrm()}
 
 			for i := range tt.want {
 				assert.True(t, tt.want[i] == got[i], "call %d returned the wrong instance", i+1)

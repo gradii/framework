@@ -139,9 +139,9 @@ func (belongsToManyWithAttributesPost) Relations() map[string]contractsorm.Relat
 			Table:           "with_attributes_pivot",
 			ForeignPivotKey: "tag_id",
 			RelatedPivotKey: "post_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[belongsToManyWithAttributesTag](func(query contractsorm.Query[belongsToManyWithAttributesTag]) contractsorm.Query[belongsToManyWithAttributesTag] {
 				return query.WithAttributes("visible", true)
-			},
+			}),
 			OnPivotQuery: func(query contractsorm.PivotQuery) contractsorm.PivotQuery {
 				return query.Where("type", "meta")
 			},
@@ -155,9 +155,9 @@ func (belongsToManyWithAttributesPost) Relations() map[string]contractsorm.Relat
 			Name:            "taggable",
 			Table:           "with_attributes_taggables",
 			RelatedPivotKey: "tag_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[belongsToManyWithAttributesTag](func(query contractsorm.Query[belongsToManyWithAttributesTag]) contractsorm.Query[belongsToManyWithAttributesTag] {
 				return query.WithAttributes("visible", true)
-			},
+			}),
 			OnPivotQuery: func(query contractsorm.PivotQuery) contractsorm.PivotQuery {
 				return query.Where("type", "meta")
 			},
@@ -191,9 +191,9 @@ func (belongsToManyWithAttributesTag) Relations() map[string]contractsorm.Relati
 			Table:           "with_attributes_taggables",
 			ForeignPivotKey: "tag_id",
 			RelatedPivotKey: "taggable_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[belongsToManyWithAttributesPost](func(query contractsorm.Query[belongsToManyWithAttributesPost]) contractsorm.Query[belongsToManyWithAttributesPost] {
 				return query.WithAttributes("title", "Title!")
-			},
+			}),
 			OnPivotQuery: func(query contractsorm.PivotQuery) contractsorm.PivotQuery {
 				return query.Where("type", "meta")
 			},
@@ -208,10 +208,10 @@ func (belongsToManyWithAttributesTag) Relations() map[string]contractsorm.Relati
 // a nullable title, tags a name and a nullable visible flag, and both pivot tables the corpus's
 // extra NOT NULL `type` (Laravel's $table->string('type')). created_at / updated_at exist as the
 // corpus's timestamps() create them; no assertion reads them.
-func belongsToManyWithAttributesSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyWithAttributesSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table with_attributes_posts (id integer primary key autoincrement, title varchar null, created_at datetime null, updated_at datetime null)`,
 		`create table with_attributes_tags (id integer primary key autoincrement, name varchar not null, visible integer null, created_at datetime null, updated_at datetime null)`,
 		`create table with_attributes_pivot (post_id integer not null, tag_id integer not null, type varchar not null)`,
@@ -241,20 +241,21 @@ func whereClause(t *testing.T, statement string) string {
 // and `insert into "with_attributes_pivot" ("post_id", "tag_id", "type") values (1, 1, 'meta')`;
 // the returned tag reads {name: 'long article', visible: true}.
 func TestBelongsToManyWithAttributes_CreatesWithAttributesAndPivotValues(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesSchema(t, tx)
 
 	post := belongsToManyWithAttributesPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[belongsToManyWithAttributesPost]().Create(&post))
 
 	tag := belongsToManyWithAttributesTag{Name: "long article"}
-	require.NoError(t, relatedBelongsToMany(t, query, &post, "MetaTags").Create(&tag))
+	require.NoError(t, tx.Many2Many[belongsToManyWithAttributesTag](&post, "MetaTags").Create(&tag))
 
 	assert.Equal(t, "long article", tag.Name)
 	assert.True(t, tag.Visible, "the pending visible => true lands on the related row (BelongsToMany::create merges $pendingAttributes)")
 
-	pivot := withAttributesPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("post_id", post.ID).Where("tag_id", tag.ID).First(&pivot))
+	pivot, err := tx.Query[withAttributesPivotRow]().Where("post_id", post.ID).Where("tag_id", tag.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, pivot)
 	assert.Equal(t, "meta", pivot.Type, "the declared withPivotValue pair stamps the pivot row")
 	assert.Equal(t, post.ID, pivot.PostID)
 	assert.Equal(t, tag.ID, pivot.TagID)
@@ -268,13 +269,12 @@ func TestBelongsToManyWithAttributes_CreatesWithAttributesAndPivotValues(t *test
 // asserted on the oracle-measured fragments, and the test also executes the relation against
 // seeded rows so the bound values are shown to filter as the conditions say.
 func TestBelongsToManyWithAttributes_QueriesWithAttributesAndPivotValues(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesSchema(t, tx)
 
 	// Laravel: $post = new ManyToManyWithAttributesPost(['id' => 2]) — unsaved; the constraints
 	// read the parent key off the model.
 	post := belongsToManyWithAttributesPost{ID: 2}
-	dest := &belongsToManyWithAttributesTag{}
 
 	// Oracle: metaTags() compiles
 	//   select * from "with_attributes_tags" inner join "with_attributes_pivot" on
@@ -284,14 +284,14 @@ func TestBelongsToManyWithAttributes_QueriesWithAttributesAndPivotValues(t *test
 	// with the three wheres above. Our clause carries the same three conditions; the declaration
 	// applies OnPivotQuery before OnQuery, so their order differs — the fragments, not the clause
 	// as a whole, are each asserted, as the corpus does with assertContains.
-	statement := cloneRelationQuery(t, query).Related(&post, "MetaTags").ToSql().Get(dest)
+	statement := tx.Many2Many[belongsToManyWithAttributesTag](&post, "MetaTags").ToSql().Get()
 	clause := whereClause(t, statement)
 	assert.Contains(t, clause, `"with_attributes_tags"."visible" = ?`)
 	assert.Contains(t, clause, `"with_attributes_pivot"."type" = ?`)
 	assert.Equal(t, 3, strings.Count(clause, "?"), "three conditions, one placeholder each (oracle wheres count)")
 
 	// Oracle raw form: ... "with_attributes_pivot"."type" = 'meta'.
-	raw := cloneRelationQuery(t, query).Related(&post, "MetaTags").ToRawSql().Get(dest)
+	raw := tx.Many2Many[belongsToManyWithAttributesTag](&post, "MetaTags").ToRawSql().Get()
 	assert.Contains(t, whereClause(t, raw), `"with_attributes_pivot"."type" = 'meta'`)
 
 	// The conditions' effect on rows: three tags, three pivot rows — only the tag that is both
@@ -299,18 +299,18 @@ func TestBelongsToManyWithAttributes_QueriesWithAttributesAndPivotValues(t *test
 	visibleMeta := belongsToManyWithAttributesTag{Name: "long article", Visible: true}
 	hiddenMeta := belongsToManyWithAttributesTag{Name: "hidden", Visible: false}
 	visibleOther := belongsToManyWithAttributesTag{Name: "other type", Visible: true}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&visibleMeta))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&hiddenMeta))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&visibleOther))
+	require.NoError(t, tx.Query[belongsToManyWithAttributesTag]().Create(&visibleMeta))
+	require.NoError(t, tx.Query[belongsToManyWithAttributesTag]().Create(&hiddenMeta))
+	require.NoError(t, tx.Query[belongsToManyWithAttributesTag]().Create(&visibleOther))
 
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&post, "MetaTags").AttachWithPivot(map[any]map[string]any{
+	require.NoError(t, tx.Many2Many[belongsToManyWithAttributesTag](&post, "MetaTags").AttachWithPivot(map[any]map[string]any{
 		visibleMeta.ID:  {"type": "meta"},
 		hiddenMeta.ID:   {"type": "meta"},
 		visibleOther.ID: {"type": "other"},
 	}))
 
-	var got []belongsToManyWithAttributesTag
-	require.NoError(t, cloneRelationQuery(t, query).Related(&post, "MetaTags").Get(&got))
+	got, err := tx.Many2Many[belongsToManyWithAttributesTag](&post, "MetaTags").Get()
+	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "long article", got[0].Name)
 }
@@ -321,24 +321,22 @@ func TestBelongsToManyWithAttributes_QueriesWithAttributesAndPivotValues(t *test
 // relation's wheres — visible = true, taggable type 'meta', taggable_type = the post class,
 // taggable_id = 2 (oracle: the four equals in that order, bindings [2, the post class, true,
 // 'meta']) — then create(['name' => 'new tag']) — visible true on the tag, first() finding it back
-// through the relation. The read half is expressible through the declaration's scopes (each
-// oracle fragment compiles; our order puts the pivot type before the related visible); the create
-// half is what cannot run. See the skip.
+// through the relation.
 func TestBelongsToManyWithAttributes_MorphToManyWithAttributes(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesSchema(t, tx)
 
 	post := belongsToManyWithAttributesPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[belongsToManyWithAttributesPost]().Create(&post))
 
 	tag := belongsToManyWithAttributesTag{Name: "new tag"}
-	require.NoError(t, relatedBelongsToMany(t, query, &post, "MorphedTags").Create(&tag))
+	require.NoError(t, tx.MorphToMany[belongsToManyWithAttributesTag](&post, "MorphedTags").Create(&tag))
 
 	assert.True(t, tag.Visible, "the pending visible => true lands on the morphed tag insert")
 	assert.Equal(t, "new tag", tag.Name)
 
-	found := []belongsToManyWithAttributesTag{}
-	require.NoError(t, relatedBelongsToMany(t, query, &post, "MorphedTags").Get(&found))
+	found, err := tx.MorphToMany[belongsToManyWithAttributesTag](&post, "MorphedTags").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	assert.Equal(t, tag.ID, found[0].ID, "first() finds the created tag back through the relation")
 }
@@ -348,38 +346,25 @@ func TestBelongsToManyWithAttributes_MorphToManyWithAttributes(t *testing.T) {
 // ->withAttributes('title', 'Title!')->withPivotValue('type', 'meta'). The test pins the relation's
 // wheres — title = 'Title!', taggable type 'meta', taggable_type = the post class, tag_id = 4
 // (oracle: the four equals in that order, bindings [4, the post class, 'Title!', 'meta']) — then
-// create() — title 'Title!' on the post, first() finding it back through the relation. The read
-// half is expressible through the declaration's scopes; the create half is what cannot run. See
-// the skip.
+// create() — title 'Title!' on the post, first() finding it back through the relation.
 func TestBelongsToManyWithAttributes_MorphedByManyWithAttributes(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithAttributesSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithAttributesSchema(t, tx)
 
 	tag := belongsToManyWithAttributesTag{ID: 4}
 
 	post := belongsToManyWithAttributesPost{}
-	require.NoError(t, relatedBelongsToMany(t, query, &tag, "MorphedPosts").Create(&post))
+	require.NoError(t, tx.MorphedByMany[belongsToManyWithAttributesPost](&tag, "MorphedPosts").Create(&post))
 
 	assert.Equal(t, "Title!", post.Title, "the pending title => 'Title!' lands on the morphed post insert")
 
-	found := []belongsToManyWithAttributesPost{}
-	require.NoError(t, relatedBelongsToMany(t, query, &tag, "MorphedPosts").Get(&found))
+	found, err := tx.MorphedByMany[belongsToManyWithAttributesPost](&tag, "MorphedPosts").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	assert.Equal(t, post.ID, found[0].ID, "first() finds the created post back through the relation")
 }
 
 // --- round 10: relation create-path helpers ----------------------------------------------------
-
-// relatedBelongsToMany resolves query.Related(parent, name) and narrows it to the many-to-many
-// relation object the corpus's $post->metaTags() / morphedTags() / morphedPosts() calls return.
-func relatedBelongsToMany(t *testing.T, query contractsorm.Query, parent any, name string) contractsorm.BelongsToManyRelation {
-	t.Helper()
-
-	relation, ok := query.Related(parent, name).(contractsorm.BelongsToManyRelation)
-	require.True(t, ok, "Related(%q) must return a many-to-many relation object", name)
-
-	return relation
-}
 
 // withAttributesPivotRow reads a with_attributes_pivot row back for the create assertions.
 type withAttributesPivotRow struct {

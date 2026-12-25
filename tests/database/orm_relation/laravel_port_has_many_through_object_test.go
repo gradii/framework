@@ -35,25 +35,21 @@ import (
 // writes limit 1 onto the receiver, so reads never share a handle.
 
 func TestHasManyThrough_OneConvertsToAHasOneThroughRead(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
+	country, err := tx.Query[hasManyThroughCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
 
-	read := func() contractsorm.RelationQuery {
-		withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok, "the ORM query must support WithContext")
-
-		return withContext.WithContext(ctx).Related(&country, "Posts")
+	read := func() contractsorm.HasManyThroughQuery[hasManyThroughPost] {
+		return tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts")
 	}
 
-	many, ok := read().(contractsorm.HasManyThroughRelation)
-	require.True(t, ok, "Related must return the has-many-through object")
-	single := many.One()
+	single := read().One()
 
 	// Oracle: $country->posts()->one()->getResults() logs
 	//   select "posts".*, "users"."country_id" as "laravel_through_key" from "posts"
@@ -61,18 +57,19 @@ func TestHasManyThrough_OneConvertsToAHasOneThroughRead(t *testing.T) {
 	//   where "users"."country_id" = ? limit 1   (bindings [1])
 	// and returns the first Post — a single model, where the unconverted getResults() returns the
 	// two-row Collection.
-	var post hasManyThroughPost
-	require.NoError(t, single.GetResults(&post))
+	post, err := single.GetResults()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 	assert.Equal(t, uint(1), post.ID, "the converted read returns the first matching row")
 	assert.Equal(t, "A title", post.Title)
 
 	// Oracle: one()->get() stays the many-row read — no limit, both posts (Collection count=2).
-	posts := []hasManyThroughPost{}
-	require.NoError(t, read().(contractsorm.HasManyThroughRelation).One().Get(&posts))
+	posts, err := read().One().Get()
+	require.NoError(t, err)
 
 	// Oracle: the unconverted getResults() is the same many-row read (Collection count=2).
-	all := []hasManyThroughPost{}
-	require.NoError(t, read().GetResults(&all))
+	all, err := read().GetResults()
+	require.NoError(t, err)
 
 	logs := databasedb.GetQueryLog(ctx)
 	require.Len(t, logs, 3, "one converted read, then the two many-row reads")
@@ -84,41 +81,42 @@ func TestHasManyThrough_OneConvertsToAHasOneThroughRead(t *testing.T) {
 }
 
 func TestHasManyThrough_RelationObjectReadsRideTheThroughReadConfig(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedFindFixture(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedFindFixture(t, tx)
 
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
+	country, err := tx.Query[hasManyThroughCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
 
-	read := func() contractsorm.RelationQuery {
-		withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-		require.True(t, ok, "the ORM query must support WithContext")
-
-		return withContext.WithContext(ctx).Related(&country, "Posts")
+	read := func() contractsorm.HasManyThroughQuery[hasManyThroughPost] {
+		return tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts")
 	}
 
 	// Oracle: $country->posts()->first() logs
 	//   select "posts".*, "users"."country_id" as "laravel_through_key" from "posts"
 	//   inner join "users" on "users"."id" = "posts"."user_id"
 	//   where "users"."country_id" = ? limit 1   (bindings [1]).
-	post := hasManyThroughPost{}
-	require.NoError(t, read().First(&post))
+	post, err := read().First()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 	assert.Equal(t, uint(1), post.ID)
 	assert.Equal(t, "A title", post.Title)
 
 	// Oracle: $country->posts()->firstWhere('title', 'A title') — the where chain plus the
 	// relation first(), bindings [1, "A title"].
-	byTitle := hasManyThroughPost{}
-	require.NoError(t, read().Where("title", "A title").First(&byTitle))
+	byTitle, err := read().Where("title", "A title").First()
+	require.NoError(t, err)
+	require.NotNil(t, byTitle)
 	assert.Equal(t, uint(1), byTitle.ID)
 
 	// Oracle: $country->posts()->find(1) — the qualified related key against the through
 	// constraint, bindings [1, 1]; the scalar find carries `limit 1` with no ordering.
-	found := hasManyThroughPost{}
-	require.NoError(t, read().Find(&found, 1))
+	found, err := read().Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, uint(1), found.ID)
 
 	logs := databasedb.GetQueryLog(ctx)

@@ -38,7 +38,7 @@ type fcNoPendUser struct {
 func (fcNoPendUser) TableName() string { return "fc_nopend_users" }
 
 func (fcNoPendUser) Relations() map[string]contractsorm.Relation {
-	pending := func(query contractsorm.Query) contractsorm.Query {
+	pending := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.WithAttributes("flag", true)
 	}
 

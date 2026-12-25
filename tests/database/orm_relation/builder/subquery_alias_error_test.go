@@ -50,20 +50,20 @@ func (selfTreeNode) Relations() map[string]contractsorm.Relation {
 //  2. Errors raised in WithCount / WhereHas callbacks or mounted scopes fail Get() immediately
 //     instead of being swallowed.
 func TestSelfRelationSubqueryAliasAndErrorPropagation_SQLite(t *testing.T) {
-	base := newRelationQuery(t)
-	runRelationSchema(t, base,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table self_tree_nodes (id integer primary key autoincrement, parent_id integer, name text)`,
 		`create table self_tree_friendships (user_id integer, friend_id integer)`,
 	)
 
 	root := &selfTreeNode{Name: "root"}
-	require.NoError(t, cloneRelationQuery(t, base).Create(root))
+	require.NoError(t, tx.Query[selfTreeNode]().Create(root))
 	child := &selfTreeNode{ParentID: &root.ID, Name: "child"}
-	require.NoError(t, cloneRelationQuery(t, base).Create(child))
+	require.NoError(t, tx.Query[selfTreeNode]().Create(child))
 	grandchild := &selfTreeNode{ParentID: &child.ID, Name: "grandchild"}
-	require.NoError(t, cloneRelationQuery(t, base).Create(grandchild))
+	require.NoError(t, tx.Query[selfTreeNode]().Create(grandchild))
 
-	_, err := cloneRelationQuery(t, base).Exec(
+	_, err := tx.Exec(
 		`insert into self_tree_friendships (user_id, friend_id) values (?, ?)`, child.ID, root.ID,
 	)
 	require.NoError(t, err)
@@ -77,94 +77,84 @@ func TestSelfRelationSubqueryAliasAndErrorPropagation_SQLite(t *testing.T) {
 	}
 
 	t.Run("WhereHas Parent mounted scope WhereKey(1) returns node 2", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("only_root", func(s contractsorm.Query) contractsorm.Query {
+		rows, err := tx.Query[selfTreeNode]().
+			WhereHasRel[selfTreeNode]("Parent", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+				return q.ApplyScope("only_root", func(s contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
 					return s.WhereKey(root.ID)
 				})
 			}).
 			OrderBy("id").
-			Get(&rows)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []uint64{child.ID}, idsOf(rows))
 	})
 
 	t.Run("WhereHas Parent direct WhereKey(1) returns node 2", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
+		rows, err := tx.Query[selfTreeNode]().
+			WhereHasRel[selfTreeNode]("Parent", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
 				return q.WhereKey(root.ID)
 			}).
 			OrderBy("id").
-			Get(&rows)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []uint64{child.ID}, idsOf(rows))
 	})
 
 	t.Run("WhereHas Parent mounted scope WithAttributes returns node 2", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("named_root", func(s contractsorm.Query) contractsorm.Query {
+		rows, err := tx.Query[selfTreeNode]().
+			WhereHasRel[selfTreeNode]("Parent", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+				return q.ApplyScope("named_root", func(s contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
 					return s.WithAttributes("name", "root")
 				})
 			}).
 			OrderBy("id").
-			Get(&rows)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []uint64{child.ID}, idsOf(rows))
 	})
 
 	t.Run("WhereHas Parent WhereBelongsTo(root) returns grandchild", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
+		rows, err := tx.Query[selfTreeNode]().
+			WhereHasRel[selfTreeNode]("Parent", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
 				return q.WhereBelongsTo(root, "Parent")
 			}).
 			OrderBy("id").
-			Get(&rows)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []uint64{grandchild.ID}, idsOf(rows))
 	})
 
 	t.Run("WhereAttachedTo self Many2Many returns node 2", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
+		rows, err := tx.Query[selfTreeNode]().
 			WhereAttachedTo(root, "Friends").
 			OrderBy("id").
-			Get(&rows)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []uint64{child.ID}, idsOf(rows))
 	})
 
 	t.Run("nested self WhereHas Parent->Parent WhereKey(1) returns grandchild", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WhereHas("Parent", func(q contractsorm.Query) contractsorm.Query {
-				return q.WhereHas("Parent", func(gp contractsorm.Query) contractsorm.Query {
+		rows, err := tx.Query[selfTreeNode]().
+			WhereHasRel[selfTreeNode]("Parent", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+				return q.WhereHasRel[selfTreeNode]("Parent", func(gp contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
 					return gp.WhereKey(root.ID)
 				})
 			}).
 			OrderBy("id").
-			Get(&rows)
+			Get()
 		require.NoError(t, err)
 		assert.Equal(t, []uint64{grandchild.ID}, idsOf(rows))
 	})
 
 	t.Run("WithCount Parent mounted scope WhereKey(1) counts 1 only for node 2", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WithCount(contractsorm.RelationCount{
-				Name: "Parent",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("only_root", func(s contractsorm.Query) contractsorm.Query {
-						return s.WhereKey(root.ID)
-					})
-				},
+		rows, err := tx.Query[selfTreeNode]().
+			WithCountRel[selfTreeNode]("Parent", "", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+				return q.ApplyScope("only_root", func(s contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+					return s.WhereKey(root.ID)
+				})
 			}).
 			OrderBy("id").
-			Get(&rows)
+			Get()
 		require.NoError(t, err)
 		require.Len(t, rows, 3)
 		assert.Equal(t, int64(0), rows[0].ParentCount)
@@ -173,44 +163,35 @@ func TestSelfRelationSubqueryAliasAndErrorPropagation_SQLite(t *testing.T) {
 	})
 
 	t.Run("WithCount mounted scope OrderBy invalid fails Get", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WithCount(contractsorm.RelationCount{
-				Name: "Children",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
-						return s.OrderBy("id", "invalid")
-					})
-				},
+		_, err := tx.Query[selfTreeNode]().
+			WithCountRel[selfTreeNode]("Children", "", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+				return q.ApplyScope("bad", func(s contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+					return s.OrderBy("id", "invalid")
+				})
 			}).
-			Get(&rows)
+			Get()
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errors.QueryOrderDirectionInvalid)
 	})
 
 	t.Run("WithCount direct callback OrderBy invalid fails Get", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WithCount(contractsorm.RelationCount{
-				Name: "Children",
-				Callback: func(q contractsorm.Query) contractsorm.Query {
-					return q.OrderBy("id", "invalid")
-				},
+		_, err := tx.Query[selfTreeNode]().
+			WithCountRel[selfTreeNode]("Children", "", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+				return q.OrderBy("id", "invalid")
 			}).
-			Get(&rows)
+			Get()
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errors.QueryOrderDirectionInvalid)
 	})
 
 	t.Run("WhereHas mounted scope OrderBy invalid fails Get", func(t *testing.T) {
-		var rows []selfTreeNode
-		err := cloneRelationQuery(t, base).Model(&selfTreeNode{}).
-			WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+		_, err := tx.Query[selfTreeNode]().
+			WhereHasRel[selfTreeNode]("Children", func(q contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
+				return q.ApplyScope("bad", func(s contractsorm.Query[selfTreeNode]) contractsorm.Query[selfTreeNode] {
 					return s.OrderBy("id", "invalid")
 				})
 			}).
-			Get(&rows)
+			Get()
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errors.QueryOrderDirectionInvalid)
 	})

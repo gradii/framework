@@ -68,7 +68,7 @@ func (r *Blueprint) Boolean(column string) driver.ColumnDefinition {
 	return r.createAndAddColumn("boolean", column)
 }
 
-func (r *Blueprint) Build(query orm.Query, grammar driver.Grammar) error {
+func (r *Blueprint) Build(query orm.EngineQuery, grammar driver.Grammar) error {
 	statements, err := r.CompileStatements(grammar)
 	if err != nil {
 		return err

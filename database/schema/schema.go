@@ -35,7 +35,7 @@ type Schema struct {
 	grammar          driver.Grammar
 	log              log.Log
 	migrations       []contractsschema.Migration
-	orm              contractsorm.Orm
+	orm              contractsorm.Engine
 	prefix           string
 	processor        driver.Processor
 	schema           string
@@ -44,7 +44,7 @@ type Schema struct {
 	modelsByFullName map[string]any
 }
 
-func NewSchema(config config.Config, log log.Log, orm contractsorm.Orm, databaseDriver driver.Driver, migrations []contractsschema.Migration, connections ...contractsdb.DB) (*Schema, error) {
+func NewSchema(config config.Config, log log.Log, orm contractsorm.Engine, databaseDriver driver.Driver, migrations []contractsschema.Migration, connections ...contractsdb.DB) (*Schema, error) {
 	var connection contractsdb.DB
 	if len(connections) > 0 {
 		connection = connections[0]
@@ -166,8 +166,11 @@ func (r *Schema) DropAllTables() error {
 	if sqls == nil {
 		return nil
 	}
+	if r.orm == nil {
+		return errors.DatabaseConnectionIsNil
+	}
 
-	return r.orm.Transaction(func(tx contractsorm.Query) error {
+	return r.orm.Transaction(func(tx contractsorm.EngineQuery) error {
 		for _, sql := range sqls {
 			if _, err := tx.Exec(sql); err != nil {
 				return err
@@ -194,7 +197,10 @@ func (r *Schema) DropAllTypes() error {
 	if _, ok := r.grammar.(driver.SchemaOperationsGrammar); ok {
 		return r.executeSchemaOperation(driver.SchemaOperation{Kind: "dropAllTypes", Types: types})
 	}
-	return r.orm.Transaction(func(tx contractsorm.Query) error {
+	if r.orm == nil {
+		return errors.DatabaseConnectionIsNil
+	}
+	return r.orm.Transaction(func(tx contractsorm.EngineQuery) error {
 		for _, sql := range r.grammar.CompileDropAllTypes(r.schema, types) {
 			if _, err := tx.Exec(sql); err != nil {
 				return err
@@ -225,8 +231,11 @@ func (r *Schema) DropAllViews() error {
 	if sqls == nil {
 		return nil
 	}
+	if r.orm == nil {
+		return errors.DatabaseConnectionIsNil
+	}
 
-	return r.orm.Transaction(func(tx contractsorm.Query) error {
+	return r.orm.Transaction(func(tx contractsorm.EngineQuery) error {
 		for _, sql := range sqls {
 			if _, err := tx.Exec(sql); err != nil {
 				return err
@@ -303,6 +312,17 @@ type rawDBColumn struct {
 	Primary       bool
 }
 
+func (r *Schema) legacySelect(dest any, sql string, bindings ...any) error {
+	if connection := r.executionConnection(); connection != nil {
+		return connection.Select(dest, sql, bindings...)
+	}
+	if r.orm != nil {
+		return r.orm.NewQuery().Raw(sql, bindings...).Scan(dest)
+	}
+
+	return errors.DatabaseConnectionIsNil
+}
+
 func (r *Schema) legacyGetColumns(table string) ([]driver.Column, error) {
 	var rawColumns []rawDBColumn
 	sql, err := r.grammar.CompileColumns(r.schema, table)
@@ -310,7 +330,7 @@ func (r *Schema) legacyGetColumns(table string) ([]driver.Column, error) {
 		return nil, err
 	}
 
-	if err := r.orm.Query().Raw(sql).Scan(&rawColumns); err != nil {
+	if err := r.legacySelect(&rawColumns, sql); err != nil {
 		return nil, err
 	}
 
@@ -340,14 +360,31 @@ func (r *Schema) GetConnection() string {
 	if r.db != nil {
 		return r.db.Name()
 	}
-	return r.orm.Name()
+	if r.orm != nil {
+		return r.orm.Name()
+	}
+	return ""
+}
+
+func (r *Schema) connName() string {
+	return r.GetConnection()
+}
+
+func (r *Schema) dbName() string {
+	if r.databaseName != "" {
+		return r.databaseName
+	}
+	if r.orm != nil {
+		return r.orm.DatabaseName()
+	}
+	return ""
 }
 
 func (r *Schema) legacyGetForeignKeys(table string) ([]driver.ForeignKey, error) {
 	table = r.prefix + table
 
 	var dbForeignKeys []driver.DBForeignKey
-	if err := r.orm.Query().Raw(r.grammar.CompileForeignKeys(r.schema, table)).Scan(&dbForeignKeys); err != nil {
+	if err := r.legacySelect(&dbForeignKeys, r.grammar.CompileForeignKeys(r.schema, table)); err != nil {
 		return nil, err
 	}
 
@@ -376,7 +413,7 @@ func (r *Schema) legacyGetIndexes(table string) ([]driver.Index, error) {
 		return nil, err
 	}
 
-	if err := r.orm.Query().Raw(sql).Scan(&dbIndexes); err != nil {
+	if err := r.legacySelect(&dbIndexes, sql); err != nil {
 		return nil, err
 	}
 
@@ -397,7 +434,7 @@ func (r *Schema) GetModel(name string) any {
 
 func (r *Schema) legacyGetTables() ([]driver.Table, error) {
 	var tables []driver.Table
-	if err := r.orm.Query().Raw(r.grammar.CompileTables(r.orm.DatabaseName())).Scan(&tables); err != nil {
+	if err := r.legacySelect(&tables, r.grammar.CompileTables(r.dbName())); err != nil {
 		return nil, err
 	}
 
@@ -406,7 +443,7 @@ func (r *Schema) legacyGetTables() ([]driver.Table, error) {
 
 func (r *Schema) legacyGetTypes() ([]driver.Type, error) {
 	var types []driver.Type
-	if err := r.orm.Query().Raw(r.grammar.CompileTypes()).Scan(&types); err != nil {
+	if err := r.legacySelect(&types, r.grammar.CompileTypes()); err != nil {
 		return nil, err
 	}
 
@@ -415,7 +452,7 @@ func (r *Schema) legacyGetTypes() ([]driver.Type, error) {
 
 func (r *Schema) legacyGetViews() ([]driver.View, error) {
 	var views []driver.View
-	if err := r.orm.Query().Raw(r.grammar.CompileViews(r.orm.DatabaseName())).Scan(&views); err != nil {
+	if err := r.legacySelect(&views, r.grammar.CompileViews(r.dbName())); err != nil {
 		return nil, err
 	}
 
@@ -458,7 +495,9 @@ func (r *Schema) legacyHasTable(name string) bool {
 
 	tables, err := r.GetTables()
 	if err != nil {
-		r.log.Errorf(errors.SchemaFailedToGetTables.Args(r.orm.Name(), err).Error())
+		if r.log != nil {
+			r.log.Errorf(errors.SchemaFailedToGetTables.Args(r.connName(), err).Error())
+		}
 		return false
 	}
 
@@ -476,7 +515,9 @@ func (r *Schema) legacyHasTable(name string) bool {
 func (r *Schema) HasType(name string) bool {
 	types, err := r.GetTypes()
 	if err != nil {
-		r.log.Errorf(errors.SchemaFailedToGetTables.Args(r.orm.Name(), err).Error())
+		if r.log != nil {
+			r.log.Errorf(errors.SchemaFailedToGetTables.Args(r.connName(), err).Error())
+		}
 		return false
 	}
 
@@ -493,15 +534,21 @@ func (r *Schema) Migrations() []contractsschema.Migration {
 	return r.migrations
 }
 
-func (r *Schema) Orm() contractsorm.Orm {
-	return r.orm
+func (r *Schema) Orm() *contractsorm.Orm {
+	return contractsorm.Wrap(r.orm)
 }
 
 func (r *Schema) Prune() error {
-	if sql := r.grammar.CompilePrune(r.orm.DatabaseName()); len(sql) > 0 {
-		_, err := r.orm.Query().Exec(sql)
+	if sql := r.grammar.CompilePrune(r.dbName()); len(sql) > 0 {
+		if connection := r.executionConnection(); connection != nil {
+			return connection.Statement(sql)
+		}
+		if r.orm != nil {
+			_, err := r.orm.NewQuery().Exec(sql)
+			return err
+		}
 
-		return err
+		return errors.DatabaseConnectionIsNil
 	}
 
 	return nil
@@ -573,7 +620,7 @@ func (r *Schema) newConnection(name string) (*Schema, error) {
 	if r.db != nil {
 		connectionDB = r.db.Connection(connection)
 	}
-	var connectionORM contractsorm.Orm
+	var connectionORM contractsorm.Engine
 	if r.orm != nil {
 		connectionORM = r.orm.Connection(connection)
 	}
@@ -613,9 +660,12 @@ func (r *Schema) Sql(sql string, bindings ...any) error {
 	if connection := r.executionConnection(); connection != nil {
 		return connection.Statement(sql, bindings...)
 	}
-	_, err := r.orm.Query().Exec(sql, bindings...)
+	if r.orm != nil {
+		_, err := r.orm.NewQuery().Exec(sql, bindings...)
+		return err
+	}
 
-	return err
+	return errors.DatabaseConnectionIsNil
 }
 
 func (r *Schema) Table(table string, callback func(table contractsschema.Blueprint)) error {
@@ -633,11 +683,14 @@ func (r *Schema) build(blueprint contractsschema.Blueprint) error {
 	if native, ok := blueprint.(*Blueprint); ok && r.executionConnection() != nil {
 		return r.buildNative(native)
 	}
-	if r.orm.Query().InTransaction() {
-		return blueprint.Build(r.orm.Query(), r.grammar)
+	if r.orm == nil {
+		return errors.DatabaseConnectionIsNil
+	}
+	if r.orm.NewQuery().InTransaction() {
+		return blueprint.Build(r.orm.NewQuery(), r.grammar)
 	}
 
-	return r.orm.Transaction(func(tx contractsorm.Query) error {
+	return r.orm.Transaction(func(tx contractsorm.EngineQuery) error {
 		return blueprint.Build(tx, r.grammar)
 	})
 }

@@ -21,8 +21,8 @@ type AuthTestSuite struct {
 	mockCache   *mockscache.Cache
 	mockConfig  *mocksconfig.Config
 	mockContext http.Context
-	mockOrm     *mocksorm.Orm
-	mockDB      *mocksorm.Query
+	mockOrm     *mocksorm.Engine
+	mockDB      *mocksorm.EngineQuery
 	mockLog     *mockslog.Log
 }
 
@@ -34,8 +34,8 @@ func (s *AuthTestSuite) SetupTest() {
 	s.mockCache = mockscache.NewCache(s.T())
 	s.mockConfig = mocksconfig.NewConfig(s.T())
 	s.mockContext = Background()
-	s.mockOrm = mocksorm.NewOrm(s.T())
-	s.mockDB = mocksorm.NewQuery(s.T())
+	s.mockOrm = mocksorm.NewEngine(s.T())
+	s.mockDB = mocksorm.NewEngineQuery(s.T())
 	s.mockLog = mockslog.NewLog(s.T())
 
 	mockApp := useApplication(s.T())

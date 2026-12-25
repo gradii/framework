@@ -162,7 +162,7 @@ func (drelUser) Relations() map[string]contractsorm.Relation {
 			Related:    &drelPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("published", true)
 			},
 		},
@@ -222,8 +222,8 @@ func (drelSoftUser) Relations() map[string]contractsorm.Relation {
 			Related:    &drelSoftPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("on_query_published", func(sq contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("on_query_published", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sq.Where("published", true)
 				})
 			},
@@ -251,8 +251,8 @@ func (drelSoftCountry) Relations() map[string]contractsorm.Relation {
 			SecondKey:      "user_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("on_query_published", func(sq contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("on_query_published", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sq.Where("soft_posts.published", true)
 				})
 			},
@@ -311,13 +311,13 @@ func TestDialectRelationsSQL_WhereHasFamilyWithJoinHavingAndCount(t *testing.T) 
 				query, recorder := newRecordingDialectQuery(t, d.dialect(), d.name, &drelUser{})
 				built := query.
 					Where("status", "active").
-					WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.
-							Join("comments", func(j contractsorm.Query) contractsorm.Query {
+							Join("comments", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 								return j.WhereColumn("comments.post_id", "posts.id").
 									Where("comments.approved", true)
 							}).
-							Where(func(w contractsorm.Query) contractsorm.Query {
+							Where(func(w contractsorm.EngineQuery) contractsorm.EngineQuery {
 								return w.Where("posts.category", "tech").OrWhere("posts.category", "go")
 							}).
 							GroupBy("posts.id").
@@ -351,15 +351,15 @@ func TestDialectRelationsSQL_WhereHasFamilyWithJoinHavingAndCount(t *testing.T) 
 				query, recorder := newRecordingDialectQuery(t, d.dialect(), d.name, &drelUser{})
 				built := query.
 					Where("status", "draft").
-					OrWhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					OrWhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("published", true)
 					}).
-					WhereDoesntHave("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					WhereDoesntHave("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("flagged", true)
 					}).
-					OrWhereDoesntHave("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					OrWhereDoesntHave("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.
-							Join("comments", func(j contractsorm.Query) contractsorm.Query {
+							Join("comments", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 								return j.WhereColumn("comments.post_id", "posts.id").
 									Where("comments.spam", true)
 							}).
@@ -392,7 +392,7 @@ func TestDialectRelationsSQL_WhereHasFamilyWithJoinHavingAndCount(t *testing.T) 
 				query, recorder := newRecordingDialectQuery(t, d.dialect(), d.name, &drelUser{})
 				built := query.
 					Where("status", "active").
-					WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("published", true).Having("views", ">", 10)
 					}, ">=", 2).
 					Where("role", "author")
@@ -427,7 +427,7 @@ func TestDialectRelationsSQL_NestedDottedVsClosureEquivalence(t *testing.T) {
 				qClosure, recClosure := newRecordingDialectQuery(t, d.dialect(), d.name, &drelUser{})
 
 				dotBuilt := qDot.Has("Posts.Comments")
-				closureBuilt := qClosure.WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+				closureBuilt := qClosure.WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.Has("Comments")
 				})
 
@@ -454,18 +454,18 @@ func TestDialectRelationsSQL_NestedDottedVsClosureEquivalence(t *testing.T) {
 				qClosure, recClosure := newRecordingDialectQuery(t, d.dialect(), d.name, &drelUser{})
 
 				dotBuilt := qDot.Where("status", "active").
-					WhereHas("Posts.Comments", func(c contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts.Comments", func(c contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return c.Where("approved", true)
 					}, ">=", 2).
 					OrHas("Posts.Tags")
 
 				closureBuilt := qClosure.Where("status", "active").
-					WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query {
-						return p.WhereHas("Comments", func(c contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery {
+						return p.WhereHas("Comments", func(c contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return c.Where("approved", true)
 						}, ">=", 2)
 					}).
-					OrWhereHas("Posts", func(p contractsorm.Query) contractsorm.Query {
+					OrWhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return p.Has("Tags")
 					})
 
@@ -509,7 +509,7 @@ func TestDialectRelationsSQL_SelfReferencingAliasQuoting(t *testing.T) {
 				query, recorder := newRecordingDialectQuery(t, d.dialect(), d.name, &drelSelfNode{})
 				built := query.
 					Where("label", "root").
-					WhereHas("ChildNodes", func(rel contractsorm.Query) contractsorm.Query {
+					WhereHas("ChildNodes", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("label", "leaf")
 					})
 
@@ -535,7 +535,7 @@ func TestDialectRelationsSQL_SelfReferencingAliasQuoting(t *testing.T) {
 			t.Run("Nested self Has(ParentNode.ChildNode) equals WhereHas(ParentNode, Has(ChildNode))", func(t *testing.T) {
 				dotQuery := newDialectQuery(t, d.dialect(), d.name, nil, &drelSelfNode{}).Has("ParentNode.ChildNode")
 				closureQuery := newDialectQuery(t, d.dialect(), d.name, nil, &drelSelfNode{}).
-					WhereHas("ParentNode", func(rel contractsorm.Query) contractsorm.Query {
+					WhereHas("ParentNode", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Has("ChildNode")
 					})
 
@@ -570,14 +570,14 @@ func TestDialectRelationsSQL_SoftDeletesAndBuilderApplyScopes(t *testing.T) {
 			t.Run("Direct HasMany where parent and related carry SoftDeletes and builder ApplyScope", func(t *testing.T) {
 				query, recorder := newRecordingDialectQuery(t, d.dialect(), d.name, &drelSoftUser{})
 				built := query.
-					ApplyScope("outer_active", func(s contractsorm.Query) contractsorm.Query {
+					ApplyScope("outer_active", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.Where("active", true)
 					}).
 					Where("country_id", 7).
-					WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.
 							Where("views", ">", 100).
-							ApplyScope("cb_featured", func(s contractsorm.Query) contractsorm.Query {
+							ApplyScope("cb_featured", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 								return s.Where("featured", true)
 							})
 					})
@@ -608,14 +608,14 @@ func TestDialectRelationsSQL_SoftDeletesAndBuilderApplyScopes(t *testing.T) {
 			t.Run("HasManyThrough where parent through and related carry SoftDeletes and ApplyScope", func(t *testing.T) {
 				query, recorder := newRecordingDialectQuery(t, d.dialect(), d.name, &drelSoftCountry{})
 				built := query.
-					ApplyScope("outer_tier", func(s contractsorm.Query) contractsorm.Query {
+					ApplyScope("outer_tier", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.Where("soft_countries.tier", 1)
 					}).
 					Where("soft_countries.code", "DE").
-					WhereHas("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.
 							Where("soft_posts.views", ">", 250).
-							ApplyScope("cb_featured", func(s contractsorm.Query) contractsorm.Query {
+							ApplyScope("cb_featured", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 								return s.Where("soft_posts.featured", true)
 							})
 					})
@@ -676,7 +676,7 @@ func TestDialectRelationsSQL_MorphExistenceAndMorphedToNullSafe(t *testing.T) {
 				query, recorder := newRecordingDialectQuery(t, d.dialect(), d.name, &drelMorphComment{})
 				built := query.
 					Where("body", "hello").
-					WhereHasMorph("Commentable", []any{&drelMorphPost{}, &drelMorphVideo{}}, func(sub contractsorm.Query, morphType string) contractsorm.Query {
+					WhereHasMorph("Commentable", []any{&drelMorphPost{}, &drelMorphVideo{}}, func(sub contractsorm.EngineQuery, morphType string) contractsorm.EngineQuery {
 						if morphType == "morph_posts" {
 							return sub.Where("title", "go-guide")
 						}
@@ -713,7 +713,7 @@ func TestDialectRelationsSQL_MorphExistenceAndMorphedToNullSafe(t *testing.T) {
 
 				// Explicit heterogeneous list.
 				qExplicit, recExplicit := newRecordingDialectQuery(t, d.dialect(), d.name, &drelMorphComment{})
-				builtExplicit := qExplicit.WhereDoesntHaveMorph("Commentable", []any{&drelMorphPost{}, &drelMorphVideo{}}, func(sub contractsorm.Query) contractsorm.Query {
+				builtExplicit := qExplicit.WhereDoesntHaveMorph("Commentable", []any{&drelMorphPost{}, &drelMorphVideo{}}, func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Where("title", "pinned")
 				})
 
@@ -876,7 +876,7 @@ func TestDialectRelationsSQL_WithAggregatesSelectSubAndWithExists(t *testing.T) 
 					Select("id").
 					WithCount(contractsorm.RelationCount{
 						Name: "Posts",
-						Callback: func(rel contractsorm.Query) contractsorm.Query {
+						Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return rel.Where("views", ">", 15)
 						},
 					}).
@@ -907,15 +907,15 @@ func TestDialectRelationsSQL_WithAggregatesSelectSubAndWithExists(t *testing.T) 
 				built := query.
 					Where("status", "active").
 					Select("id").
-					SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+					SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Table("comments").SelectRaw("count(*)").Where("spam", false)
 					}, "ham_comments").
 					WithCount(contractsorm.RelationCount{
 						Name:  "Posts",
 						Alias: "live_posts_count",
-						Callback: func(rel contractsorm.Query) contractsorm.Query {
+						Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return rel.
-								SelectSub(func(sub contractsorm.Query) contractsorm.Query {
+								SelectSub(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 									return sub.Table("tags").SelectRaw("count(*)").Where("label", "leaked_sub_binding")
 								}, "ignored_tag_count").
 								Where("published", true)
@@ -949,10 +949,10 @@ func TestDialectRelationsSQL_WithAggregatesSelectSubAndWithExists(t *testing.T) 
 				built := query.
 					Where("role", "writer").
 					Select("id").
-					WithSum("Posts", "views", func(rel contractsorm.Query) contractsorm.Query {
+					WithSum("Posts", "views", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("published", true)
 					}).
-					WithAvg("Posts", "score", func(rel contractsorm.Query) contractsorm.Query {
+					WithAvg("Posts", "score", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("flagged", false)
 					}).
 					WithMin("Posts", "views").
@@ -984,7 +984,7 @@ func TestDialectRelationsSQL_WithAggregatesSelectSubAndWithExists(t *testing.T) 
 					Where("status", "active").
 					Select("id").
 					WithExists("PublishedPosts").
-					WithAggregate("Posts as viral_exists", "*", "exists", func(rel contractsorm.Query) contractsorm.Query {
+					WithAggregate("Posts as viral_exists", "*", "exists", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("views", ">=", 1000)
 					})
 

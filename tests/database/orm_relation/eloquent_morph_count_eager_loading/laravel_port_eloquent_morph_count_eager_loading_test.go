@@ -43,7 +43,7 @@ func (emcelComment) Relations() map[string]contractsorm.Relation {
 }
 
 // emcelPlainComment shares the comments table without declaring MorphWithCount on MorphTo, so
-// Query.LoadMorphCount can be exercised with a single string relation spec per morph type without
+// Query.LoadMorphCountMany can be exercised with a single string relation spec per morph type without
 // eager/lazy MorphTo pre-populating LikesCount.
 type emcelPlainComment struct {
 	ID              uint64 `gorm:"column:id;primaryKey;autoIncrement" db:"id"`
@@ -123,7 +123,7 @@ func (emcelView) Relations() map[string]contractsorm.Relation {
 
 // --- schema & seeding --------------------------------------------------------
 
-func emcelSetup(t *testing.T) contractsorm.Query {
+func emcelSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	morphmap.Reset()
@@ -133,8 +133,8 @@ func emcelSetup(t *testing.T) contractsorm.Query {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table likes (id integer primary key autoincrement, post_id integer not null)`,
 		`create table views (id integer primary key autoincrement, video_id integer not null)`,
 		`create table posts (id integer primary key autoincrement)`,
@@ -143,38 +143,38 @@ func emcelSetup(t *testing.T) contractsorm.Query {
 	)
 
 	post := emcelPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emcelPost]().Create(&post))
 
 	video := emcelVideo{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&video))
+	require.NoError(t, tx.Query[emcelVideo]().Create(&video))
 
 	like1 := emcelLike{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&like1, "Post").(contractsorm.BelongsToRelation).Associate(&post))
+	require.NoError(t, tx.BelongsTo[emcelPost](&like1, "Post").Associate(&post))
 	like2 := emcelLike{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&like2, "Post").(contractsorm.BelongsToRelation).Associate(&post))
+	require.NoError(t, tx.BelongsTo[emcelPost](&like2, "Post").Associate(&post))
 
 	view := emcelView{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&view, "Video").(contractsorm.BelongsToRelation).Associate(&video))
+	require.NoError(t, tx.BelongsTo[emcelVideo](&view, "Video").Associate(&video))
 
 	comment1 := emcelComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment1, "Commentable").(contractsorm.MorphToRelation).Associate(&post))
+	require.NoError(t, tx.MorphTo[emcelPost](&comment1, "Commentable").Associate(&post))
 
 	comment2 := emcelComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment2, "Commentable").(contractsorm.MorphToRelation).Associate(&video))
+	require.NoError(t, tx.MorphTo[emcelVideo](&comment2, "Commentable").Associate(&video))
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentMorphCountEagerLoading_WithMorphCountLoading(t *testing.T) {
-	query := emcelSetup(t)
+	tx := emcelSetup(t)
 
-	var comments []emcelComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emcelComment{}).
+	comments, err := tx.Query[emcelComment]().
 		With("Commentable").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 2)
 	require.NotNil(t, comments[0].Commentable)
@@ -191,17 +191,17 @@ func TestEloquentMorphCountEagerLoading_WithMorphCountLoading(t *testing.T) {
 }
 
 func TestEloquentMorphCountEagerLoading_WithMorphCountLoadingWithSingleRelation(t *testing.T) {
-	query := emcelSetup(t)
+	tx := emcelSetup(t)
 
 	// 1. Eager With("Commentable") using MorphTo.MorphWithCount with a single relation entry.
 	eagerCtx := databasedb.EnableQueryLog(context.Background())
-	eagerLogged := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(eagerCtx)
+	eagerLogged := tx.WithContext(eagerCtx)
 
-	var comments []emcelComment
-	require.NoError(t, eagerLogged.Model(&emcelComment{}).
+	comments, err := eagerLogged.Query[emcelComment]().
 		With("Commentable").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	eagerLogs := databasedb.GetQueryLog(eagerCtx)
 	require.Len(t, eagerLogs, 3, "eager MorphWithCount must execute 3 queries (comments, posts with likes_count, videos)")
@@ -221,22 +221,22 @@ func TestEloquentMorphCountEagerLoading_WithMorphCountLoadingWithSingleRelation(
 	require.True(t, ok, "comments[1].Commentable must be *emcelVideo")
 	assert.Nil(t, video.ViewsCount, "unconfigured Video morph type must not carry views_count")
 
-	// 2. Query.LoadMorphCount passing a single string relation name (not a slice) per morph type,
+	// 2. Query.LoadMorphCountMany passing a single string relation name (not a slice) per morph type,
 	// directly mirroring Laravel's `[Post::class => 'likes']` scalar syntax.
-	var freshComments []emcelPlainComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emcelPlainComment{}).
+	freshComments, err := tx.Query[emcelPlainComment]().
 		OrderBy("id").
-		Get(&freshComments))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, freshComments, 2)
 
 	loadCtx := databasedb.EnableQueryLog(context.Background())
-	loadLogged := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(loadCtx)
-	require.NoError(t, loadLogged.LoadMorphCount(&freshComments, "Commentable", map[string]any{
+	loadLogged := tx.WithContext(loadCtx)
+	require.NoError(t, loadLogged.Query[emcelPlainComment]().LoadMorphCountMany(&freshComments, "Commentable", map[string]any{
 		emcelPostClass: "Likes",
 	}))
 
 	loadLogs := databasedb.GetQueryLog(loadCtx)
-	require.Len(t, loadLogs, 3, "LoadMorphCount on unloaded comments must execute 3 queries (posts, videos, posts likes_count)")
+	require.Len(t, loadLogs, 3, "LoadMorphCountMany on unloaded comments must execute 3 queries (posts, videos, posts likes_count)")
 	assert.Contains(t, loadLogs[2].Query, `as "likes_count"`)
 
 	require.NotNil(t, freshComments[0].Commentable)

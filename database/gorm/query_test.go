@@ -783,11 +783,11 @@ func TestWhen(t *testing.T) {
 	trueQuery := &OrmBuilder{query: querybuilder.NewBuilder(nil)}
 	falseQuery := &OrmBuilder{query: querybuilder.NewBuilder(nil)}
 
-	callback := func(q contractsorm.Query) contractsorm.Query {
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		assert.Same(t, query, q)
 		return trueQuery
 	}
-	falseCallback := func(q contractsorm.Query) contractsorm.Query {
+	falseCallback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		assert.Same(t, query, q)
 		return falseQuery
 	}

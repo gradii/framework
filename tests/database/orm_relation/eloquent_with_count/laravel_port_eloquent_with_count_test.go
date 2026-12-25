@@ -32,15 +32,15 @@ import (
 
 // --- models ------------------------------------------------------------------
 
-func ewcModel2AppScope(q contractsorm.Query) contractsorm.Query {
+func ewcModel2AppScope(q contractsorm.Query[ewcModel2]) contractsorm.Query[ewcModel2] {
 	return q.Latest()
 }
 
-func ewcModel3AppScope(q contractsorm.Query) contractsorm.Query {
+func ewcModel3AppScope(q contractsorm.Query[ewcModel3]) contractsorm.Query[ewcModel3] {
 	return q.Where("id", ">", 0)
 }
 
-func ewcModel4AppScope(q contractsorm.Query) contractsorm.Query {
+func ewcModel4AppScope(q contractsorm.Query[ewcModel4]) contractsorm.Query[ewcModel4] {
 	return q.Where("id", ">", 1)
 }
 
@@ -63,23 +63,23 @@ func (ewcModel1) Relations() map[string]contractsorm.Relation {
 		"Twos": contractsorm.HasMany{
 			Related:    &ewcModel2{},
 			ForeignKey: "one_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ewcModel2](func(q contractsorm.Query[ewcModel2]) contractsorm.Query[ewcModel2] {
 				return q.WithCount("Threes").ApplyScope("app", ewcModel2AppScope)
-			},
+			}),
 		},
 		"Fours": contractsorm.HasMany{
 			Related:    &ewcModel4{},
 			ForeignKey: "one_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ewcModel4](func(q contractsorm.Query[ewcModel4]) contractsorm.Query[ewcModel4] {
 				return q.ApplyScope("app", ewcModel4AppScope)
-			},
+			}),
 		},
 		"AllFours": contractsorm.HasMany{
 			Related:    &ewcModel4{},
 			ForeignKey: "one_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ewcModel4](func(q contractsorm.Query[ewcModel4]) contractsorm.Query[ewcModel4] {
 				return q.ApplyScope("app", ewcModel4AppScope).RemoveScope("app")
-			},
+			}),
 		},
 	}
 }
@@ -100,9 +100,9 @@ func (ewcModel2) Relations() map[string]contractsorm.Relation {
 		"Threes": contractsorm.HasMany{
 			Related:    &ewcModel3{},
 			ForeignKey: "two_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ewcModel3](func(q contractsorm.Query[ewcModel3]) contractsorm.Query[ewcModel3] {
 				return q.ApplyScope("app", ewcModel3AppScope)
-			},
+			}),
 		},
 	}
 }
@@ -126,10 +126,10 @@ func (ewcModel4) TableName() string { return "four" }
 // --- schema ------------------------------------------------------------------
 
 // ewcSchema mirrors EloquentWithCountTest::afterRefreshingDatabase().
-func ewcSchema(t *testing.T, query contractsorm.Query) {
+func ewcSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table one (id integer primary key autoincrement)`,
 		`create table two (id integer primary key autoincrement, one_id integer not null)`,
 		`create table three (id integer primary key autoincrement, two_id integer not null)`,
@@ -140,27 +140,24 @@ func ewcSchema(t *testing.T, query contractsorm.Query) {
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentWithCount_ItBasic(t *testing.T) {
-	query := newRelationQuery(t)
-	ewcSchema(t, query)
+	tx := newRelationQuery(t)
+	ewcSchema(t, tx)
 
 	one := ewcModel1{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&one))
+	require.NoError(t, tx.Query[ewcModel1]().Create(&one))
 
 	two := ewcModel2{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Twos").Create(&two))
+	require.NoError(t, tx.HasMany[ewcModel2](&one, "Twos").Create(&two))
 
 	three := ewcModel3{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&two, "Threes").Create(&three))
+	require.NoError(t, tx.HasMany[ewcModel3](&two, "Threes").Create(&three))
 
-	var results []ewcModel1
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewcModel1{}).
-		WithCount(contractsorm.RelationCount{
-			Name: "Twos",
-			Callback: func(q contractsorm.Query) contractsorm.Query {
-				return q.Where("id", ">=", 1)
-			},
-		}).
-		Get(&results))
+	results, err := tx.Query[ewcModel1]().
+		WithCountRel[ewcModel2]("Twos", "", func(q contractsorm.Query[ewcModel2]) contractsorm.Query[ewcModel2] {
+		return q.Where("id", ">=", 1)
+	}).
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, results, 1)
 	assert.Equal(t, uint64(1), results[0].ID)
@@ -169,50 +166,52 @@ func TestEloquentWithCount_ItBasic(t *testing.T) {
 }
 
 func TestEloquentWithCount_GlobalScopes(t *testing.T) {
-	query := newRelationQuery(t)
-	ewcSchema(t, query)
+	tx := newRelationQuery(t)
+	ewcSchema(t, tx)
 
 	one := ewcModel1{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&one))
+	require.NoError(t, tx.Query[ewcModel1]().Create(&one))
 
 	four := ewcModel4{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Fours").Create(&four))
+	require.NoError(t, tx.HasMany[ewcModel4](&one, "Fours").Create(&four))
 
-	var result ewcModel1
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewcModel1{}).
+	result, err := tx.Query[ewcModel1]().
 		WithCount("Fours").
-		First(&result))
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, result)
 	require.NotNil(t, result.FoursCount)
 	assert.Equal(t, int64(0), *result.FoursCount)
 
-	var resultAll ewcModel1
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ewcModel1{}).
+	resultAll, err := tx.Query[ewcModel1]().
 		WithCount("AllFours").
-		First(&resultAll))
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, resultAll)
 	require.NotNil(t, resultAll.AllFoursCount)
 	assert.Equal(t, int64(1), *resultAll.AllFoursCount)
 }
 
 func TestEloquentWithCount_SortingScopes(t *testing.T) {
-	query := newRelationQuery(t)
-	ewcSchema(t, query)
+	tx := newRelationQuery(t)
+	ewcSchema(t, tx)
 
 	one := ewcModel1{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&one))
+	require.NoError(t, tx.Query[ewcModel1]().Create(&one))
 
 	two := ewcModel2{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Twos").Create(&two))
+	require.NoError(t, tx.HasMany[ewcModel2](&one, "Twos").Create(&two))
 
-	withCountBuilder := cloneRelationQuery(t, query).Model(&ewcModel1{}).WithCount("Twos")
-	innerQuery := withCountBuilder.(*databasegorm.OrmBuilder).GetQuery()
+	withCountBuilder := tx.Query[ewcModel1]().WithCount("Twos")
+	innerQuery := withCountBuilder.Unwrap().(*databasegorm.OrmBuilder).GetQuery()
 
 	assert.Nil(t, innerQuery.State().Orders)
 	assert.Empty(t, innerQuery.GetRawBindings()["order"])
 
 	// Also execute against sqlite: table `two` has no `created_at` column, proving Model2's
 	// `latest()` scope ordering was stripped from the correlated count subquery as well.
-	var results []ewcModel1
-	require.NoError(t, withCountBuilder.Get(&results))
+	results, err := withCountBuilder.Get()
+	require.NoError(t, err)
 	require.Len(t, results, 1)
 	require.NotNil(t, results[0].TwosCount)
 	assert.Equal(t, int64(1), *results[0].TwosCount)

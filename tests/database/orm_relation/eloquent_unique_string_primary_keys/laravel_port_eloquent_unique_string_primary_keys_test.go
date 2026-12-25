@@ -135,20 +135,20 @@ func (o *uniqueIdEventRecorder) Updated(contractsorm.Event) error {
 func (o *uniqueIdEventRecorder) Deleted(contractsorm.Event) error      { return nil }
 func (o *uniqueIdEventRecorder) ForceDeleted(contractsorm.Event) error { return nil }
 
-func registerUniqueIdObserver(t *testing.T, query contractsorm.Query, model any, observer contractsorm.Observer) {
+func registerUniqueIdObserver[T any](t *testing.T, tx *contractsorm.Tx, observer contractsorm.Observer) {
 	t.Helper()
 
-	obs, ok := query.(contractsorm.QueryWithObserver)
+	obs, ok := tx.EngineQuery().(contractsorm.QueryWithObserver)
 	require.True(t, ok, "the ORM query must support Observe")
-	obs.Observe(model, observer)
+	obs.Observe(new(T), observer)
 }
 
 // --- schema ------------------------------------------------------------------
 
-func uniqueStringPrimaryKeysSchema(t *testing.T, query contractsorm.Query) {
+func uniqueStringPrimaryKeysSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id text primary key, foo text not null, bar text not null, created_at datetime, updated_at datetime)`,
 		`create table foo (id text primary key, email text not null unique, name text not null, created_at datetime, updated_at datetime)`,
 		`create table posts (id text primary key, foo text not null, bar text not null, created_at datetime, updated_at datetime)`,
@@ -160,11 +160,11 @@ func uniqueStringPrimaryKeysSchema(t *testing.T, query contractsorm.Query) {
 // --- ports of the corpus -----------------------------------------------------
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithUuidPrimaryKeyCanBeCreated(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	user := modelWithUuidPrimaryKey{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[modelWithUuidPrimaryKey]().Create(&user))
 
 	assert.True(t, str.Of(user.ID).IsUuid(), "expected valid UUID for id, got %q", user.ID)
 	assert.True(t, str.Of(user.Foo).IsUuid(), "expected valid UUID for foo, got %q", user.Foo)
@@ -172,173 +172,180 @@ func TestEloquentUniqueStringPrimaryKeys_ModelWithUuidPrimaryKeyCanBeCreated(t *
 	assert.NotEqual(t, user.ID, user.Foo)
 	assert.NotEqual(t, user.Foo, user.Bar)
 
-	var reloaded modelWithUuidPrimaryKey
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelWithUuidPrimaryKey]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, user.ID, reloaded.ID)
 	assert.Equal(t, user.Foo, reloaded.Foo)
 	assert.Equal(t, user.Bar, reloaded.Bar)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithUlidPrimaryKeyCanBeCreated(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	post := modelWithUlidPrimaryKey{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[modelWithUlidPrimaryKey]().Create(&post))
 
 	assert.True(t, str.Of(post.ID).IsUlid(), "expected valid ULID for id, got %q", post.ID)
 	assert.True(t, str.Of(post.Foo).IsUlid(), "expected valid ULID for foo, got %q", post.Foo)
 	assert.True(t, str.Of(post.Bar).IsUlid(), "expected valid ULID for bar, got %q", post.Bar)
 
-	var reloaded modelWithUlidPrimaryKey
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", post.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelWithUlidPrimaryKey]().Where("id", post.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, post.ID, reloaded.ID)
 	assert.Equal(t, post.Foo, reloaded.Foo)
 	assert.Equal(t, post.Bar, reloaded.Bar)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithoutUuidPrimaryKeyCanBeCreated(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	song := modelWithoutUuidPrimaryKey{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&song))
+	require.NoError(t, tx.Query[modelWithoutUuidPrimaryKey]().Create(&song))
 
 	assert.NotZero(t, song.ID)
 	assert.True(t, str.Of(song.Foo).IsUuid(), "expected valid UUID for foo, got %q", song.Foo)
 	assert.True(t, str.Of(song.Bar).IsUuid(), "expected valid UUID for bar, got %q", song.Bar)
 
-	var reloaded modelWithoutUuidPrimaryKey
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", song.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelWithoutUuidPrimaryKey]().Where("id", song.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, song.ID, reloaded.ID)
 	assert.Equal(t, song.Foo, reloaded.Foo)
 	assert.Equal(t, song.Bar, reloaded.Bar)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithCustomUuidPrimaryKeyNameCanBeCreated(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	picture := modelWithCustomUuidPrimaryKeyName{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&picture))
+	require.NoError(t, tx.Query[modelWithCustomUuidPrimaryKeyName]().Create(&picture))
 
 	assert.True(t, str.Of(picture.Uuid).IsUuid(), "expected valid UUID for uuid, got %q", picture.Uuid)
 
-	var reloaded modelWithCustomUuidPrimaryKeyName
-	require.NoError(t, cloneRelationQuery(t, query).Where("uuid", picture.Uuid).First(&reloaded))
+	reloaded, err := tx.Query[modelWithCustomUuidPrimaryKeyName]().Where("uuid", picture.Uuid).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, picture.Uuid, reloaded.Uuid)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithUuidPrimaryKeyCanBeCreatedQuietly(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	recorder := &uniqueIdEventRecorder{}
-	registerUniqueIdObserver(t, query, &modelWithUuidPrimaryKey{}, recorder)
+	registerUniqueIdObserver[modelWithUuidPrimaryKey](t, tx, recorder)
 
 	user := modelWithUuidPrimaryKey{}
-	require.NoError(t, cloneRelationQuery(t, query).SaveQuietly(&user))
+	require.NoError(t, tx.Query[modelWithUuidPrimaryKey]().SaveQuietly(&user))
 	assert.Empty(t, recorder.events, "SaveQuietly must not dispatch model events")
 
 	assert.True(t, str.Of(user.ID).IsUuid(), "expected valid UUID for id, got %q", user.ID)
 	assert.True(t, str.Of(user.Foo).IsUuid(), "expected valid UUID for foo, got %q", user.Foo)
 	assert.True(t, str.Of(user.Bar).IsUuid(), "expected valid UUID for bar, got %q", user.Bar)
 
-	var reloaded modelWithUuidPrimaryKey
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelWithUuidPrimaryKey]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, user.ID, reloaded.ID)
 	assert.Equal(t, user.Foo, reloaded.Foo)
 	assert.Equal(t, user.Bar, reloaded.Bar)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithUlidPrimaryKeyCanBeCreatedQuietly(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	recorder := &uniqueIdEventRecorder{}
-	registerUniqueIdObserver(t, query, &modelWithUlidPrimaryKey{}, recorder)
+	registerUniqueIdObserver[modelWithUlidPrimaryKey](t, tx, recorder)
 
 	post := modelWithUlidPrimaryKey{}
-	require.NoError(t, cloneRelationQuery(t, query).SaveQuietly(&post))
+	require.NoError(t, tx.Query[modelWithUlidPrimaryKey]().SaveQuietly(&post))
 	assert.Empty(t, recorder.events, "SaveQuietly must not dispatch model events")
 
 	assert.True(t, str.Of(post.ID).IsUlid(), "expected valid ULID for id, got %q", post.ID)
 	assert.True(t, str.Of(post.Foo).IsUlid(), "expected valid ULID for foo, got %q", post.Foo)
 	assert.True(t, str.Of(post.Bar).IsUlid(), "expected valid ULID for bar, got %q", post.Bar)
 
-	var reloaded modelWithUlidPrimaryKey
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", post.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelWithUlidPrimaryKey]().Where("id", post.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, post.ID, reloaded.ID)
 	assert.Equal(t, post.Foo, reloaded.Foo)
 	assert.Equal(t, post.Bar, reloaded.Bar)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithoutUuidPrimaryKeyCanBeCreatedQuietly(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	recorder := &uniqueIdEventRecorder{}
-	registerUniqueIdObserver(t, query, &modelWithoutUuidPrimaryKey{}, recorder)
+	registerUniqueIdObserver[modelWithoutUuidPrimaryKey](t, tx, recorder)
 
 	song := modelWithoutUuidPrimaryKey{}
-	require.NoError(t, cloneRelationQuery(t, query).SaveQuietly(&song))
+	require.NoError(t, tx.Query[modelWithoutUuidPrimaryKey]().SaveQuietly(&song))
 	assert.Empty(t, recorder.events, "SaveQuietly must not dispatch model events")
 
 	assert.NotZero(t, song.ID)
 	assert.True(t, str.Of(song.Foo).IsUuid(), "expected valid UUID for foo, got %q", song.Foo)
 	assert.True(t, str.Of(song.Bar).IsUuid(), "expected valid UUID for bar, got %q", song.Bar)
 
-	var reloaded modelWithoutUuidPrimaryKey
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", song.ID).First(&reloaded))
+	reloaded, err := tx.Query[modelWithoutUuidPrimaryKey]().Where("id", song.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, song.ID, reloaded.ID)
 	assert.Equal(t, song.Foo, reloaded.Foo)
 	assert.Equal(t, song.Bar, reloaded.Bar)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_ModelWithCustomUuidPrimaryKeyNameCanBeCreatedQuietly(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	recorder := &uniqueIdEventRecorder{}
-	registerUniqueIdObserver(t, query, &modelWithCustomUuidPrimaryKeyName{}, recorder)
+	registerUniqueIdObserver[modelWithCustomUuidPrimaryKeyName](t, tx, recorder)
 
 	picture := modelWithCustomUuidPrimaryKeyName{}
-	require.NoError(t, cloneRelationQuery(t, query).SaveQuietly(&picture))
+	require.NoError(t, tx.Query[modelWithCustomUuidPrimaryKeyName]().SaveQuietly(&picture))
 	assert.Empty(t, recorder.events, "SaveQuietly must not dispatch model events")
 
 	assert.True(t, str.Of(picture.Uuid).IsUuid(), "expected valid UUID for uuid, got %q", picture.Uuid)
 
-	var reloaded modelWithCustomUuidPrimaryKeyName
-	require.NoError(t, cloneRelationQuery(t, query).Where("uuid", picture.Uuid).First(&reloaded))
+	reloaded, err := tx.Query[modelWithCustomUuidPrimaryKeyName]().Where("uuid", picture.Uuid).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, picture.Uuid, reloaded.Uuid)
 }
 
 func TestEloquentUniqueStringPrimaryKeys_UpsertWithUuidPrimaryKey(t *testing.T) {
-	query := newRelationQuery(t)
-	uniqueStringPrimaryKeysSchema(t, query)
+	tx := newRelationQuery(t)
+	uniqueStringPrimaryKeysSchema(t, tx)
 
 	first := modelUpsertWithUuidPrimaryKey{Email: "foo", Name: "bar"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&first))
+	require.NoError(t, tx.Query[modelUpsertWithUuidPrimaryKey]().Create(&first))
 	require.True(t, str.Of(first.ID).IsUuid())
 
 	second := modelUpsertWithUuidPrimaryKey{Name: "bar1", Email: "foo2"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&second))
+	require.NoError(t, tx.Query[modelUpsertWithUuidPrimaryKey]().Create(&second))
 	require.True(t, str.Of(second.ID).IsUuid())
 
-	_, err := cloneRelationQuery(t, query).
-		Model(&modelUpsertWithUuidPrimaryKey{}).
+	_, err := tx.Query[modelUpsertWithUuidPrimaryKey]().
 		Upsert([]map[string]any{
 			{"email": "foo3", "name": "bar"},
 			{"name": "bar2", "email": "foo2"},
 		}, []string{"email"})
 	require.NoError(t, err)
 
-	count, err := cloneRelationQuery(t, query).Model(&modelUpsertWithUuidPrimaryKey{}).Count()
+	count, err := tx.Query[modelUpsertWithUuidPrimaryKey]().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), count)
 
-	var rows []modelUpsertWithUuidPrimaryKey
-	require.NoError(t, cloneRelationQuery(t, query).Model(&modelUpsertWithUuidPrimaryKey{}).OrderBy("email").Get(&rows))
+	rows, err := tx.Query[modelUpsertWithUuidPrimaryKey]().OrderBy("email").Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 3)
 
 	// Row 0: 'foo' untouched.

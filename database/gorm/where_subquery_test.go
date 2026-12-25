@@ -69,10 +69,10 @@ func subqBase(t *testing.T, model any) *OrmBuilder {
 func TestWhereSubquery_BasicWhereOrWhereWhereNotOrWhereNot(t *testing.T) {
 	t.Run("Where(col, closure) and Where(col, op, closure)", func(t *testing.T) {
 		q := subqBase(t, &relUser{}).
-			Where("id", func(sub contractsorm.Query) contractsorm.Query {
+			Where("id", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Table("subq_items").Select("user_id").Where("amount", ">", 10)
 			}).
-			Where("score", ">=", func(sub contractsorm.Query) contractsorm.Query {
+			Where("score", ">=", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Table("subq_items").Select("amount").Where("kind", "bonus")
 			}).(*OrmBuilder)
 
@@ -86,20 +86,20 @@ func TestWhereSubquery_BasicWhereOrWhereWhereNotOrWhereNot(t *testing.T) {
 	})
 
 	t.Run("OrWhere, WhereNot, OrWhereNot with closures and RelationCallback and void func", func(t *testing.T) {
-		relCb := contractsorm.RelationCallback(func(sub contractsorm.Query) contractsorm.Query {
+		relCb := contractsorm.RelationCallback(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("subq_items").Select("user_id").Where("kind", "b")
 		})
-		voidCb := func(sub contractsorm.Query) {
+		voidCb := func(sub contractsorm.EngineQuery) {
 			sub.Table("subq_items").Select("user_id").Where("kind", "c")
 		}
 
 		q := subqBase(t, &relUser{}).
-			Where("id", func(sub contractsorm.Query) contractsorm.Query {
+			Where("id", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Table("subq_items").Select("user_id").Where("kind", "a")
 			}).
 			OrWhere("id", relCb).
 			WhereNot("id", voidCb).
-			OrWhereNot("id", ">", func(sub contractsorm.Query) contractsorm.Query {
+			OrWhereNot("id", ">", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Table("subq_items").Select("user_id").Where("kind", "d")
 			}).(*OrmBuilder)
 
@@ -134,12 +134,12 @@ func TestWhereSubquery_BasicWhereOrWhereWhereNotOrWhereNot(t *testing.T) {
 func TestWhereSubquery_OneArgCollisionGuard(t *testing.T) {
 	// 1-arg func(Query) Query and RelationCallback must remain nested-where groups carrying the
 	// outer model (so OnlyTrashed / WhereHas inside the closure see the outer model).
-	relCb := contractsorm.RelationCallback(func(nested contractsorm.Query) contractsorm.Query {
+	relCb := contractsorm.RelationCallback(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return nested.Where("status", "vip").OnlyTrashed()
 	})
 	q := subqBase(t, &subqUser{}).
 		WithTrashed().
-		Where(func(nested contractsorm.Query) contractsorm.Query {
+		Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return nested.Where("name", "alice").OrWhere("name", "bob")
 		}).
 		OrWhere(relCb).(*OrmBuilder)
@@ -159,10 +159,10 @@ func TestWhereSubquery_PassedOrmBuilderWithScopesAndImmutability(t *testing.T) {
 			Select("id").
 			Where("name", "alice").
 			OrWhere("name", "bob").
-			WhereHas("Orders", func(q contractsorm.Query) contractsorm.Query {
+			WhereHas("Orders", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("amount", ">", 50)
 			}).
-			ApplyScope("tenant", func(q contractsorm.Query) contractsorm.Query {
+			ApplyScope("tenant", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("status", "active").OrWhere("status", "trial")
 			}).(*OrmBuilder)
 
@@ -233,10 +233,10 @@ func TestWhereSubquery_ClosureIsolationFromOuterScopes(t *testing.T) {
 	// Outer has SoftDeletingScope AND a mounted ApplyScope; the closure subquery receives a fresh
 	// model-less builder and must NOT inherit either one.
 	outer := subqBase(t, &subqUser{}).
-		ApplyScope("tenant", func(q contractsorm.Query) contractsorm.Query {
+		ApplyScope("tenant", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("status", "active")
 		}).
-		Where("id", func(sub contractsorm.Query) contractsorm.Query {
+		Where("id", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("subq_items").Select("user_id").Where("amount", 10)
 		}).(*OrmBuilder)
 
@@ -251,7 +251,7 @@ func TestWhereSubquery_ClosureIsolationFromOuterScopes(t *testing.T) {
 
 func TestWhereSubquery_LHSAndBothSides(t *testing.T) {
 	t.Run("LHS subquery with operator and value", func(t *testing.T) {
-		q := subqBase(t, &relUser{}).Where(func(sub contractsorm.Query) contractsorm.Query {
+		q := subqBase(t, &relUser{}).Where(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("subq_items").SelectRaw("count(*)").Where("kind", "paid")
 		}, ">=", 1).(*OrmBuilder)
 
@@ -279,7 +279,7 @@ func TestWhereSubquery_LHSAndBothSides(t *testing.T) {
 
 	t.Run("both sides subqueries preserve exact binding order", func(t *testing.T) {
 		lhs := subqBase(t, &subqItem{}).SelectRaw("count(*)").Where("kind", "left").WithTrashed()
-		rhs := func(sub contractsorm.Query) contractsorm.Query {
+		rhs := func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Table("subq_items").SelectRaw("count(*)").Where("kind", "right")
 		}
 		q := subqBase(t, &relUser{}).Where("name", "first").Where(lhs, "=", rhs).Where("name", "last").(*OrmBuilder)
@@ -315,7 +315,7 @@ func TestWhereSubquery_ArrayAndMapWheres(t *testing.T) {
 	})
 
 	t.Run("Where ordered slice tuples with RHS and LHS subqueries", func(t *testing.T) {
-		lhsSub := func(s contractsorm.Query) contractsorm.Query {
+		lhsSub := func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("subq_items").SelectRaw("count(*)").Where("kind", "b")
 		}
 		tuples := []any{
@@ -338,7 +338,7 @@ func TestWhereSubquery_ArrayAndMapWheres(t *testing.T) {
 		q := subqBase(t, &relUser{}).
 			Where("name", "alice").
 			WhereNot(map[string]any{"id": sub}).
-			OrWhereNot(map[string]any{"id": func(s contractsorm.Query) contractsorm.Query {
+			OrWhereNot(map[string]any{"id": func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.Table("subq_items").Select("user_id").Where("kind", "c")
 			}}).(*OrmBuilder)
 
@@ -367,7 +367,7 @@ func TestWhereSubquery_WhereAllAnyNone(t *testing.T) {
 	})
 
 	t.Run("WhereAny with closure subquery", func(t *testing.T) {
-		q := subqBase(t, &relUser{}).WhereAny([]string{"a", "b"}, func(s contractsorm.Query) contractsorm.Query {
+		q := subqBase(t, &relUser{}).WhereAny([]string{"a", "b"}, func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("subq_items").Select("user_id").Where("amount", 5)
 		}).(*OrmBuilder)
 		sql, bindings, err := q.compileSelect()
@@ -380,7 +380,7 @@ func TestWhereSubquery_WhereAllAnyNone(t *testing.T) {
 	})
 
 	t.Run("WhereNone with closure subquery", func(t *testing.T) {
-		q := subqBase(t, &relUser{}).WhereNone([]string{"a", "b"}, "=", func(s contractsorm.Query) contractsorm.Query {
+		q := subqBase(t, &relUser{}).WhereNone([]string{"a", "b"}, "=", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("subq_items").Select("user_id").Where("amount", 9)
 		}).(*OrmBuilder)
 		sql, bindings, err := q.compileSelect()
@@ -398,10 +398,10 @@ func TestWhereInSubquery_AllVariantsAndEdgeCases(t *testing.T) {
 		sub := subqBase(t, &subqItem{}).Select("user_id").Where("kind", "vip")
 		q := subqBase(t, &relUser{}).
 			WhereIn("id", sub).
-			OrWhereIn("id", func(s contractsorm.Query) contractsorm.Query {
+			OrWhereIn("id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.Table("subq_items").Select("user_id").Where("kind", "pro")
 			}).
-			WhereNotIn("id", func(s contractsorm.Query) contractsorm.Query {
+			WhereNotIn("id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.Table("subq_items").Select("user_id").Where("kind", "banned")
 			}).
 			OrWhereNotIn("id", sub).(*OrmBuilder)
@@ -417,7 +417,7 @@ func TestWhereInSubquery_AllVariantsAndEdgeCases(t *testing.T) {
 
 	t.Run("Expression column with WhereIn subquery", func(t *testing.T) {
 		q := subqBase(t, &relUser{}).
-			WhereIn(querybuilder.Raw("lower(name)"), func(s contractsorm.Query) contractsorm.Query {
+			WhereIn(querybuilder.Raw("lower(name)"), func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.Table("subq_tags").Select("name").Where("id", ">", 1)
 			}).(*OrmBuilder)
 
@@ -460,7 +460,7 @@ func TestWhereInSubquery_AllVariantsAndEdgeCases(t *testing.T) {
 func TestWhereSubquery_InvalidOperatorNeverInvokesSubquery(t *testing.T) {
 	t.Run("Where with invalid operator never invokes closure", func(t *testing.T) {
 		invoked := false
-		q := subqBase(t, &relUser{}).Where("id", "INVALID_OP", func(s contractsorm.Query) contractsorm.Query {
+		q := subqBase(t, &relUser{}).Where("id", "INVALID_OP", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			invoked = true
 			return s.Table("subq_items").Select("user_id")
 		}).(*OrmBuilder)
@@ -474,7 +474,7 @@ func TestWhereSubquery_InvalidOperatorNeverInvokesSubquery(t *testing.T) {
 
 	t.Run("Where with invalid operator never compiles passed builder or runs its scopes", func(t *testing.T) {
 		scopeRan := false
-		sub := subqBase(t, &subqItem{}).Select("user_id").ApplyScope("boom", func(s contractsorm.Query) contractsorm.Query {
+		sub := subqBase(t, &subqItem{}).Select("user_id").ApplyScope("boom", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			scopeRan = true
 			return s.OrderBy("id", "invalid")
 		})
@@ -489,7 +489,7 @@ func TestWhereSubquery_InvalidOperatorNeverInvokesSubquery(t *testing.T) {
 
 	t.Run("WhereAll with invalid operator never invokes closure", func(t *testing.T) {
 		invoked := false
-		q := subqBase(t, &relUser{}).WhereAll([]string{"a", "b"}, "INVALID_OP", func(s contractsorm.Query) contractsorm.Query {
+		q := subqBase(t, &relUser{}).WhereAll([]string{"a", "b"}, "INVALID_OP", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			invoked = true
 			return s.Table("subq_items").Select("user_id")
 		}).(*OrmBuilder)
@@ -511,7 +511,7 @@ func TestWhereSubquery_ErrorPropagationAcrossAllTerminals(t *testing.T) {
 		{
 			name: "failing closure in Where",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				return base.Where("id", func(s contractsorm.Query) contractsorm.Query {
+				return base.Where("id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.Table("subq_items").Select("user_id").OrderBy("id", "invalid")
 				}).(*OrmBuilder)
 			},
@@ -528,7 +528,7 @@ func TestWhereSubquery_ErrorPropagationAcrossAllTerminals(t *testing.T) {
 		{
 			name: "failing passed builder scope in Where",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				bad := subqBase(t, &subqItem{}).Select("user_id").ApplyScope("bad", func(s contractsorm.Query) contractsorm.Query {
+				bad := subqBase(t, &subqItem{}).Select("user_id").ApplyScope("bad", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.OrderBy("id", "nope")
 				})
 				return base.Where("id", bad).(*OrmBuilder)
@@ -539,7 +539,7 @@ func TestWhereSubquery_ErrorPropagationAcrossAllTerminals(t *testing.T) {
 			name: "failing closure in map Where",
 			build: func(base *OrmBuilder) *OrmBuilder {
 				return base.Where(map[string]any{
-					"id": func(s contractsorm.Query) contractsorm.Query {
+					"id": func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.Table("subq_items").Select("user_id").OrderBy("id", "nope")
 					},
 				}).(*OrmBuilder)
@@ -549,7 +549,7 @@ func TestWhereSubquery_ErrorPropagationAcrossAllTerminals(t *testing.T) {
 		{
 			name: "failing closure in WhereAll",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				return base.WhereAll([]string{"a", "b"}, func(s contractsorm.Query) contractsorm.Query {
+				return base.WhereAll([]string{"a", "b"}, func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.Table("subq_items").Select("user_id").OrderBy("id", "nope")
 				}).(*OrmBuilder)
 			},
@@ -591,9 +591,9 @@ func TestWhereSubquery_ErrorPropagationAcrossAllTerminals(t *testing.T) {
 func TestWhereSubquery_TypedNilAndNonOrmBuilderMock(t *testing.T) {
 	var (
 		nilBuilder  *OrmBuilder
-		nilClosure  func(contractsorm.Query) contractsorm.Query
+		nilClosure  func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		nilRelCb    contractsorm.RelationCallback
-		nilVoidCb   func(contractsorm.Query)
+		nilVoidCb   func(contractsorm.EngineQuery)
 		nilRawSub   *querybuilder.Builder
 		nilRawSubCb func(*querybuilder.Builder) *querybuilder.Builder
 	)
@@ -626,7 +626,7 @@ func TestWhereSubquery_TypedNilAndNonOrmBuilderMock(t *testing.T) {
 	})
 
 	t.Run("non-OrmBuilder mock Query surfaces QuerySubqueryTypeInvalid", func(t *testing.T) {
-		mockQ := mocksorm.NewQuery(t)
+		mockQ := mocksorm.NewEngineQuery(t)
 
 		q1 := subqBase(t, &relUser{}).Where("id", mockQ).(*OrmBuilder)
 		_, _, err := q1.compileSelect()
@@ -638,14 +638,14 @@ func TestWhereSubquery_TypedNilAndNonOrmBuilderMock(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errors.QuerySubqueryTypeInvalid)
 
-		q3 := subqBase(t, &relUser{}).Where("id", func(contractsorm.Query) contractsorm.Query {
+		q3 := subqBase(t, &relUser{}).Where("id", func(contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return mockQ
 		}).(*OrmBuilder)
 		_, _, err = q3.compileSelect()
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errors.QuerySubqueryTypeInvalid)
 
-		q4 := subqBase(t, &relUser{}).Where("id", func(contractsorm.Query) contractsorm.Query {
+		q4 := subqBase(t, &relUser{}).Where("id", func(contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return nilBuilder
 		}).(*OrmBuilder)
 		_, _, err = q4.compileSelect()
@@ -660,7 +660,7 @@ func TestWhereSubquery_IdempotencyCloneAndWhereHasEmbedding(t *testing.T) {
 		q := subqBase(t, &subqUser{}).
 			Where("name", "alice").
 			WhereIn("id", sub).
-			Where("id", "=", func(s contractsorm.Query) contractsorm.Query {
+			Where("id", "=", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.Table("subq_items").Select("user_id").Where("kind", "vip")
 			}).(*OrmBuilder)
 
@@ -687,14 +687,14 @@ func TestWhereSubquery_IdempotencyCloneAndWhereHasEmbedding(t *testing.T) {
 	t.Run("embedding subqueries inside WhereHas preserves exact binding order", func(t *testing.T) {
 		q := subqBase(t, &subqUser{}).
 			Where("name", "first").
-			WhereHas("Orders", func(orders contractsorm.Query) contractsorm.Query {
+			WhereHas("Orders", func(orders contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return orders.
-					Where("amount", ">", func(s contractsorm.Query) contractsorm.Query {
+					Where("amount", ">", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return s.Table("subq_items").SelectRaw("min(amount)").Where("kind", "floor")
 					}).
 					Where("kind", "paid")
 			}).
-			WhereIn("id", func(s contractsorm.Query) contractsorm.Query {
+			WhereIn("id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.Table("subq_user_tags").Select("user_id").Where("tag_id", 7)
 			}).(*OrmBuilder)
 
@@ -709,13 +709,13 @@ func TestWhereSubquery_IdempotencyCloneAndWhereHasEmbedding(t *testing.T) {
 }
 
 func TestWhereSubquery_ArrayNestedClosuresAndNestedMaps(t *testing.T) {
-	fn := func(sub contractsorm.Query) contractsorm.Query {
+	fn := func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return sub.Where("a", 1).OrWhere("b", 2)
 	}
-	relCb := contractsorm.RelationCallback(func(sub contractsorm.Query) contractsorm.Query {
+	relCb := contractsorm.RelationCallback(func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return sub.Where("a", 3).OrWhere("b", 4)
 	})
-	voidCb := func(sub contractsorm.Query) {
+	voidCb := func(sub contractsorm.EngineQuery) {
 		sub.Where("a", 5).OrWhere("b", 6)
 	}
 
@@ -763,8 +763,8 @@ func TestWhereSubquery_ArrayNestedClosuresAndNestedMaps(t *testing.T) {
 	})
 
 	t.Run("typed-nil closure in 1-element tuple is a safe no-op; returning typed-nil errors", func(t *testing.T) {
-		var nilFn func(contractsorm.Query) contractsorm.Query
-		var nilVoid func(contractsorm.Query)
+		var nilFn func(contractsorm.EngineQuery) contractsorm.EngineQuery
+		var nilVoid func(contractsorm.EngineQuery)
 		q := subqBase(t, &relUser{}).Where([]any{
 			[]any{"status", "active"},
 			[]any{nilFn},
@@ -777,7 +777,7 @@ func TestWhereSubquery_ArrayNestedClosuresAndNestedMaps(t *testing.T) {
 
 		var nilBuilder *OrmBuilder
 		qErr := subqBase(t, &relUser{}).Where([]any{
-			[]any{func(contractsorm.Query) contractsorm.Query { return nilBuilder }},
+			[]any{func(contractsorm.EngineQuery) contractsorm.EngineQuery { return nilBuilder }},
 		}).(*OrmBuilder)
 		_, _, err = qErr.compileSelect()
 		require.Error(t, err)
@@ -788,10 +788,10 @@ func TestWhereSubquery_ArrayNestedClosuresAndNestedMaps(t *testing.T) {
 func TestWhereSubquery_VoidNestedClosureAndNestedReturnGuards(t *testing.T) {
 	t.Run("1-arg void closure on Where/OrWhere/WhereNot/OrWhereNot", func(t *testing.T) {
 		q := subqBase(t, &relUser{}).
-			Where(func(sub contractsorm.Query) { sub.Where("a", 1).OrWhere("b", 2) }).
-			OrWhere(func(sub contractsorm.Query) { sub.Where("c", 3) }).
-			WhereNot(func(sub contractsorm.Query) { sub.Where("d", 4) }).
-			OrWhereNot(func(sub contractsorm.Query) { sub.Where("e", 5) }).(*OrmBuilder)
+			Where(func(sub contractsorm.EngineQuery) { sub.Where("a", 1).OrWhere("b", 2) }).
+			OrWhere(func(sub contractsorm.EngineQuery) { sub.Where("c", 3) }).
+			WhereNot(func(sub contractsorm.EngineQuery) { sub.Where("d", 4) }).
+			OrWhereNot(func(sub contractsorm.EngineQuery) { sub.Where("e", 5) }).(*OrmBuilder)
 
 		sql, bindings, err := q.compileSelect()
 		require.NoError(t, err)
@@ -803,7 +803,7 @@ func TestWhereSubquery_VoidNestedClosureAndNestedReturnGuards(t *testing.T) {
 	})
 
 	t.Run("typed-nil void closure is a safe no-op", func(t *testing.T) {
-		var nilVoid func(contractsorm.Query)
+		var nilVoid func(contractsorm.EngineQuery)
 		q := subqBase(t, &relUser{}).Where(nilVoid).OrWhere(nilVoid).WhereNot(nilVoid).OrWhereNot(nilVoid).(*OrmBuilder)
 		sql, bindings, err := q.compileSelect()
 		require.NoError(t, err)
@@ -813,15 +813,15 @@ func TestWhereSubquery_VoidNestedClosureAndNestedReturnGuards(t *testing.T) {
 
 	t.Run("nested closure returning typed-nil *OrmBuilder or mock records QuerySubqueryTypeInvalid without panicking", func(t *testing.T) {
 		var nilBuilder *OrmBuilder
-		mockQ := mocksorm.NewQuery(t)
+		mockQ := mocksorm.NewEngineQuery(t)
 
-		for _, returned := range []contractsorm.Query{nilBuilder, mockQ} {
-			cb := func(contractsorm.Query) contractsorm.Query { return returned }
-			for _, apply := range []func(*OrmBuilder) contractsorm.Query{
-				func(b *OrmBuilder) contractsorm.Query { return b.Where(cb) },
-				func(b *OrmBuilder) contractsorm.Query { return b.OrWhere(cb) },
-				func(b *OrmBuilder) contractsorm.Query { return b.WhereNot(cb) },
-				func(b *OrmBuilder) contractsorm.Query { return b.OrWhereNot(cb) },
+		for _, returned := range []contractsorm.EngineQuery{nilBuilder, mockQ} {
+			cb := func(contractsorm.EngineQuery) contractsorm.EngineQuery { return returned }
+			for _, apply := range []func(*OrmBuilder) contractsorm.EngineQuery{
+				func(b *OrmBuilder) contractsorm.EngineQuery { return b.Where(cb) },
+				func(b *OrmBuilder) contractsorm.EngineQuery { return b.OrWhere(cb) },
+				func(b *OrmBuilder) contractsorm.EngineQuery { return b.WhereNot(cb) },
+				func(b *OrmBuilder) contractsorm.EngineQuery { return b.OrWhereNot(cb) },
 			} {
 				var q *OrmBuilder
 				require.NotPanics(t, func() {
@@ -863,7 +863,7 @@ func TestWhereSubquery_RawSubquery(t *testing.T) {
 	})
 
 	t.Run("closure returning Raw subquery", func(t *testing.T) {
-		q := subqBase(t, &relUser{}).WhereIn("id", func(s contractsorm.Query) contractsorm.Query {
+		q := subqBase(t, &relUser{}).WhereIn("id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Raw("select user_id from subq_items where kind = ?", "b")
 		}).(*OrmBuilder)
 		sql, bindings, err := q.compileSelect()
@@ -876,9 +876,9 @@ func TestWhereSubquery_RawSubquery(t *testing.T) {
 func TestWhereSubquery_LHSTypedNilAndBuilderNilOperator(t *testing.T) {
 	var (
 		nilBuilder  *OrmBuilder
-		nilClosure  func(contractsorm.Query) contractsorm.Query
+		nilClosure  func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		nilRelCb    contractsorm.RelationCallback
-		nilVoidCb   func(contractsorm.Query)
+		nilVoidCb   func(contractsorm.EngineQuery)
 		nilRawSub   *querybuilder.Builder
 		nilRawSubCb func(*querybuilder.Builder) *querybuilder.Builder
 	)
@@ -930,7 +930,7 @@ func TestWhereSubquery_LHSTypedNilAndBuilderNilOperator(t *testing.T) {
 	})
 
 	t.Run("3-arg closure with nil operator runs addNestedWhereQuery carrying outer model", func(t *testing.T) {
-		cb := func(s contractsorm.Query) contractsorm.Query {
+		cb := func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Where("status", "vip").OnlyTrashed()
 		}
 
@@ -983,7 +983,7 @@ func TestWhereSubquery_ChunkAndCursorPaginatePreserveQueryError(t *testing.T) {
 
 	t.Run("CursorPaginate preserves subquery error instead of QueryOrderRequired", func(t *testing.T) {
 		var rows []relUser
-		_, err := subqBase(t, &relUser{}).WhereIn("id", func(s contractsorm.Query) contractsorm.Query {
+		_, err := subqBase(t, &relUser{}).WhereIn("id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("subq_items").Select("user_id").OrderBy("id", "invalid")
 		}).CursorPaginate(10, "", &rows)
 		require.Error(t, err)

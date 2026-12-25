@@ -120,10 +120,10 @@ func (belongsToManyWithoutTouchingArticleUser) TableName() string { return "arti
 // carry Laravel's timestamps (the mocked getUpdatedAtColumn / freshTimestampString answers imply
 // article's updated_at column), and article_user is the pivot; the mocked relation's table string
 // is 'article_users', while the corpus models' relation — the one ported here — uses 'article_user'.
-func belongsToManyWithoutTouchingSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyWithoutTouchingSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, email varchar not null unique, created_at datetime null, updated_at datetime null)`,
 		`create table articles (id integer primary key autoincrement, title varchar not null, created_at datetime null, updated_at datetime null)`,
 		`create table article_user (user_id integer not null, article_id integer not null, foreign key (user_id) references users (id), foreign key (article_id) references articles (id))`,
@@ -132,18 +132,18 @@ func belongsToManyWithoutTouchingSchema(t *testing.T, query contractsorm.Query) 
 
 // belongsToManyWithoutTouchingSeed seeds user 1 and article 1 and attaches them through the
 // relation writer — the state the corpus's parent mock (id 1) and related mock describe.
-func belongsToManyWithoutTouchingSeed(t *testing.T, query contractsorm.Query) (belongsToManyWithoutTouchingUser, belongsToManyWithoutTouchingArticle) {
+func belongsToManyWithoutTouchingSeed(t *testing.T, tx *contractsorm.Tx) (belongsToManyWithoutTouchingUser, belongsToManyWithoutTouchingArticle) {
 	t.Helper()
 
 	user := belongsToManyWithoutTouchingUser{Email: "taylorotwell@gmail.com"}
 	user.ID = 1
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[belongsToManyWithoutTouchingUser]().Create(&user))
 
 	article := belongsToManyWithoutTouchingArticle{Title: "An Article"}
 	article.ID = 1
-	require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+	require.NoError(t, tx.Query[belongsToManyWithoutTouchingArticle]().Create(&article))
 
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "Articles").Attach([]any{article.ID}))
+	require.NoError(t, tx.Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Attach([]any{article.ID}))
 
 	return user, article
 }
@@ -153,31 +153,31 @@ func belongsToManyWithoutTouchingSeed(t *testing.T, query contractsorm.Query) (b
 // TestBelongsToManyWithoutTouching_ItWillNotTouchRelatedModelsWhenUpdatingChild ports
 // testItWillNotTouchRelatedModelsWhenUpdatingChild.
 func TestBelongsToManyWithoutTouching_ItWillNotTouchRelatedModelsWhenUpdatingChild(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithoutTouchingSchema(t, query)
-	user, article := belongsToManyWithoutTouchingSeed(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithoutTouchingSchema(t, tx)
+	user, article := belongsToManyWithoutTouchingSeed(t, tx)
 
 	// The fixture: one pivot row links user 1 to article 1, and the related read the mocked
 	// relation stands in for returns the article — the row Laravel's touch() would pluck the id of.
-	pivot := []belongsToManyWithoutTouchingArticleUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("user_id", user.ID).Get(&pivot))
+	pivot, err := tx.Query[belongsToManyWithoutTouchingArticleUser]().Where("user_id", user.ID).Get()
+	require.NoError(t, err)
 	require.Len(t, pivot, 1)
 	require.Equal(t, article.ID, pivot[0].ArticleID)
 
-	related := []belongsToManyWithoutTouchingArticle{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Articles").Get(&related))
+	related, err := tx.Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Get()
+	require.NoError(t, err)
 	require.Len(t, related, 1)
 	require.Equal(t, article.ID, related[0].ID)
 
 	// Backdate the article's updated_at so a touch is observable; an unattached second article
 	// stands outside the relation constraint.
-	_, err := cloneRelationQuery(t, query).Exec(`update articles set updated_at = ? where id = ?`, "2020-01-01 00:00:00", article.ID)
+	_, err = tx.Exec(`update articles set updated_at = ? where id = ?`, "2020-01-01 00:00:00", article.ID)
 	require.NoError(t, err)
 
 	unattached := belongsToManyWithoutTouchingArticle{Title: "Unattached"}
 	unattached.ID = 2
-	require.NoError(t, cloneRelationQuery(t, query).Create(&unattached))
-	_, err = cloneRelationQuery(t, query).Exec(`update articles set updated_at = ? where id = ?`, "2020-01-01 00:00:00", unattached.ID)
+	require.NoError(t, tx.Query[belongsToManyWithoutTouchingArticle]().Create(&unattached))
+	_, err = tx.Exec(`update articles set updated_at = ? where id = ?`, "2020-01-01 00:00:00", unattached.ID)
 	require.NoError(t, err)
 
 	// Laravel: outside the scope isIgnoringTouch() is false — the related class's touches are on.
@@ -189,7 +189,7 @@ func TestBelongsToManyWithoutTouching_ItWillNotTouchRelatedModelsWhenUpdatingChi
 	require.NoError(t, databaseorm.WithoutTouching(func() error {
 		assert.True(t, databaseorm.IsIgnoringTouch(&article), "withoutTouching reaches every model that embeds the base Model")
 
-		result, err := cloneRelationQuery(t, query).Related(&user, "Articles").Touch()
+		result, err := tx.Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Touch()
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		assert.EqualValues(t, 0, result.RowsAffected, "the suppressed relation touch runs no update")
@@ -199,24 +199,28 @@ func TestBelongsToManyWithoutTouching_ItWillNotTouchRelatedModelsWhenUpdatingChi
 
 	assert.False(t, databaseorm.IsIgnoringTouch(&article), "the scope restores the state when it ends")
 
-	reloaded := belongsToManyWithoutTouchingArticle{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", article.ID).First(&reloaded))
+	reloaded, err := tx.Query[belongsToManyWithoutTouchingArticle]().Where("id", article.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.NotNil(t, reloaded.UpdatedAt)
 	assert.Equal(t, "2020-01-01 00:00:00", reloaded.UpdatedAt.ToDateTimeString(), "the suppressed touch left the related row untouched")
 
 	// Outside the scope the touch stamps again — the oracle's unsuppressed call — and the update
 	// reaches exactly the attached row: the unattached article stays put.
-	result, err := cloneRelationQuery(t, query).Related(&user, "Articles").Touch()
+	result, err := tx.Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Touch()
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.EqualValues(t, 1, result.RowsAffected, "outside the scope the constrained touch reaches the attached row")
 
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", article.ID).First(&reloaded))
+	reloaded, err = tx.Query[belongsToManyWithoutTouchingArticle]().Where("id", article.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.NotNil(t, reloaded.UpdatedAt)
 	assert.NotEqual(t, "2020-01-01 00:00:00", reloaded.UpdatedAt.ToDateTimeString(), "the attached row's updated_at is stamped fresh")
 
-	untouched := belongsToManyWithoutTouchingArticle{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", unattached.ID).First(&untouched))
+	untouched, err := tx.Query[belongsToManyWithoutTouchingArticle]().Where("id", unattached.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, untouched)
 	require.NotNil(t, untouched.UpdatedAt)
 	assert.Equal(t, "2020-01-01 00:00:00", untouched.UpdatedAt.ToDateTimeString(), "the unattached article stays outside the relation constraint")
 }

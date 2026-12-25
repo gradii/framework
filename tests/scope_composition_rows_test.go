@@ -17,43 +17,43 @@ func (s *QueriesRelationshipsTestSuite) TestWhereHasInsideAWhereClosure_Rows() {
 	for driver, query := range s.queries {
 		s.Run(driver, func() {
 			alice := &User{Name: "rel_wcl_alice"}
-			s.Nil(query.Query().Create(alice))
-			s.Nil(query.Query().Relation(alice, "Books").Save(&Book{Name: "wcl_target"}))
+			s.Nil(query.Query[User]().Create(alice))
+			s.Nil(query.Tx().HasMany[Book](alice, "Books").Save(&Book{Name: "wcl_target"}))
 			bob := &User{Name: "rel_wcl_bob"}
-			s.Nil(query.Query().Create(bob))
+			s.Nil(query.Query[User]().Create(bob))
 			carol := &User{Name: "rel_wcl_carol"}
-			s.Nil(query.Query().Create(carol))
-			s.Nil(query.Query().Relation(carol, "Books").Save(&Book{Name: "wcl_other"}))
+			s.Nil(query.Query[User]().Create(carol))
+			s.Nil(query.Tx().HasMany[Book](carol, "Books").Save(&Book{Name: "wcl_other"}))
 
-			var users []User
-			s.Nil(query.Query().Where("name", "like", "rel_wcl_%").Where(func(q contractsorm.Query) contractsorm.Query {
+			users, err := query.Query[User]().Where("name", "like", "rel_wcl_%").Where(func(q contractsorm.Query[User]) contractsorm.Query[User] {
 				return q.WhereHas("Books")
-			}).Get(&users))
+			}).Get()
+			s.Nil(err)
 			s.ElementsMatch([]string{"rel_wcl_alice", "rel_wcl_carol"}, namesOf(users))
 
-			users = nil
-			s.Nil(query.Query().Where("name", "like", "rel_wcl_%").Where(func(q contractsorm.Query) contractsorm.Query {
-				return q.Where("name", "rel_wcl_bob").OrWhere(func(q contractsorm.Query) contractsorm.Query {
-					return q.Where("name", "rel_wcl_alice").WhereHas("Books", func(b contractsorm.Query) contractsorm.Query {
+			users, err = query.Query[User]().Where("name", "like", "rel_wcl_%").Where(func(q contractsorm.Query[User]) contractsorm.Query[User] {
+				return q.Where("name", "rel_wcl_bob").OrWhere(func(q contractsorm.Query[User]) contractsorm.Query[User] {
+					return q.Where("name", "rel_wcl_alice").WhereHasRel[Book]("Books", func(b contractsorm.Query[Book]) contractsorm.Query[Book] {
 						return b.Where("name", "wcl_target")
 					})
 				})
-			}).Get(&users))
+			}).Get()
+			s.Nil(err)
 			s.ElementsMatch([]string{"rel_wcl_alice", "rel_wcl_bob"}, namesOf(users))
 
-			users = nil
-			s.Nil(query.Query().Where("name", "like", "rel_wcl_%").Where(func(q contractsorm.Query) contractsorm.Query {
+			users, err = query.Query[User]().Where("name", "like", "rel_wcl_%").Where(func(q contractsorm.Query[User]) contractsorm.Query[User] {
 				return q.WhereDoesntHave("Books")
-			}).Get(&users))
+			}).Get()
+			s.Nil(err)
 			s.ElementsMatch([]string{"rel_wcl_bob"}, namesOf(users))
 
 			// A where closure after a parent whereHas carries only its own clauses (Laravel D1/D2
 			// shape: `exists (...) or ("name" = ?)`), so the or-branch matches the user without
 			// books; an inherited exists inside the group would drop bob.
-			users = nil
-			s.Nil(query.Query().Where("name", "like", "rel_wcl_%").WhereHas("Books").OrWhere(func(q contractsorm.Query) contractsorm.Query {
+			users, err = query.Query[User]().Where("name", "like", "rel_wcl_%").WhereHas("Books").OrWhere(func(q contractsorm.Query[User]) contractsorm.Query[User] {
 				return q.Where("name", "rel_wcl_bob")
-			}).Get(&users))
+			}).Get()
+			s.Nil(err)
 			s.ElementsMatch([]string{"rel_wcl_alice", "rel_wcl_bob", "rel_wcl_carol"}, namesOf(users))
 		})
 	}
@@ -67,21 +67,21 @@ func (s *QueriesRelationshipsTestSuite) TestOnlyTrashedIsPositionalInsideWhereHa
 	for driver, query := range s.queries {
 		s.Run(driver, func() {
 			trashed := &User{Name: "rel_otp_trashed"}
-			s.Nil(query.Query().Create(trashed))
-			s.Nil(query.Query().Relation(trashed, "Books").Save(&Book{Name: "otp_b1"}))
+			s.Nil(query.Query[User]().Create(trashed))
+			s.Nil(query.Tx().HasMany[Book](trashed, "Books").Save(&Book{Name: "otp_b1"}))
 			live := &User{Name: "rel_otp_live"}
-			s.Nil(query.Query().Create(live))
-			s.Nil(query.Query().Relation(live, "Books").Save(&Book{Name: "otp_b2"}))
+			s.Nil(query.Query[User]().Create(live))
+			s.Nil(query.Tx().HasMany[Book](live, "Books").Save(&Book{Name: "otp_b2"}))
 			other := &User{Name: "rel_otp_other"}
-			s.Nil(query.Query().Create(other))
-			s.Nil(query.Query().Relation(other, "Books").Save(&Book{Name: "otp_b3"}))
-			_, err := query.Query().Delete(trashed)
+			s.Nil(query.Query[User]().Create(other))
+			s.Nil(query.Tx().HasMany[Book](other, "Books").Save(&Book{Name: "otp_b3"}))
+			_, err := query.Query[User]().Delete(trashed)
 			s.Nil(err)
 
-			var books []Book
-			s.Nil(query.Query().Where("name", "like", "otp_%").WhereHas("User", func(q contractsorm.Query) contractsorm.Query {
+			books, err := query.Query[Book]().Where("name", "like", "otp_%").WhereHasRel[User]("User", func(q contractsorm.Query[User]) contractsorm.Query[User] {
 				return q.OnlyTrashed().Where("name", "rel_otp_trashed").OrWhere("name", "rel_otp_live")
-			}).Order("name").Get(&books))
+			}).OrderBy("name").Get()
+			s.Nil(err)
 
 			names := make([]string, 0, len(books))
 			for _, book := range books {

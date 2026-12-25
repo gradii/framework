@@ -22,10 +22,10 @@ func (selectOmitUser) TableName() string { return "users" }
 func TestCreateAndSaveSelectOmitConflict(t *testing.T) {
 	for _, operation := range []struct {
 		name string
-		run  func(contractsorm.Query, any) error
+		run  func(contractsorm.EngineQuery, any) error
 	}{
-		{"Create", func(q contractsorm.Query, value any) error { return q.Create(value) }},
-		{"Save", func(q contractsorm.Query, value any) error { return q.Save(value) }},
+		{"Create", func(q contractsorm.EngineQuery, value any) error { return q.Create(value) }},
+		{"Save", func(q contractsorm.EngineQuery, value any) error { return q.Save(value) }},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
 			t.Run("raw select permits omit", func(t *testing.T) {

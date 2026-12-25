@@ -29,45 +29,45 @@ func TestCapture_RelationSQL(t *testing.T) {
 
 	cases := []struct {
 		name  string
-		build func(t *testing.T) (contractsorm.Query, any)
+		build func(t *testing.T) (contractsorm.EngineQuery, any)
 	}{
-		{"HasOne", func(t *testing.T) (contractsorm.Query, any) {
+		{"HasOne", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relUser{})
 			return q.Related(&relUser{ID: 7}, "Profile"), &relProfile{}
 		}},
-		{"HasMany", func(t *testing.T) (contractsorm.Query, any) {
+		{"HasMany", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relUser{})
 			return q.Related(&relUser{ID: 7}, "Books"), &[]relBook{}
 		}},
-		{"BelongsTo", func(t *testing.T) (contractsorm.Query, any) {
+		{"BelongsTo", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relBook{})
 			return q.Related(&relBook{AuthorID: 5}, "Author"), &relUser{}
 		}},
-		{"Many2Many", func(t *testing.T) (contractsorm.Query, any) {
+		{"Many2Many", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relUser{})
 			return q.Related(&relUser{ID: 7}, "Roles"), &[]relRole{}
 		}},
-		{"MorphOne", func(t *testing.T) (contractsorm.Query, any) {
+		{"MorphOne", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relUser{})
 			return q.Related(&relUser{ID: 9}, "Logo"), &relLogo{}
 		}},
-		{"MorphMany", func(t *testing.T) (contractsorm.Query, any) {
+		{"MorphMany", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relUser{})
 			return q.Related(&relUser{ID: 9}, "Houses"), &[]relHouse{}
 		}},
-		{"MorphToMany", func(t *testing.T) (contractsorm.Query, any) {
+		{"MorphToMany", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &morphPost{})
 			return q.Related(&morphPost{ID: 3}, "Tags"), &[]morphTag{}
 		}},
-		{"MorphedByMany", func(t *testing.T) (contractsorm.Query, any) {
+		{"MorphedByMany", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &morphTag{})
 			return q.Related(&morphTag{ID: 1}, "Posts"), &[]morphPost{}
 		}},
-		{"HasManyThrough", func(t *testing.T) (contractsorm.Query, any) {
+		{"HasManyThrough", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relCountry{})
 			return q.Related(&relCountry{ID: 1}, "Posts"), &[]relPost{}
 		}},
-		{"HasOneThrough", func(t *testing.T) (contractsorm.Query, any) {
+		{"HasOneThrough", func(t *testing.T) (contractsorm.EngineQuery, any) {
 			q := newRelQueryWith(t, &relCountry{})
 			return q.Related(&relCountry{ID: 1}, "FirstPost"), &relPost{}
 		}},

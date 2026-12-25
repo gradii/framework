@@ -101,12 +101,12 @@ func TestDatabaseNotificationModel_TableName(t *testing.T) {
 
 func TestDatabaseChannel_Send_InsertsRecord_WithDefaultPayload(t *testing.T) {
 
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.AnythingOfType("*channels.DatabaseNotificationModel")).
 		Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	notifiable := &dbNotifiable{id: "42"}
@@ -118,13 +118,13 @@ func TestDatabaseChannel_Send_InsertsRecord_WithDefaultPayload(t *testing.T) {
 
 func TestDatabaseChannel_Send_InsertsRecord_WithCustomPayload(t *testing.T) {
 
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.MatchedBy(func(r *channels.DatabaseNotificationModel) bool {
 		return r.NotifiableID == "42" && r.Data != "" && r.Type != ""
 	})).Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	notifiable := &dbNotifiable{id: "42"}
@@ -136,13 +136,13 @@ func TestDatabaseChannel_Send_InsertsRecord_WithCustomPayload(t *testing.T) {
 
 func TestDatabaseChannel_Send_UsesCallerAssignedID_WhenNotificationWithID(t *testing.T) {
 
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.MatchedBy(func(r *channels.DatabaseNotificationModel) bool {
 		return r.ID == "fixed-uuid-1234"
 	})).Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	notifiable := &dbNotifiable{id: "42"}
@@ -155,14 +155,14 @@ func TestDatabaseChannel_Send_UsesCallerAssignedID_WhenNotificationWithID(t *tes
 func TestDatabaseChannel_Send_GeneratesUUID_WhenNoNotificationWithID(t *testing.T) {
 
 	var capturedID string
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.MatchedBy(func(r *channels.DatabaseNotificationModel) bool {
 		capturedID = r.ID
 		return true
 	})).Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	notifiable := &dbNotifiable{id: "42"}
@@ -198,13 +198,13 @@ func TestDatabaseChannel_Send_ReturnsError_WhenRouteTypeIsUnsupported(t *testing
 // a numeric primary key (a common case — most notifiable models key on
 // an integer ID) works without the app needing to stringify it itself.
 func TestDatabaseChannel_Send_CastsNumericID_ToString(t *testing.T) {
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.MatchedBy(func(r *channels.DatabaseNotificationModel) bool {
 		return r.NotifiableID == "42"
 	})).Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	err := ch.Send(numericRouteNotifiable{id: 42}, &dbNotification{})
@@ -215,13 +215,13 @@ func TestDatabaseChannel_Send_CastsNumericID_ToString(t *testing.T) {
 // channel prefers RouteNotificationForDatabase so notifiables can route
 // the database channel without string-matching channel names.
 func TestDatabaseChannel_Send_PrefersTypedRoute_WhenDatabaseRoutable(t *testing.T) {
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.MatchedBy(func(r *channels.DatabaseNotificationModel) bool {
 		return r.NotifiableID == "42"
 	})).Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	err := ch.Send(typedRouteNotifiable{typed: "42", fallback: "wrong-route"}, &dbNotification{})
@@ -231,13 +231,13 @@ func TestDatabaseChannel_Send_PrefersTypedRoute_WhenDatabaseRoutable(t *testing.
 // An empty typed route is not an error by itself: like MailRoutable's
 // empty-result fallback, Resolve falls through to RouteNotificationFor.
 func TestDatabaseChannel_Send_FallsBackToGenericRoute_WhenTypedRouteEmpty(t *testing.T) {
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.MatchedBy(func(r *channels.DatabaseNotificationModel) bool {
 		return r.NotifiableID == "42"
 	})).Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	err := ch.Send(typedRouteNotifiable{typed: "", fallback: "42"}, &dbNotification{})
@@ -256,11 +256,11 @@ func TestDatabaseChannel_Send_ReturnsError_WhenTypedRouteAndGenericRouteEmpty(t 
 
 func TestDatabaseChannel_Send_WrapsOrmError(t *testing.T) {
 
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.Anything).Return(errors.New("unique constraint violation")).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once()
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once()
 
 	ch := channels.NewDatabaseChannel(o)
 	err := ch.Send(&dbNotifiable{id: "42"}, &dbNotification{})
@@ -270,14 +270,14 @@ func TestDatabaseChannel_Send_WrapsOrmError(t *testing.T) {
 
 func TestDatabaseChannel_Send_UsesConfiguredConnection_WhenNotificationWithDatabaseConnection(t *testing.T) {
 
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.AnythingOfType("*channels.DatabaseNotificationModel")).
 		Return(nil).Once()
 
-	reportingOrm := mocksorm.NewOrm(t)
-	reportingOrm.EXPECT().Query().Return(query).Once()
+	reportingOrm := mocksorm.NewEngine(t)
+	reportingOrm.EXPECT().NewQuery().Return(query).Once()
 
-	o := mocksorm.NewOrm(t)
+	o := mocksorm.NewEngine(t)
 	o.EXPECT().Connection("reporting").Return(reportingOrm).Once()
 
 	ch := channels.NewDatabaseChannel(o)
@@ -290,12 +290,12 @@ func TestDatabaseChannel_Send_UsesConfiguredConnection_WhenNotificationWithDatab
 
 func TestDatabaseChannel_Send_UsesDefaultConnection_WhenNotNotificationWithDatabaseConnection(t *testing.T) {
 
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.AnythingOfType("*channels.DatabaseNotificationModel")).
 		Return(nil).Once()
 
-	o := mocksorm.NewOrm(t)
-	o.EXPECT().Query().Return(query).Once() // Connection() never called
+	o := mocksorm.NewEngine(t)
+	o.EXPECT().NewQuery().Return(query).Once() // Connection() never called
 
 	ch := channels.NewDatabaseChannel(o)
 	notifiable := &dbNotifiable{id: "42"}
@@ -314,17 +314,17 @@ func TestDatabaseChannel_Resolve_ReturnsError_WhenDataNotMarshalable(t *testing.
 }
 
 func TestDatabaseChannel_Send_OrmResolver(t *testing.T) {
-	query := mocksorm.NewQuery(t)
+	query := mocksorm.NewEngineQuery(t)
 	query.EXPECT().Create(mock.MatchedBy(func(r *channels.DatabaseNotificationModel) bool {
 		return r.NotifiableID == "42"
 	})).Return(nil).Once()
 
-	resolved := mocksorm.NewOrm(t)
-	resolved.EXPECT().Query().Return(query).Once()
+	resolved := mocksorm.NewEngine(t)
+	resolved.EXPECT().NewQuery().Return(query).Once()
 
 	tests := []struct {
 		name        string
-		resolved    contractsorm.Orm
+		resolved    contractsorm.Engine
 		expectError error
 	}{
 		{
@@ -339,7 +339,7 @@ func TestDatabaseChannel_Send_OrmResolver(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ch := channels.NewDatabaseChannel(mocksorm.NewOrm(t), channels.WithDatabaseOrmResolver(func() contractsorm.Orm {
+			ch := channels.NewDatabaseChannel(mocksorm.NewEngine(t), channels.WithDatabaseOrmResolver(func() contractsorm.Engine {
 				return tt.resolved
 			}))
 
@@ -367,4 +367,29 @@ func TestDatabaseChannel_Deliver_ReturnsError_WhenMalformedPayload(t *testing.T)
 	err := ch.Deliver("1", []byte(`{not valid json`))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to unmarshal")
+}
+
+func TestDatabaseChannel_Send_ReturnsOrmFacadeNotSet_WhenOrmIsNil(t *testing.T) {
+	expectedErr := frameworkerrors.OrmFacadeNotSet.SetModule(frameworkerrors.ModuleNotification)
+
+	t.Run("default connection with nil orm", func(t *testing.T) {
+		ch := channels.NewDatabaseChannel(nil)
+		err := ch.Send(&dbNotifiable{id: "42"}, &dbNotification{})
+		assert.Equal(t, expectedErr, err)
+	})
+
+	t.Run("custom connection with nil orm", func(t *testing.T) {
+		ch := channels.NewDatabaseChannel(nil)
+		err := ch.Send(&dbNotifiable{id: "42"}, &routedDbNotification{})
+		assert.Equal(t, expectedErr, err)
+	})
+
+	t.Run("custom connection returns nil orm", func(t *testing.T) {
+		o := mocksorm.NewEngine(t)
+		o.EXPECT().Connection("reporting").Return(nil).Once()
+
+		ch := channels.NewDatabaseChannel(o)
+		err := ch.Send(&dbNotifiable{id: "42"}, &routedDbNotification{})
+		assert.Equal(t, expectedErr, err)
+	})
 }

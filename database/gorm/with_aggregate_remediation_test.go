@@ -97,10 +97,10 @@ func (remUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remPostNoSD{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WithCount(contractsorm.RelationCount{
 					Name: "Tags",
-					Callback: func(rel contractsorm.Query) contractsorm.Query {
+					Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("id", ">", 3)
 					},
 				})
@@ -110,8 +110,8 @@ func (remUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remPostNoSD{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("star", func(s contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("star", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.Select("*")
 				})
 			},
@@ -123,10 +123,10 @@ func (remUser) Relations() map[string]contractsorm.Relation {
 			RelatedPivotKey: "post_id",
 			ParentKey:       "id",
 			RelatedKey:      "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WithCount(contractsorm.RelationCount{
 					Name: "Tags",
-					Callback: func(rel contractsorm.Query) contractsorm.Query {
+					Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Where("id", ">", 3)
 					},
 				})
@@ -152,7 +152,7 @@ func (remMorphComment) TableName() string { return "rem_comments" }
 func (remMorphComment) Relations() map[string]contractsorm.Relation {
 	boundTagsCount := contractsorm.RelationCount{
 		Name: "Tags",
-		Callback: func(q contractsorm.Query) contractsorm.Query {
+		Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("id", ">", 7)
 		},
 	}
@@ -168,7 +168,7 @@ func (remMorphComment) Relations() map[string]contractsorm.Relation {
 			Name:       "commentable",
 			TypeColumn: "commentable_type",
 			IDColumn:   "commentable_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Select("id", "title")
 			},
 			MorphWithCount: map[string][]any{"rem_post": {"Tags"}},
@@ -183,7 +183,7 @@ func (remMorphComment) Relations() map[string]contractsorm.Relation {
 			Name:       "commentable",
 			TypeColumn: "commentable_type",
 			IDColumn:   "commentable_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.SelectRaw("? as tag", "x")
 			},
 			MorphWithCount: map[string][]any{"rem_post": {boundTagsCount}},
@@ -194,7 +194,7 @@ func (remMorphComment) Relations() map[string]contractsorm.Relation {
 			IDColumn:       "commentable_id",
 			MorphWithCount: map[string][]any{"rem_post": {boundTagsCount}},
 			Constrain: map[string]contractsorm.RelationCallback{
-				"rem_post": func(q contractsorm.Query) contractsorm.Query {
+				"rem_post": func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.Where("title", "!=", "blocked").SelectRaw("? as constrained_tag", "c")
 				},
 			},
@@ -205,7 +205,7 @@ func (remMorphComment) Relations() map[string]contractsorm.Relation {
 			IDColumn:       "commentable_id",
 			MorphWithCount: map[string][]any{"rem_post": {boundTagsCount}},
 			Constrain: map[string]contractsorm.RelationCallback{
-				"rem_post": func(q contractsorm.Query) contractsorm.Query {
+				"rem_post": func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.Select("id", "title")
 				},
 			},
@@ -261,10 +261,10 @@ func (remOfManyUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("lim", func(s contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("lim", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.Distinct().Limit(5).Offset(2)
-				}).OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+				}).OfMany("id", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Where("views", ">", 0)
 				})
 			},
@@ -273,10 +273,10 @@ func (remOfManyUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("agg", func(s contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("agg", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.GroupBy("title").Having("sc_cnt", ">", 200).OrderByDesc("title")
-				}).OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+				}).OfMany("id", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.GroupBy("views").Having("fc_cnt", ">", 100).OrderBy("views")
 				})
 			},
@@ -285,10 +285,10 @@ func (remOfManyUser) Relations() map[string]contractsorm.Relation {
 			Related:    &remPost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("noop", func(s contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("noop", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return s.Where("title", "!=", "")
-				}).OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+				}).OfMany("id", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Distinct().Limit(3).Offset(1)
 				})
 			},
@@ -321,7 +321,7 @@ func TestRemediation_MorphToStageOrderWithCountAndConstrain(t *testing.T) {
 
 		entry := eagerLoadEntry{
 			Relation: "Commentable",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Select("id", "title")
 			},
 		}
@@ -357,7 +357,7 @@ func TestRemediation_MorphToStageOrderWithCountAndConstrain(t *testing.T) {
 
 		entry := eagerLoadEntry{
 			Relation: "CommentableBoundCount",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.SelectRaw("? as caller_tag", "z")
 			},
 		}
@@ -468,10 +468,10 @@ func TestRemediation_EagerColumnPruningClearsSelectBindings(t *testing.T) {
 
 		entries, err := relations.ParseEagerLoad([]any{
 			map[string]contractsorm.RelationCallback{
-				"Posts": func(rel contractsorm.Query) contractsorm.Query {
+				"Posts": func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithCount(contractsorm.RelationCount{
 						Name: "Tags",
-						Callback: func(sub contractsorm.Query) contractsorm.Query {
+						Callback: func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return sub.Where("id", ">", 99)
 						},
 					})
@@ -499,10 +499,10 @@ func TestRemediation_EagerColumnPruningClearsSelectBindings(t *testing.T) {
 		entries, err := relations.ParseEagerLoad([]any{
 			"Posts:id,user_id",
 			map[string]contractsorm.RelationCallback{
-				"Posts": func(rel contractsorm.Query) contractsorm.Query {
+				"Posts": func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return rel.WithCount(contractsorm.RelationCount{
 						Name: "Tags",
-						Callback: func(sub contractsorm.Query) contractsorm.Query {
+						Callback: func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return sub.Where("id", ">", 99)
 						},
 					})
@@ -549,7 +549,7 @@ func TestRemediation_CompileAggregateSubqueryRespectsFromTable(t *testing.T) {
 		sql, bindings, err := q.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select "custom".*, (select count(*) from "rem_nodes" where "rem_nodes"."id" = "rem_nodes"."parent_id") as "children_count" from "custom"`,
+			`select "custom".*, (select count(*) from "rem_nodes" where "custom"."id" = "rem_nodes"."parent_id") as "children_count" from "custom"`,
 			sql,
 		)
 		assert.Empty(t, bindings)
@@ -560,7 +560,7 @@ func TestRemediation_CompileAggregateSubqueryRespectsFromTable(t *testing.T) {
 		sql, bindings, err := q.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select "rem_nodes" as "n.*", (select max("rem_nodes"."id") from "rem_nodes" where "rem_nodes"."id" = "rem_nodes"."parent_id") as "children_max_id" from "rem_nodes" as "n"`,
+			`select "n".*, (select max("rem_nodes"."id") from "rem_nodes" where "n"."id" = "rem_nodes"."parent_id") as "children_max_id" from "rem_nodes" as "n"`,
 			sql,
 		)
 		assert.Empty(t, bindings)
@@ -571,7 +571,7 @@ func TestRemediation_CompileAggregateSubqueryRespectsFromTable(t *testing.T) {
 		sql, bindings, err := q.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select "custom".*, (select count(*) from "rem_nodes" where "rem_nodes"."parent_id" = "rem_nodes"."id") as "parent_count" from "custom"`,
+			`select "custom".*, (select count(*) from "rem_nodes" where "custom"."parent_id" = "rem_nodes"."id") as "parent_count" from "custom"`,
 			sql,
 		)
 		assert.Empty(t, bindings)
@@ -582,7 +582,7 @@ func TestRemediation_CompileAggregateSubqueryRespectsFromTable(t *testing.T) {
 		sql, bindings, err := q.compileSelect()
 		require.NoError(t, err)
 		assert.Equal(t,
-			`select "custom".*, (select count(*) from "rem_nodes" inner join "rem_node_friends" on "rem_nodes"."id" = "rem_node_friends"."friend_id" where "rem_nodes"."id" = "rem_node_friends"."node_id") as "friends_count" from "custom"`,
+			`select "custom".*, (select count(*) from "rem_nodes" inner join "rem_node_friends" on "rem_nodes"."id" = "rem_node_friends"."friend_id" where "custom"."id" = "rem_node_friends"."node_id") as "friends_count" from "custom"`,
 			sql,
 		)
 		assert.Empty(t, bindings)
@@ -594,7 +594,7 @@ func TestRemediation_CompileAggregateSubqueryRespectsFromTable(t *testing.T) {
 		require.NoError(t, err)
 		normalized := remReservedAliasRe.ReplaceAllString(sql, "laravel_reserved_N")
 		assert.Equal(t,
-			`select "rem_posts".*, (select count(*) from "rem_posts" as "laravel_reserved_N" where "rem_users"."id" = "laravel_reserved_N"."user_id" and "laravel_reserved_N"."deleted_at" is null) as "posts_s_d_count" from "rem_posts"`,
+			`select "rem_posts".*, (select count(*) from "rem_posts" as "laravel_reserved_N" where "rem_posts"."id" = "laravel_reserved_N"."user_id" and "laravel_reserved_N"."deleted_at" is null) as "posts_s_d_count" from "rem_posts"`,
 			normalized,
 		)
 		assert.Empty(t, bindings)
@@ -609,7 +609,7 @@ func TestRemediation_AggregateSubqueryPreservesExplicitSelectStar(t *testing.T) 
 	t.Run("WithCount callback explicit Select(*)", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).WithCount(contractsorm.RelationCount{
 			Name: "PostsSD",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.Select("*")
 			},
 		}).(*OrmBuilder)
@@ -624,7 +624,7 @@ func TestRemediation_AggregateSubqueryPreservesExplicitSelectStar(t *testing.T) 
 	})
 
 	t.Run("WithMax callback explicit Select(*)", func(t *testing.T) {
-		q := newRelQueryWith(t, &remUser{}).WithMax("Posts", "id", func(rel contractsorm.Query) contractsorm.Query {
+		q := newRelQueryWith(t, &remUser{}).WithMax("Posts", "id", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return rel.Select("*")
 		}).(*OrmBuilder)
 
@@ -652,7 +652,7 @@ func TestRemediation_AggregateSubqueryPreservesExplicitSelectStar(t *testing.T) 
 	t.Run("WithCount callback appending SelectRaw clamps back to seeded count(*) and clears bindings", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).WithCount(contractsorm.RelationCount{
 			Name: "Posts",
-			Callback: func(rel contractsorm.Query) contractsorm.Query {
+			Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return rel.SelectRaw("? as extra", "drop_me")
 			},
 		}).(*OrmBuilder)
@@ -729,7 +729,7 @@ func TestRemediation_CountComputesColumnsAfterMountedScopes(t *testing.T) {
 	t.Run("ToSql.Count with Select plus mounted scope WithCount emits count(*)", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).
 			Select("email").
-			ApplyScope("wc", func(s contractsorm.Query) contractsorm.Query {
+			ApplyScope("wc", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.WithCount("Posts")
 			}).(*OrmBuilder)
 
@@ -742,7 +742,7 @@ func TestRemediation_CountComputesColumnsAfterMountedScopes(t *testing.T) {
 	t.Run("compileAggregate(count, nil) used by OrmBuilder.Count emits count(*) when scope adds WithCount", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).
 			Select("email").
-			ApplyScope("wc", func(s contractsorm.Query) contractsorm.Query {
+			ApplyScope("wc", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.WithCount("Posts")
 			}).(*OrmBuilder)
 
@@ -754,7 +754,7 @@ func TestRemediation_CountComputesColumnsAfterMountedScopes(t *testing.T) {
 
 	t.Run("ToSql.Count with mounted scope selecting a single column counts that column", func(t *testing.T) {
 		q := newRelQueryWith(t, &remUser{}).
-			ApplyScope("sel", func(s contractsorm.Query) contractsorm.Query {
+			ApplyScope("sel", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return s.Select("email")
 			}).(*OrmBuilder)
 
@@ -793,11 +793,11 @@ func TestRemediation_WithCountAndWithExistsDedupAndEmptyNames(t *testing.T) {
 		qLastWins := newRelQueryWith(t, &remUser{}).WithCount(
 			contractsorm.RelationCount{
 				Name:     "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query { return rel.Where("id", ">", 1) },
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery { return rel.Where("id", ">", 1) },
 			},
 			contractsorm.RelationCount{
 				Name:     "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query { return rel.Where("id", ">", 2) },
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery { return rel.Where("id", ">", 2) },
 			},
 		).(*OrmBuilder)
 		sqlLastWins, bindsLastWins, err := qLastWins.compileSelect()
@@ -811,7 +811,7 @@ func TestRemediation_WithCountAndWithExistsDedupAndEmptyNames(t *testing.T) {
 		qBareAfterCb := newRelQueryWith(t, &remUser{}).WithCount(
 			contractsorm.RelationCount{
 				Name:     "Posts",
-				Callback: func(rel contractsorm.Query) contractsorm.Query { return rel.Where("id", ">", 5) },
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery { return rel.Where("id", ">", 5) },
 			},
 			"Posts",
 		).(*OrmBuilder)
@@ -827,12 +827,12 @@ func TestRemediation_WithCountAndWithExistsDedupAndEmptyNames(t *testing.T) {
 			contractsorm.RelationCount{
 				Name:     "Posts",
 				Alias:    "a_count",
-				Callback: func(rel contractsorm.Query) contractsorm.Query { return rel.Where("id", 1) },
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery { return rel.Where("id", 1) },
 			},
 			contractsorm.RelationCount{
 				Name:     "Posts",
 				Alias:    "b_count",
-				Callback: func(rel contractsorm.Query) contractsorm.Query { return rel.Where("id", 2) },
+				Callback: func(rel contractsorm.EngineQuery) contractsorm.EngineQuery { return rel.Where("id", 2) },
 			},
 		).(*OrmBuilder)
 		sqlAliased, bindsAliased, err := qAliased.compileSelect()

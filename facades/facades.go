@@ -122,8 +122,8 @@ func Notification() notification.Manager {
 	return App().MakeNotification()
 }
 
-func Orm() orm.Orm {
-	return App().MakeOrm()
+func Orm() *orm.Orm {
+	return orm.Wrap(App().MakeOrm())
 }
 
 func Process() process.Process {

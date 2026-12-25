@@ -44,7 +44,7 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 		return r.guardedRelation(base.err(), parent, relation)
 	}
 
-	var built contractsorm.Query
+	var built contractsorm.EngineQuery
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany:
 		built = base.newHasOneOrManyQuery(parent, desc)
@@ -68,19 +68,22 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 	if desc.OnQuery != nil {
 		built = desc.OnQuery(built)
 	}
-	if b, ok := built.(*OrmBuilder); ok && b.oneOfMany() != nil {
+	if b, ok := ormBuilderOf(built); ok && b.oneOfMany() != nil {
 		if err := b.applyOneOfManyToReadPath(b, parent, desc); err != nil {
 			return r.guardedRelation(err, parent, relation)
 		}
 	}
 	if desc.Inverse != "" {
-		if b, ok := built.(*OrmBuilder); ok {
+		if b, ok := ormBuilderOf(built); ok {
 			b.installInverseChaperone(desc.Inverse, reflect.ValueOf(parent).Elem())
 		}
 	}
 
-	builder, ok := built.(*OrmBuilder)
+	builder, ok := ormBuilderOf(built)
 	if !ok {
+		if err := builderErrOf(built); err != nil {
+			return r.guardedRelation(err, parent, relation)
+		}
 		// A relation scope that returned a foreign Query implementation cannot be projected into
 		// the relation object; surface it as a guarded handle instead of mis-typing the wrap.
 		return r.guardedRelation(errors.OrmRelationUnsupported.Args(relation, fmt.Sprintf("%T", built), "relation scope returned a non-builder query"), parent, relation)
@@ -229,7 +232,7 @@ func (r *OrmBuilder) throughJoinFragment(desc *relationDescriptor) string {
 // <related>.<fk> is not null. Mirrors HasOneOrMany::addConstraints: the foreign key is qualified
 // and a null key never matches (oracle, sqlite: `select * from "rel_books" where
 // "rel_books"."user_id" = ? and "rel_books"."user_id" is not null`).
-func (r *OrmBuilder) newHasOneOrManyQuery(parent any, desc *relationDescriptor) contractsorm.Query {
+func (r *OrmBuilder) newHasOneOrManyQuery(parent any, desc *relationDescriptor) contractsorm.EngineQuery {
 	if len(desc.References) == 0 {
 		return r.guardedQuery(errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no references"))
 	}
@@ -248,7 +251,7 @@ func (r *OrmBuilder) newHasOneOrManyQuery(parent any, desc *relationDescriptor) 
 // owner key is qualified, the shape BelongsTo::addConstraints installs — oracle (illuminate/
 // database v12.55.1, sqlite, `$post->user()->toSql()`): `select * from "users" where
 // "users"."id" = ?`.
-func (r *OrmBuilder) newBelongsToQuery(parent any, desc *relationDescriptor) contractsorm.Query {
+func (r *OrmBuilder) newBelongsToQuery(parent any, desc *relationDescriptor) contractsorm.EngineQuery {
 	if len(desc.References) == 0 {
 		return r.guardedQuery(errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no references"))
 	}
@@ -264,7 +267,7 @@ func (r *OrmBuilder) newBelongsToQuery(parent any, desc *relationDescriptor) con
 // MorphOneOrMany::addConstraints: the morph type filter comes first, then the qualified foreign key
 // with its not-null guard (oracle, sqlite: `select * from "rel_logos" where "rel_logos"."logoable_type"
 // = ? and "rel_logos"."logoable_id" = ? and "rel_logos"."logoable_id" is not null`).
-func (r *OrmBuilder) newMorphOneOrManyQuery(parent any, desc *relationDescriptor) contractsorm.Query {
+func (r *OrmBuilder) newMorphOneOrManyQuery(parent any, desc *relationDescriptor) contractsorm.EngineQuery {
 	if len(desc.References) == 0 {
 		return r.guardedQuery(errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, "no references"))
 	}
@@ -286,7 +289,7 @@ func (r *OrmBuilder) newMorphOneOrManyQuery(parent any, desc *relationDescriptor
 // If the parent's *_type is empty, the returned builder yields no rows through the guaranteed-false
 // `1 = 0` WHERE — the read still executes that one statement. An unregistered type is a guarded
 // builder reporting OrmMorphTypeUnknown before any statement runs.
-func (r *OrmBuilder) newMorphToQuery(parent any, desc *relationDescriptor) contractsorm.Query {
+func (r *OrmBuilder) newMorphToQuery(parent any, desc *relationDescriptor) contractsorm.EngineQuery {
 	morphType, err := readParentColumn(r, parent, desc.MorphTypeColumn)
 	if err != nil {
 		return r.guardedQuery(err)
@@ -350,7 +353,7 @@ func (r *OrmBuilder) newMorphToQuery(parent any, desc *relationDescriptor) contr
 // on a polymorphic relation and the related model's declared Pivot-struct columns after them. The
 // aliases are what the read hydrates the Pivot struct from, and what keeps the joined pivot row
 // from overwriting the related model's own columns.
-func (r *OrmBuilder) newMany2ManyQuery(parent any, desc *relationDescriptor, isMorph bool) contractsorm.Query {
+func (r *OrmBuilder) newMany2ManyQuery(parent any, desc *relationDescriptor, isMorph bool) contractsorm.EngineQuery {
 	parentVal, err := readParentColumn(r, parent, desc.PivotParentRef.PrimaryColumn)
 	if err != nil {
 		return r.guardedQuery(err)
@@ -402,7 +405,7 @@ func (r *OrmBuilder) newMany2ManyQuery(parent any, desc *relationDescriptor, isM
 //	SELECT <related>.* FROM <related>
 //	INNER JOIN <through> ON <related>.<second_key> = <through>.<second_local_key>
 //	WHERE <through>.<first_key> = parent.<local_key>
-func (r *OrmBuilder) newThroughQuery(parent any, desc *relationDescriptor) contractsorm.Query {
+func (r *OrmBuilder) newThroughQuery(parent any, desc *relationDescriptor) contractsorm.EngineQuery {
 	parentVal, err := readParentColumn(r, parent, desc.LocalKey)
 	if err != nil {
 		return r.guardedQuery(err)
@@ -433,7 +436,7 @@ func (r *OrmBuilder) newThroughQuery(parent any, desc *relationDescriptor) contr
 // own and switching onto the related model's declared connection when it does — mirroring
 // Eloquent's HasRelationships::newRelatedInstance and MorphTo::createModelByType. Subsequent
 // unqualified Where("col", v) calls default to the related table's column space.
-func (r *OrmBuilder) relatedQuery(related any) contractsorm.Query {
+func (r *OrmBuilder) relatedQuery(related any) contractsorm.EngineQuery {
 	q := r.fresh()
 	if err := r.err(); err != nil {
 		q.withError(err)
@@ -447,13 +450,20 @@ func (r *OrmBuilder) relatedQuery(related any) contractsorm.Query {
 
 // guardedQuery returns a fresh OrmBuilder that reports err from whichever terminal runs on it, without a
 // database round-trip. The error travels on the query rather than on the connection handle.
-func (r *OrmBuilder) guardedQuery(err error) contractsorm.Query {
-	return r.fresh().withError(err)
+func (r *OrmBuilder) guardedQuery(err error) contractsorm.EngineQuery {
+	q := r.fresh()
+	q.withoutEvents = r.withoutEvents
+	q.withoutTimestamps = r.withoutTimestamps
+	q.withoutTouch = r.withoutTouch
+	q.explicitConnection = r.explicitConnection
+	q.withZero = append([]string(nil), r.withZero...)
+
+	return q.withError(err)
 }
 
 // zeroRowQuery returns an OrmBuilder whose Get/First yields no rows: the WHERE evaluates to the
 // guaranteed-false `1 = 0`, so a read still executes that one statement and matches nothing.
-func (r *OrmBuilder) zeroRowQuery() contractsorm.Query {
+func (r *OrmBuilder) zeroRowQuery() contractsorm.EngineQuery {
 	q := r.fresh()
 	if err := r.err(); err != nil {
 		q.withError(err)
@@ -519,11 +529,37 @@ func ormBuilderOf(query any) (*OrmBuilder, bool) {
 	if query == nil || isTypedNil(query) {
 		return nil, false
 	}
-	if unwrapper, ok := query.(interface{ UnwrapBuilder() contractsorm.Query }); ok {
+	if unwrapper, ok := query.(interface {
+		UnwrapBuilder() contractsorm.EngineQuery
+	}); ok {
 		return ormBuilderOf(unwrapper.UnwrapBuilder())
 	}
 
 	return nil, false
+}
+
+// builderErrOf extracts a deferred BuilderErr() from non-*OrmBuilder query handles (such as
+// *errEngineQuery or *errRelationQuery wrappers) so callback and subquery errors are never
+// silently swallowed or replaced with QuerySubqueryTypeInvalid.
+func builderErrOf(query any) error {
+	if query == nil || isTypedNil(query) {
+		return nil
+	}
+	if eb, ok := query.(interface{ BuilderErr() error }); ok {
+		if err := eb.BuilderErr(); err != nil {
+			return err
+		}
+	}
+	if unwrapper, ok := query.(interface {
+		UnwrapBuilder() contractsorm.EngineQuery
+	}); ok {
+		inner := unwrapper.UnwrapBuilder()
+		if inner != nil && inner != query {
+			return builderErrOf(inner)
+		}
+	}
+
+	return nil
 }
 
 // guardedRelation wraps a guarded builder in the base-only relation object so the caller's Get /
@@ -551,10 +587,15 @@ func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, par
 	// comparisons of Is weigh against it. The other kinds carry it on the descriptor.
 	related := desc.RelatedModel
 	if related == nil && built != nil {
-		related = built.model
+		related = built.parentModel()
 	}
-	if desc.Kind == relKindMorphTo && info.MorphOwnerKey == "" && related != nil {
-		info.MorphOwnerKey = primaryKeyColumnOrDefault(related, "id")
+	if desc.Kind == relKindMorphTo {
+		if related != nil {
+			info.ResolvedMorphModel = related
+		}
+		if info.MorphOwnerKey == "" && related != nil {
+			info.MorphOwnerKey = primaryKeyColumnOrDefault(related, "id")
+		}
 	}
 	info.RelatedConnection = declaredConnectionName(related)
 	// Eloquent's newRelatedInstance hands a related instance that declares no connection the
@@ -565,7 +606,7 @@ func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, par
 		info.RelatedConnection = declaredConnectionName(parent)
 	}
 	if info.RelatedTable == "" && built != nil {
-		if table, err := tableNameFor(built.model); err == nil {
+		if table, err := tableNameFor(built.parentModel()); err == nil {
 			info.RelatedTable = table
 		}
 	}
@@ -573,7 +614,7 @@ func relationInfoFromDescriptor(desc *relationDescriptor, built *OrmBuilder, par
 	return info
 }
 
-func (r *OrmBuilder) ConfigurePivotRead(accessor string, columns []string) contractsorm.Query {
+func (r *OrmBuilder) ConfigurePivotRead(accessor string, columns []string) contractsorm.EngineQuery {
 	config := r.pivotRead()
 	if config == nil {
 		return r
@@ -585,8 +626,8 @@ func (r *OrmBuilder) ConfigurePivotRead(accessor string, columns []string) contr
 	}
 
 	var plan *pivotHydrationPlan
-	if r.model != nil {
-		resolved, err := preparePivotHydrationFor(r.model, field)
+	if parentModel := r.parentModel(); parentModel != nil {
+		resolved, err := preparePivotHydrationFor(parentModel, field)
 		if err != nil {
 			return r.guardedQuery(err)
 		}
@@ -610,10 +651,28 @@ func relationHooks(built *OrmBuilder, desc *relationDescriptor) relations.Hooks 
 		relatedModel = desc.RelatedModel
 	}
 	if relatedModel == nil && built != nil {
-		relatedModel = built.model
+		relatedModel = built.parentModel()
 	}
 
 	return relations.Hooks{
+		RebindHooks: func(next relations.Builder) relations.Hooks {
+			if b, ok := next.(*OrmBuilder); ok {
+				return relationHooks(b, desc)
+			}
+			return relations.Hooks{}
+		},
+		BuilderError: func() error {
+			if built == nil {
+				return nil
+			}
+			return built.err()
+		},
+		GuardedRelation: func(err error, parent any, name string) contractsorm.RelationQuery {
+			if built == nil {
+				return nil
+			}
+			return built.guardedRelation(err, parent, name)
+		},
 		ReadColumn: func(model any, column string) (any, error) {
 			return readParentColumn(built, model, column)
 		},
@@ -628,7 +687,7 @@ func relationHooks(built *OrmBuilder, desc *relationDescriptor) relations.Hooks 
 
 			return table
 		},
-		FirstRow: func(query contractsorm.Query, dest any) (bool, error) {
+		FirstRow: func(query contractsorm.EngineQuery, dest any) (bool, error) {
 			return firstFoundOn(query, dest)
 		},
 		BuildDefault: func(value any, parent any) (any, bool, error) {
@@ -701,8 +760,34 @@ func declaredConnectionName(model any) string {
 		return ""
 	}
 
-	if connectionModel, ok := model.(contractsorm.ModelWithConnection); ok {
-		return connectionModel.Connection()
+	rv := reflect.ValueOf(model)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			break
+		}
+		rv = rv.Elem()
+	}
+
+	if rv.IsValid() && rv.Kind() == reflect.Struct {
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(rv)
+		if cm, ok := ptr.Interface().(contractsorm.ModelWithConnection); ok {
+			return cm.Connection()
+		}
+		return ""
+	}
+
+	// For slices/arrays (including nil slices like `var products []Product`) or typed-nil struct
+	// pointers (`(*Product)(nil)`), resolve the underlying struct element type and inspect a zero
+	// pointer instance so value-receiver panics on nil pointers are avoided.
+	elemType := reflect.TypeOf(model)
+	for elemType != nil && (elemType.Kind() == reflect.Pointer || elemType.Kind() == reflect.Slice || elemType.Kind() == reflect.Array) {
+		elemType = elemType.Elem()
+	}
+	if elemType != nil && elemType.Kind() == reflect.Struct {
+		if cm, ok := reflect.New(elemType).Interface().(contractsorm.ModelWithConnection); ok {
+			return cm.Connection()
+		}
 	}
 
 	return ""

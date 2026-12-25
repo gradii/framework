@@ -450,7 +450,7 @@ func newChunkScopedQuery(t *testing.T) (*OrmBuilder, *chunkStubDriver) {
 	query := newDialectQuery(context.Background(), nil, contractsdatabase.Config{Driver: "mysql"}, sqlDB, nil, nil, nil, nil, nil, mysqlTestComponents())
 	query.model = &chunkScopedUser{}
 
-	return query.ApplyScope("PlainEmail", func(query contractsorm.Query) contractsorm.Query {
+	return query.ApplyScope("PlainEmail", func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.Where("email", "plain")
 	}).(*OrmBuilder), stub
 }

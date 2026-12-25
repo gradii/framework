@@ -350,6 +350,10 @@ var (
 	OrmPivotRestorationIDInvalid       = New("pivot restoration id %q does not carry the four-segment foreignKey:value:relatedKey:value shape")
 	OrmMorphPivotRestorationIDInvalid  = New("morph pivot restoration id %q does not carry the six-segment foreignKey:value:relatedKey:value:morphType:morphClass shape")
 	OrmUniqueConstraintViolation       = New("unique constraint violation: %v")
+	OrmQueryTypeMustBeStruct           = New("orm generic type parameter must be a model struct, got %s")
+	OrmRelationKindMismatch            = New("relation %q on model %s has kind %q, expected %q")
+	OrmRelationModelMismatch           = New("relation %q on model %s targets %s, got generic type %s")
+	OrmInstanceNotInitialized          = New("orm instance is not initialized")
 
 	PackageConfigKeyExists          = New("config key '%s' already exists,using ReplaceConfig instead if you want to update it")
 	PackageFacadeNotFound           = New("facade %s not found")

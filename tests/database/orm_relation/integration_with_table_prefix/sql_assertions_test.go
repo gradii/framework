@@ -12,14 +12,9 @@ import (
 	"github.com/gradii/framework/support/carbon"
 )
 
-func enablePrefixQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
-	t.Helper()
-
+func enablePrefixQueryLog(tx *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, tx.WithContext(ctx)
 }
 
 type sqlAssertPrefixUser struct {
@@ -101,32 +96,32 @@ func assertNoDoublePrefix(t *testing.T, logs []databasedb.QueryLog) {
 }
 
 func TestIntegrationWithTablePrefixSQL_CreateUpdateDeleteSinglePrefix(t *testing.T) {
-	query := newPrefixedRelationQuery(t)
-	integrationWithTablePrefixSchema(t, query)
+	tx := newPrefixedRelationQuery(t)
+	integrationWithTablePrefixSchema(t, tx)
 
 	frozen := carbon.Parse("2024-05-01 12:00:00")
 	carbon.SetTestNow(frozen)
 	t.Cleanup(func() { carbon.ClearTestNow() })
 
-	ctx, logged := enablePrefixQueryLog(t, query)
+	ctx, logged := enablePrefixQueryLog(tx)
 
 	user := sqlAssertPrefixUser{Email: "taylor@laravel.com"}
-	require.NoError(t, cloneRelationQuery(t, logged).Create(&user))
+	require.NoError(t, logged.Query[sqlAssertPrefixUser]().Create(&user))
 	require.Equal(t, uint(1), user.ID)
 
 	post := sqlAssertPrefixPost{UserID: user.ID, Name: "First Post"}
-	require.NoError(t, cloneRelationQuery(t, logged).Create(&post))
+	require.NoError(t, logged.Query[sqlAssertPrefixPost]().Create(&post))
 	require.Equal(t, uint(1), post.ID)
 
 	later := carbon.Parse("2024-05-02 15:00:00")
 	carbon.SetTestNow(later)
 
-	_, err := cloneRelationQuery(t, logged).Model(&sqlAssertPrefixUser{}).
+	_, err := logged.Query[sqlAssertPrefixUser]().
 		Where("users.id", user.ID).
 		Update("email", "otwell@laravel.com")
 	require.NoError(t, err)
 
-	_, err = cloneRelationQuery(t, logged).Model(&sqlAssertPrefixPost{}).
+	_, err = logged.Query[sqlAssertPrefixPost]().
 		Where("posts.id", post.ID).
 		Delete()
 	require.NoError(t, err)
@@ -154,37 +149,37 @@ func TestIntegrationWithTablePrefixSQL_CreateUpdateDeleteSinglePrefix(t *testing
 }
 
 func TestIntegrationWithTablePrefixSQL_PivotThroughJoinsWhereHasAndWithCount(t *testing.T) {
-	query := newPrefixedRelationQuery(t)
-	integrationWithTablePrefixSchema(t, query)
-	runRelationSchema(t, query,
+	tx := newPrefixedRelationQuery(t)
+	integrationWithTablePrefixSchema(t, tx)
+	runRelationSchema(t, tx,
 		`create table "prefix_countries" ("id" integer primary key autoincrement not null, "name" varchar not null)`,
 		`create table "prefix_authors" ("id" integer primary key autoincrement not null, "country_id" integer not null, "email" varchar not null)`,
 	)
 
 	u1 := sqlAssertPrefixUser{Email: "u1@example.com"}
 	u2 := sqlAssertPrefixUser{Email: "u2@example.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&u1))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&u2))
+	require.NoError(t, tx.Query[sqlAssertPrefixUser]().Create(&u1))
+	require.NoError(t, tx.Query[sqlAssertPrefixUser]().Create(&u2))
 
 	p1 := sqlAssertPrefixPost{UserID: u1.ID, Name: "Prefixed Post"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&p1))
+	require.NoError(t, tx.Query[sqlAssertPrefixPost]().Create(&p1))
 
-	require.NoError(t, cloneRelationQuery(t, query).Table("friends").Create(map[string]any{
+	require.NoError(t, cloneEngineQuery(t, tx).Table("friends").Create(map[string]any{
 		"user_id":   u1.ID,
 		"friend_id": u2.ID,
 	}))
 
 	country := sqlAssertPrefixCountry{Name: "USA"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&country))
+	require.NoError(t, tx.Query[sqlAssertPrefixCountry]().Create(&country))
 	author := sqlAssertPrefixAuthor{CountryID: country.ID, Email: "u1@example.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&author))
+	require.NoError(t, tx.Query[sqlAssertPrefixAuthor]().Create(&author))
 
 	// 1. WhereHas + WithCount on prefixed tables (preview + execution).
-	whereHasWithCount := cloneRelationQuery(t, query).Model(&sqlAssertPrefixUser{}).
+	whereHasWithCount := tx.Query[sqlAssertPrefixUser]().
 		WithCount("Posts").
-		WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
-			return q.Where("posts.name", "Prefixed Post")
-		}).
+		WhereHasRel[sqlAssertPrefixPost]("Posts", func(q contractsorm.Query[sqlAssertPrefixPost]) contractsorm.Query[sqlAssertPrefixPost] {
+		return q.Where("posts.name", "Prefixed Post")
+	}).
 		OrderBy("users.id")
 
 	expectedWhereHasToSQL := `select "prefix_users".*, ` +
@@ -192,18 +187,18 @@ func TestIntegrationWithTablePrefixSQL_PivotThroughJoinsWhereHasAndWithCount(t *
 		`from "prefix_users" where exists (` +
 		`select * from "prefix_posts" where "prefix_users"."id" = "prefix_posts"."user_id" and "prefix_posts"."name" = ?` +
 		`) order by "prefix_users"."id" asc`
-	assert.Equal(t, expectedWhereHasToSQL, whereHasWithCount.ToSql().Get(&[]sqlAssertPrefixUser{}))
+	assert.Equal(t, expectedWhereHasToSQL, whereHasWithCount.ToSql().Get())
 
-	ctx1, logged1 := enablePrefixQueryLog(t, query)
-	var users []sqlAssertPrefixUser
-	require.NoError(t, logged1.Model(&sqlAssertPrefixUser{}).
+	ctx1, logged1 := enablePrefixQueryLog(tx)
+	users, err := logged1.Query[sqlAssertPrefixUser]().
 		WithCount("Posts").
-		WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
-			return q.Where("posts.name", "Prefixed Post")
-		}).
+		WhereHasRel[sqlAssertPrefixPost]("Posts", func(q contractsorm.Query[sqlAssertPrefixPost]) contractsorm.Query[sqlAssertPrefixPost] {
+		return q.Where("posts.name", "Prefixed Post")
+	}).
 		With("Friends").
 		OrderBy("users.id").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, users, 1)
 	require.NotNil(t, users[0].PostsCount)
@@ -224,9 +219,9 @@ func TestIntegrationWithTablePrefixSQL_PivotThroughJoinsWhereHasAndWithCount(t *
 	)
 
 	// 2. HasManyThrough across prefixed tables (`prefix_countries` -> `prefix_authors` -> `prefix_posts`).
-	ctx2, logged2 := enablePrefixQueryLog(t, query)
-	var countries []sqlAssertPrefixCountry
-	require.NoError(t, logged2.Model(&sqlAssertPrefixCountry{}).With("Posts").Get(&countries))
+	ctx2, logged2 := enablePrefixQueryLog(tx)
+	countries, err := logged2.Query[sqlAssertPrefixCountry]().With("Posts").Get()
+	require.NoError(t, err)
 	require.Len(t, countries, 1)
 	require.Len(t, countries[0].Posts, 1)
 	assert.Equal(t, "Prefixed Post", countries[0].Posts[0].Name)

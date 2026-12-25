@@ -1,5 +1,6 @@
 // Package orm_transactions ports fedaco's transaction-with-models and database-transactions-manager
-// suites onto Goravel's ORM and DB facades, running against real file-backed SQLite databases.
+// suites onto Goravel's Go 1.27 generic ORM and DB facades, running against real file-backed SQLite
+// databases.
 package orm_transactions
 
 import (
@@ -42,9 +43,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// newTransactionHarness opens a fresh file-backed SQLite database and returns both an Orm facade
-// and a DB facade sharing the same connection configuration.
-func newTransactionHarness(t *testing.T) (contractsorm.Orm, contractsdb.DB) {
+// newTransactionHarness opens a fresh file-backed SQLite database and returns both a Go 1.27
+// *contractsorm.Orm handle and a DB facade sharing the same connection configuration.
+func newTransactionHarness(t *testing.T) (*contractsorm.Orm, contractsdb.DB) {
 	t.Helper()
 
 	ormInstance, dbInstance, _, _ := newMultiConnectionHarnessWithCount(t, 1)
@@ -52,15 +53,15 @@ func newTransactionHarness(t *testing.T) (contractsorm.Orm, contractsdb.DB) {
 }
 
 // newMultiConnectionTransactionHarness opens two separate file-backed SQLite databases (conn1.db
-// and conn2.db under t.TempDir()) and returns an Orm facade, a DB facade, and the two connection
-// names (conn1, conn2).
-func newMultiConnectionTransactionHarness(t *testing.T) (contractsorm.Orm, contractsdb.DB, string, string) {
+// and conn2.db under t.TempDir()) and returns a *contractsorm.Orm handle, a DB facade, and the two
+// connection names (conn1, conn2).
+func newMultiConnectionTransactionHarness(t *testing.T) (*contractsorm.Orm, contractsdb.DB, string, string) {
 	t.Helper()
 
 	return newMultiConnectionHarnessWithCount(t, 2)
 }
 
-func newMultiConnectionHarnessWithCount(t *testing.T, count int) (contractsorm.Orm, contractsdb.DB, string, string) {
+func newMultiConnectionHarnessWithCount(t *testing.T, count int) (*contractsorm.Orm, contractsdb.DB, string, string) {
 	t.Helper()
 	require.NotNil(t, txOrmFactory, "txOrmFactory must be initialized by TestMain")
 
@@ -98,8 +99,10 @@ func newMultiConnectionHarnessWithCount(t *testing.T, count int) (contractsorm.O
 
 	rawOrm, err := txOrmFactory(app)
 	require.NoError(t, err)
-	ormInstance, ok := rawOrm.(contractsorm.Orm)
+	engine, ok := rawOrm.(contractsorm.Engine)
 	require.True(t, ok)
+	ormInstance := contractsorm.Wrap(engine)
+	require.NotNil(t, ormInstance)
 
 	// Touch secondary connections up front so cleanup purges every pool this test opened.
 	for _, name := range connNames[1:] {
@@ -121,11 +124,11 @@ func newMultiConnectionHarnessWithCount(t *testing.T, count int) (contractsorm.O
 	return ormInstance, dbInstance, connNames[0], secondConn
 }
 
-func runTransactionSchema(t *testing.T, query contractsorm.Query, statements ...string) {
+func runTransactionSchema(t *testing.T, ormInstance *contractsorm.Orm, statements ...string) {
 	t.Helper()
 
 	for _, statement := range statements {
-		_, err := query.Exec(statement)
+		_, err := ormInstance.Engine().NewQuery().Exec(statement)
 		require.NoError(t, err, statement)
 	}
 }
@@ -139,15 +142,16 @@ func (txSmokeUser) TableName() string { return "users" }
 
 func TestTransactionHarnessSmoke(t *testing.T) {
 	ormInstance, _ := newTransactionHarness(t)
-	runTransactionSchema(t, ormInstance.Query(),
+	runTransactionSchema(t, ormInstance,
 		`create table users (id integer primary key autoincrement, name text not null)`,
 	)
 
 	user := txSmokeUser{Name: "Alice"}
-	require.NoError(t, ormInstance.Query().Create(&user))
+	require.NoError(t, ormInstance.Query[txSmokeUser]().Create(&user))
 	require.NotZero(t, user.ID)
 
-	var reloaded txSmokeUser
-	require.NoError(t, ormInstance.Query().Where("id", user.ID).First(&reloaded))
+	reloaded, err := ormInstance.Query[txSmokeUser]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, "Alice", reloaded.Name)
 }

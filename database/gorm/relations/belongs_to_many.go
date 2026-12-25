@@ -44,9 +44,9 @@ type belongsToManyRelationQuery struct {
 	// fresh pivot-table query in exact bucket order, mirroring InteractsWithPivotTable::newPivotQuery's
 	// replay of $pivotWheres -> $pivotWhereIns -> $pivotWhereNulls before appending the parent key
 	// (and morph type) predicates. WherePivot*Between and OrderByPivot do not record into any bucket.
-	pivotWheres     []func(contractsorm.Query) contractsorm.Query
-	pivotWhereIns   []func(contractsorm.Query) contractsorm.Query
-	pivotWhereNulls []func(contractsorm.Query) contractsorm.Query
+	pivotWheres     []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotWhereIns   []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotWhereNulls []func(contractsorm.EngineQuery) contractsorm.EngineQuery
 }
 
 // PivotValue is one recorded "pivot column = value" pair — the Go form of a BelongsToMany::
@@ -100,7 +100,22 @@ func (m *belongsToManyRelationQuery) FindSole(id any, dest any) error {
 // the First reading. Oracle (v12.55.1, executed): `... and "name" = ? limit 1`; a miss returns
 // null.
 func (m *belongsToManyRelationQuery) FirstWhere(dest any, column any, args ...any) error {
-	return m.Builder.Where(column, args...).First(dest)
+	_, err := m.FirstWhereFound(dest, column, args...)
+
+	return err
+}
+
+func (m *belongsToManyRelationQuery) FirstWhereFound(dest any, column any, args ...any) (bool, error) {
+	next := m.Builder.Where(column, args...)
+	if m.hooks.FirstRow != nil {
+		return m.hooks.FirstRow(next, dest)
+	}
+	if finder, ok := next.(interface{ FirstFound(dest any) (bool, error) }); ok {
+		return finder.FirstFound(dest)
+	}
+	err := next.First(dest)
+
+	return err == nil, err
 }
 
 // FirstOrNew returns the first related row matching attributes, or a new instance carrying
@@ -333,15 +348,15 @@ func (m *belongsToManyRelationQuery) pivotParentKey() (any, error) {
 	return m.Builder.ColumnValue(m.parent, m.info.PivotParentRef.PrimaryColumn)
 }
 
-func (m *belongsToManyRelationQuery) recordPivotWhere(clause func(contractsorm.Query) contractsorm.Query) {
+func (m *belongsToManyRelationQuery) recordPivotWhere(clause func(contractsorm.EngineQuery) contractsorm.EngineQuery) {
 	m.pivotWheres = append(m.pivotWheres[:len(m.pivotWheres):len(m.pivotWheres)], clause)
 }
 
-func (m *belongsToManyRelationQuery) recordPivotWhereIn(clause func(contractsorm.Query) contractsorm.Query) {
+func (m *belongsToManyRelationQuery) recordPivotWhereIn(clause func(contractsorm.EngineQuery) contractsorm.EngineQuery) {
 	m.pivotWhereIns = append(m.pivotWhereIns[:len(m.pivotWhereIns):len(m.pivotWhereIns)], clause)
 }
 
-func (m *belongsToManyRelationQuery) recordPivotWhereNull(clause func(contractsorm.Query) contractsorm.Query) {
+func (m *belongsToManyRelationQuery) recordPivotWhereNull(clause func(contractsorm.EngineQuery) contractsorm.EngineQuery) {
 	m.pivotWhereNulls = append(m.pivotWhereNulls[:len(m.pivotWhereNulls):len(m.pivotWhereNulls)], clause)
 }
 
@@ -349,14 +364,14 @@ func (m *belongsToManyRelationQuery) recordPivotWhereNull(clause func(contractso
 // without adding a table qualifier, matching InteractsWithPivotTable::newPivotQuery's bucketed
 // replay ($pivotWheres -> $pivotWhereIns -> $pivotWhereNulls) onto newPivotStatement().
 type barePivotQuery struct {
-	pivotWheres     []func(contractsorm.Query) contractsorm.Query
-	pivotWhereIns   []func(contractsorm.Query) contractsorm.Query
-	pivotWhereNulls []func(contractsorm.Query) contractsorm.Query
+	pivotWheres     []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotWhereIns   []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotWhereNulls []func(contractsorm.EngineQuery) contractsorm.EngineQuery
 }
 
 func (p *barePivotQuery) Where(column string, args ...any) contractsorm.PivotQuery {
 	copiedArgs := append([]any(nil), args...)
-	p.pivotWheres = append(p.pivotWheres, func(q contractsorm.Query) contractsorm.Query {
+	p.pivotWheres = append(p.pivotWheres, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Where(column, copiedArgs...)
 	})
 
@@ -364,7 +379,7 @@ func (p *barePivotQuery) Where(column string, args ...any) contractsorm.PivotQue
 }
 
 func (p *barePivotQuery) WhereIn(column string, values any) contractsorm.PivotQuery {
-	p.pivotWhereIns = append(p.pivotWhereIns, func(q contractsorm.Query) contractsorm.Query {
+	p.pivotWhereIns = append(p.pivotWhereIns, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereIn(column, values)
 	})
 
@@ -372,7 +387,7 @@ func (p *barePivotQuery) WhereIn(column string, values any) contractsorm.PivotQu
 }
 
 func (p *barePivotQuery) WhereNotIn(column string, values any) contractsorm.PivotQuery {
-	p.pivotWhereIns = append(p.pivotWhereIns, func(q contractsorm.Query) contractsorm.Query {
+	p.pivotWhereIns = append(p.pivotWhereIns, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereNotIn(column, values)
 	})
 
@@ -380,7 +395,7 @@ func (p *barePivotQuery) WhereNotIn(column string, values any) contractsorm.Pivo
 }
 
 func (p *barePivotQuery) WhereNull(column string) contractsorm.PivotQuery {
-	p.pivotWhereNulls = append(p.pivotWhereNulls, func(q contractsorm.Query) contractsorm.Query {
+	p.pivotWhereNulls = append(p.pivotWhereNulls, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereNull(column)
 	})
 
@@ -388,7 +403,7 @@ func (p *barePivotQuery) WhereNull(column string) contractsorm.PivotQuery {
 }
 
 func (p *barePivotQuery) WhereNotNull(column string) contractsorm.PivotQuery {
-	p.pivotWhereNulls = append(p.pivotWhereNulls, func(q contractsorm.Query) contractsorm.Query {
+	p.pivotWhereNulls = append(p.pivotWhereNulls, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereNotNull(column)
 	})
 
@@ -439,7 +454,7 @@ func (p *barePivotQuery) WhereNotNull(column string) contractsorm.PivotQuery {
 // limit 2` with groupLimit NULL.
 
 // Take is the alias of Limit — BelongsToMany::take (BelongsToMany.php:1492).
-func (m *belongsToManyRelationQuery) Take(value int) contractsorm.Query {
+func (m *belongsToManyRelationQuery) Take(value int) contractsorm.EngineQuery {
 	return m.Limit(value)
 }
 
@@ -448,7 +463,7 @@ func (m *belongsToManyRelationQuery) Take(value int) contractsorm.Query {
 // (the aliased pivot column on the legacy MySQL rewrite, pinned on the real MySQL grammar given a
 // 5.7.44 server version: tests/database/gorm/dialect_shapes_test.go, oracle /tmp/r15bd/legacy.php
 // E1). The relation object is returned, as Laravel's `return $this`.
-func (m *belongsToManyRelationQuery) Limit(value int) contractsorm.Query {
+func (m *belongsToManyRelationQuery) Limit(value int) contractsorm.EngineQuery {
 	if m.parentExists() {
 		m.rebuild(m.Builder.Limit(value))
 	} else {
@@ -542,7 +557,7 @@ func rawPivotColumn(column any) any {
 func (m *belongsToManyRelationQuery) WherePivot(column any, args ...any) contractsorm.BelongsToManyRelation {
 	rawCol := rawPivotColumn(column)
 	copiedArgs := append([]any(nil), args...)
-	m.recordPivotWhere(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhere(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Where(rawCol, copiedArgs...)
 	})
 	m.rebuild(m.Builder.Where(m.pivotColumn(column), args...))
@@ -553,7 +568,7 @@ func (m *belongsToManyRelationQuery) WherePivot(column any, args ...any) contrac
 func (m *belongsToManyRelationQuery) OrWherePivot(column any, args ...any) contractsorm.BelongsToManyRelation {
 	rawCol := rawPivotColumn(column)
 	copiedArgs := append([]any(nil), args...)
-	m.recordPivotWhere(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhere(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OrWhere(rawCol, copiedArgs...)
 	})
 	m.rebuild(m.Builder.OrWhere(m.pivotColumn(column), args...))
@@ -563,7 +578,7 @@ func (m *belongsToManyRelationQuery) OrWherePivot(column any, args ...any) contr
 
 func (m *belongsToManyRelationQuery) WherePivotIn(column any, values any) contractsorm.BelongsToManyRelation {
 	rawCol := rawPivotColumn(column)
-	m.recordPivotWhereIn(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereIn(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereIn(rawCol, values)
 	})
 	m.rebuild(m.Builder.WhereIn(m.pivotColumn(column), values))
@@ -573,7 +588,7 @@ func (m *belongsToManyRelationQuery) WherePivotIn(column any, values any) contra
 
 func (m *belongsToManyRelationQuery) WherePivotNotIn(column any, values any) contractsorm.BelongsToManyRelation {
 	rawCol := rawPivotColumn(column)
-	m.recordPivotWhereIn(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereIn(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereNotIn(rawCol, values)
 	})
 	m.rebuild(m.Builder.WhereNotIn(m.pivotColumn(column), values))
@@ -583,7 +598,7 @@ func (m *belongsToManyRelationQuery) WherePivotNotIn(column any, values any) con
 
 func (m *belongsToManyRelationQuery) OrWherePivotIn(column any, values any) contractsorm.BelongsToManyRelation {
 	rawCol := rawPivotColumn(column)
-	m.recordPivotWhereIn(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereIn(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OrWhereIn(rawCol, values)
 	})
 	m.rebuild(m.Builder.OrWhereIn(m.pivotColumn(column), values))
@@ -593,7 +608,7 @@ func (m *belongsToManyRelationQuery) OrWherePivotIn(column any, values any) cont
 
 func (m *belongsToManyRelationQuery) OrWherePivotNotIn(column any, values any) contractsorm.BelongsToManyRelation {
 	rawCol := rawPivotColumn(column)
-	m.recordPivotWhereIn(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereIn(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OrWhereNotIn(rawCol, values)
 	})
 	m.rebuild(m.Builder.OrWhereNotIn(m.pivotColumn(column), values))
@@ -604,7 +619,7 @@ func (m *belongsToManyRelationQuery) OrWherePivotNotIn(column any, values any) c
 func (m *belongsToManyRelationQuery) WherePivotNull(column any) contractsorm.BelongsToManyRelation {
 	if querybuilder.IsExpression(column) {
 		rawSQL := querybuilder.ExpressionValue(column) + " is null"
-		m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
+		m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WhereRaw(rawSQL)
 		})
 		m.rebuild(m.Builder.WhereRaw(rawSQL))
@@ -613,7 +628,7 @@ func (m *belongsToManyRelationQuery) WherePivotNull(column any) contractsorm.Bel
 	}
 
 	rawCol := fmt.Sprint(column)
-	m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereNull(rawCol)
 	})
 	m.rebuild(m.Builder.WhereNull(m.pivotQualified(column)))
@@ -624,7 +639,7 @@ func (m *belongsToManyRelationQuery) WherePivotNull(column any) contractsorm.Bel
 func (m *belongsToManyRelationQuery) WherePivotNotNull(column any) contractsorm.BelongsToManyRelation {
 	if querybuilder.IsExpression(column) {
 		rawSQL := querybuilder.ExpressionValue(column) + " is not null"
-		m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
+		m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.WhereRaw(rawSQL)
 		})
 		m.rebuild(m.Builder.WhereRaw(rawSQL))
@@ -633,7 +648,7 @@ func (m *belongsToManyRelationQuery) WherePivotNotNull(column any) contractsorm.
 	}
 
 	rawCol := fmt.Sprint(column)
-	m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereNotNull(rawCol)
 	})
 	m.rebuild(m.Builder.WhereNotNull(m.pivotQualified(column)))
@@ -644,7 +659,7 @@ func (m *belongsToManyRelationQuery) WherePivotNotNull(column any) contractsorm.
 func (m *belongsToManyRelationQuery) OrWherePivotNull(column any) contractsorm.BelongsToManyRelation {
 	if querybuilder.IsExpression(column) {
 		rawSQL := querybuilder.ExpressionValue(column) + " is null"
-		m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
+		m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.OrWhereRaw(rawSQL)
 		})
 		m.rebuild(m.Builder.OrWhereRaw(rawSQL))
@@ -653,7 +668,7 @@ func (m *belongsToManyRelationQuery) OrWherePivotNull(column any) contractsorm.B
 	}
 
 	rawCol := fmt.Sprint(column)
-	m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OrWhereNull(rawCol)
 	})
 	m.rebuild(m.Builder.OrWhereNull(m.pivotQualified(column)))
@@ -669,7 +684,7 @@ func (m *belongsToManyRelationQuery) OrWherePivotNull(column any) contractsorm.B
 func (m *belongsToManyRelationQuery) OrWherePivotNotNull(column any) contractsorm.BelongsToManyRelation {
 	if querybuilder.IsExpression(column) {
 		rawSQL := querybuilder.ExpressionValue(column) + " is not null"
-		m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
+		m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.OrWhereRaw(rawSQL)
 		})
 		m.rebuild(m.Builder.OrWhereRaw(rawSQL))
@@ -678,13 +693,13 @@ func (m *belongsToManyRelationQuery) OrWherePivotNotNull(column any) contractsor
 	}
 
 	rawCol := fmt.Sprint(column)
-	m.recordPivotWhereNull(func(q contractsorm.Query) contractsorm.Query {
-		return q.OrWhere(func(query contractsorm.Query) contractsorm.Query {
+	m.recordPivotWhereNull(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.OrWhere(func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return query.WhereNotNull(rawCol)
 		})
 	})
 	qualified := m.pivotQualified(column)
-	m.rebuild(m.Builder.OrWhere(func(query contractsorm.Query) contractsorm.Query {
+	m.rebuild(m.Builder.OrWhere(func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.WhereNotNull(qualified)
 	}))
 
@@ -815,7 +830,7 @@ func (m *belongsToManyRelationQuery) OrderByPivot(column any, direction ...strin
 // builder without the capability (nil, a unit-test stub, a foreign driver) keeps the state on the
 // object alone, so its reads keep the declared shape.
 type pivotReadConfigurer interface {
-	ConfigurePivotRead(accessor string, columns []string) contractsorm.Query
+	ConfigurePivotRead(accessor string, columns []string) contractsorm.EngineQuery
 }
 
 // applyPivotRead pushes the leaf's accessor + column list to the wrapped builder and keeps the

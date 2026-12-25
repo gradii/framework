@@ -68,15 +68,15 @@ func (o *restoreEventObserver) Restored(contractsorm.Event) error {
 	return nil
 }
 
-func registerSoftDeleteObserver(t *testing.T, query contractsorm.Query, model any, observer contractsorm.Observer) {
+func registerSoftDeleteObserver(t *testing.T, query *contractsorm.Tx, model any, observer contractsorm.Observer) {
 	t.Helper()
 
-	obs, ok := query.(contractsorm.QueryWithObserver)
+	obs, ok := query.EngineQuery().(contractsorm.QueryWithObserver)
 	require.True(t, ok, "the ORM query must support Observe")
 	obs.Observe(model, observer)
 }
 
-func softDeletingSchema(t *testing.T, query contractsorm.Query) {
+func softDeletingSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -85,15 +85,15 @@ func softDeletingSchema(t *testing.T, query contractsorm.Query) {
 }
 
 // seedActiveAndTrashedUsers inserts one active row and one soft-deleted row into users.
-func seedActiveAndTrashedUsers(t *testing.T, query contractsorm.Query) (active softDeletingUser, trashed softDeletingUser) {
+func seedActiveAndTrashedUsers(t *testing.T, query *contractsorm.Tx) (active softDeletingUser, trashed softDeletingUser) {
 	t.Helper()
 
 	active = softDeletingUser{Name: "active"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&active))
+	require.NoError(t, query.Query[softDeletingUser]().Create(&active))
 
 	trashed = softDeletingUser{Name: "trashed"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&trashed))
-	_, err := cloneRelationQuery(t, query).Delete(&trashed)
+	require.NoError(t, query.Query[softDeletingUser]().Create(&trashed))
+	_, err := query.Query[softDeletingUser]().Delete(&trashed)
 	require.NoError(t, err)
 
 	return active, trashed
@@ -106,29 +106,27 @@ func TestSoftDeletingScope_ApplyingScopeToABuilder(t *testing.T) {
 	softDeletingSchema(t, query)
 	active, trashed := seedActiveAndTrashedUsers(t, query)
 
-	var users []softDeletingUser
-	defaultSQL := cloneRelationQuery(t, query).Model(&softDeletingUser{}).ToSql().Get(&users)
+	defaultSQL := query.Query[softDeletingUser]().ToSql().Get()
 	assert.Equal(t, `select * from "users" where "users"."deleted_at" is null`, defaultSQL)
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletingUser{}).OrderBy("id").Get(&users))
+	users, err := query.Query[softDeletingUser]().OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, active.ID, users[0].ID)
 
 	// Removing contractsorm.SoftDeletingScope drops the automatic "deleted_at is null" predicate
 	// while preserving any other mounted scope.
-	unscopedSQL := cloneRelationQuery(t, query).
-		Model(&softDeletingUser{}).
+	unscopedSQL := query.Query[softDeletingUser]().
 		RemoveScope(contractsorm.SoftDeletingScope).
 		ToSql().
-		Get(&users)
+		Get()
 	assert.Equal(t, `select * from "users"`, unscopedSQL)
 
-	var allUsers []softDeletingUser
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&softDeletingUser{}).
+	allUsers, err := query.Query[softDeletingUser]().
 		RemoveScope(contractsorm.SoftDeletingScope).
 		OrderBy("id").
-		Get(&allUsers))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, allUsers, 2)
 	assert.Equal(t, active.ID, allUsers[0].ID)
 	assert.Equal(t, trashed.ID, allUsers[1].ID)
@@ -146,15 +144,14 @@ func TestSoftDeletingScope_RestoreExtension(t *testing.T) {
 	softDeletingSchema(t, query)
 	active, trashed := seedActiveAndTrashedUsers(t, query)
 
-	res, err := cloneRelationQuery(t, query).
-		Model(&softDeletingUser{}).
+	res, err := query.Query[softDeletingUser]().
 		Where("id", trashed.ID).
 		Restore()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
-	var visible []softDeletingUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletingUser{}).OrderBy("id").Get(&visible))
+	visible, err := query.Query[softDeletingUser]().OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, visible, 2)
 	assert.Equal(t, active.ID, visible[0].ID)
 	assert.Equal(t, trashed.ID, visible[1].ID)
@@ -166,22 +163,21 @@ func TestSoftDeletingScope_WithTrashedExtension(t *testing.T) {
 	softDeletingSchema(t, query)
 	active, trashed := seedActiveAndTrashedUsers(t, query)
 
-	var users []softDeletingUser
-	sqlStr := cloneRelationQuery(t, query).Model(&softDeletingUser{}).WithTrashed().ToSql().Get(&users)
+	sqlStr := query.Query[softDeletingUser]().WithTrashed().ToSql().Get()
 	assert.Equal(t, `select * from "users"`, sqlStr)
 
 	// WithTrashed removes only SoftDeletingScope, leaving other mounted global scopes intact.
-	scopedSQL := cloneRelationQuery(t, query).
-		Model(&softDeletingUser{}).
-		ApplyScope("named_filter", func(q contractsorm.Query) contractsorm.Query {
+	scopedSQL := query.Query[softDeletingUser]().
+		ApplyScope("named_filter", func(q contractsorm.Query[softDeletingUser]) contractsorm.Query[softDeletingUser] {
 			return q.Where("name", "!=", "excluded")
 		}).
 		WithTrashed().
 		ToSql().
-		Get(&users)
+		Get()
 	assert.Equal(t, `select * from "users" where "name" != ?`, scopedSQL)
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletingUser{}).WithTrashed().OrderBy("id").Get(&users))
+	users, err := query.Query[softDeletingUser]().WithTrashed().OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	assert.Equal(t, active.ID, users[0].ID)
 	assert.False(t, users[0].DeletedAt.Valid)
@@ -194,11 +190,11 @@ func TestSoftDeletingScope_OnlyTrashedExtension(t *testing.T) {
 	softDeletingSchema(t, query)
 	_, trashed := seedActiveAndTrashedUsers(t, query)
 
-	var users []softDeletingUser
-	sqlStr := cloneRelationQuery(t, query).Model(&softDeletingUser{}).OnlyTrashed().ToSql().Get(&users)
+	sqlStr := query.Query[softDeletingUser]().OnlyTrashed().ToSql().Get()
 	assert.Equal(t, `select * from "users" where "users"."deleted_at" is not null`, sqlStr)
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&softDeletingUser{}).OnlyTrashed().Get(&users))
+	users, err := query.Query[softDeletingUser]().OnlyTrashed().Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, trashed.ID, users[0].ID)
 	assert.True(t, users[0].DeletedAt.Valid)
@@ -209,24 +205,22 @@ func TestSoftDeletingScope_WithoutTrashedExtension(t *testing.T) {
 	softDeletingSchema(t, query)
 	active, _ := seedActiveAndTrashedUsers(t, query)
 
-	var users []softDeletingUser
-	directSQL := cloneRelationQuery(t, query).Model(&softDeletingUser{}).WithoutTrashed().ToSql().Get(&users)
+	directSQL := query.Query[softDeletingUser]().WithoutTrashed().ToSql().Get()
 	assert.Equal(t, `select * from "users" where "users"."deleted_at" is null`, directSQL)
 
 	// Chaining WithoutTrashed() after WithTrashed() restores the explicit "deleted_at is null" filter.
-	chainedSQL := cloneRelationQuery(t, query).
-		Model(&softDeletingUser{}).
+	chainedSQL := query.Query[softDeletingUser]().
 		WithTrashed().
 		WithoutTrashed().
 		ToSql().
-		Get(&users)
+		Get()
 	assert.Equal(t, `select * from "users" where "users"."deleted_at" is null`, chainedSQL)
 
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&softDeletingUser{}).
+	users, err := query.Query[softDeletingUser]().
 		WithTrashed().
 		WithoutTrashed().
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	assert.Equal(t, active.ID, users[0].ID)
 	assert.False(t, users[0].DeletedAt.Valid)
@@ -244,22 +238,23 @@ func TestSoftDeletingTrait_DeleteSetsSoftDeletedColumn(t *testing.T) {
 	t.Cleanup(carbon.ClearTestNow)
 
 	user := softDeletingUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[softDeletingUser]().Create(&user))
 	require.NotZero(t, user.ID)
 
 	// Advance clock so soft-delete stamping of both deleted_at and updated_at is observable.
 	carbon.SetTestNow(deletedTime)
-	res, err := cloneRelationQuery(t, query).Delete(&user)
+	res, err := query.Query[softDeletingUser]().Delete(&user)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 
 	// Default scope hides the row, while WithTrashed() finds it in DB with deleted_at and updated_at stamped.
-	visibleCount, err := cloneRelationQuery(t, query).Model(&softDeletingUser{}).Where("id", user.ID).Count()
+	visibleCount, err := query.Query[softDeletingUser]().Where("id", user.ID).Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), visibleCount)
 
-	var trashedRow softDeletingUser
-	require.NoError(t, cloneRelationQuery(t, query).WithTrashed().Find(&trashedRow, user.ID))
+	trashedRow, err := query.Query[softDeletingUser]().WithTrashed().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, trashedRow)
 	require.True(t, trashedRow.DeletedAt.Valid)
 	assert.Equal(t, deletedTime.ToDateTimeString(), carbon.FromStdTime(trashedRow.DeletedAt.Time).ToDateTimeString())
 	require.NotNil(t, trashedRow.UpdatedAt)
@@ -268,17 +263,18 @@ func TestSoftDeletingTrait_DeleteSetsSoftDeletedColumn(t *testing.T) {
 	// When timestamps are disabled on the model/query, Delete stamps deleted_at without touching updated_at.
 	carbon.SetTestNow(createdTime)
 	noTsUser := softDeletingUser{Name: "Abigail"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&noTsUser))
+	require.NoError(t, query.Query[softDeletingUser]().Create(&noTsUser))
 
 	carbon.SetTestNow(deletedTime)
-	noTsQuery := cloneRelationQuery(t, query)
+	noTsQuery := query.Query[softDeletingUser]()
 	require.NoError(t, noTsQuery.WithoutTimestamps(func() error {
 		_, delErr := noTsQuery.Delete(&noTsUser)
 		return delErr
 	}))
 
-	var noTsTrashed softDeletingUser
-	require.NoError(t, cloneRelationQuery(t, query).WithTrashed().Find(&noTsTrashed, noTsUser.ID))
+	noTsTrashed, err := query.Query[softDeletingUser]().WithTrashed().Find(noTsUser.ID)
+	require.NoError(t, err)
+	require.NotNil(t, noTsTrashed)
 	require.True(t, noTsTrashed.DeletedAt.Valid)
 	assert.Equal(t, deletedTime.ToDateTimeString(), carbon.FromStdTime(noTsTrashed.DeletedAt.Time).ToDateTimeString())
 	require.NotNil(t, noTsTrashed.UpdatedAt)
@@ -290,14 +286,14 @@ func TestSoftDeletingTrait_Restore(t *testing.T) {
 	softDeletingSchema(t, query)
 
 	user := softDeletingUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
-	_, err := cloneRelationQuery(t, query).Delete(&user)
+	require.NoError(t, query.Query[softDeletingUser]().Create(&user))
+	_, err := query.Query[softDeletingUser]().Delete(&user)
 	require.NoError(t, err)
 
 	observer := &restoreEventObserver{}
 	registerSoftDeleteObserver(t, query, &softDeletingUser{}, observer)
 
-	res, err := cloneRelationQuery(t, query).Restore(&user)
+	res, err := query.Query[softDeletingUser]().Restore(&user)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 	assert.Equal(t, []contractsorm.EventType{
@@ -305,8 +301,9 @@ func TestSoftDeletingTrait_Restore(t *testing.T) {
 		contractsorm.EventRestored,
 	}, observer.events)
 
-	var restored softDeletingUser
-	require.NoError(t, cloneRelationQuery(t, query).Find(&restored, user.ID))
+	restored, err := query.Query[softDeletingUser]().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, restored)
 	assert.Equal(t, user.ID, restored.ID)
 	assert.False(t, restored.DeletedAt.Valid, "Restore must set deleted_at back to NULL")
 }
@@ -316,8 +313,8 @@ func TestSoftDeletingTrait_RestoreCancel(t *testing.T) {
 	softDeletingSchema(t, query)
 
 	user := softDeletingUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
-	_, err := cloneRelationQuery(t, query).Delete(&user)
+	require.NoError(t, query.Query[softDeletingUser]().Create(&user))
+	_, err := query.Query[softDeletingUser]().Delete(&user)
 	require.NoError(t, err)
 
 	observer := &restoreEventObserver{cancelRestoring: true}
@@ -325,33 +322,35 @@ func TestSoftDeletingTrait_RestoreCancel(t *testing.T) {
 
 	// Test both direct Restore(&user) and WithTrashed().Restore(&user): in both cases returning an
 	// error from EventRestoring must abort before the UPDATE executes and must not fire EventRestored.
-	res, err := cloneRelationQuery(t, query).Restore(&user)
+	res, err := query.Query[softDeletingUser]().Restore(&user)
 	require.ErrorIs(t, err, errRestoreCanceled)
 	assert.Nil(t, res)
 	assert.Equal(t, []contractsorm.EventType{contractsorm.EventRestoring}, observer.events)
 
-	visibleCount, err := cloneRelationQuery(t, query).Model(&softDeletingUser{}).Where("id", user.ID).Count()
+	visibleCount, err := query.Query[softDeletingUser]().Where("id", user.ID).Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), visibleCount)
 
-	var stillTrashed softDeletingUser
-	require.NoError(t, cloneRelationQuery(t, query).OnlyTrashed().Find(&stillTrashed, user.ID))
+	stillTrashed, err := query.Query[softDeletingUser]().OnlyTrashed().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stillTrashed)
 	assert.Equal(t, user.ID, stillTrashed.ID)
 	assert.True(t, stillTrashed.DeletedAt.Valid)
 
 	observer.events = nil
-	res, err = cloneRelationQuery(t, query).WithTrashed().Restore(&user)
+	res, err = query.Query[softDeletingUser]().WithTrashed().Restore(&user)
 	require.ErrorIs(t, err, errRestoreCanceled)
 	assert.Nil(t, res)
 	assert.Equal(t, []contractsorm.EventType{contractsorm.EventRestoring}, observer.events)
 
 	// Row must still remain soft-deleted in the database.
-	visibleCount, err = cloneRelationQuery(t, query).Model(&softDeletingUser{}).Where("id", user.ID).Count()
+	visibleCount, err = query.Query[softDeletingUser]().Where("id", user.ID).Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), visibleCount)
 
-	stillTrashed = softDeletingUser{}
-	require.NoError(t, cloneRelationQuery(t, query).OnlyTrashed().Find(&stillTrashed, user.ID))
+	stillTrashed, err = query.Query[softDeletingUser]().OnlyTrashed().Find(user.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stillTrashed)
 	assert.Equal(t, user.ID, stillTrashed.ID)
 	assert.True(t, stillTrashed.DeletedAt.Valid)
 }

@@ -81,10 +81,10 @@ func (eagerScopeTPost) TableName() string { return "eager_scope_tposts" }
 // then an is-null predicate ("archived_scope"), in mount order. It is what the relation's OnQuery
 // runs, so the scopes reach every eager read of that relation and the callback that reads the child
 // can remove them by name.
-func eagerScopeScopes(q contractsorm.Query) contractsorm.Query {
+func eagerScopeScopes(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return q.
-		ApplyScope("visible_scope", func(q contractsorm.Query) contractsorm.Query { return q.Where("visible", 1) }).
-		ApplyScope("archived_scope", func(q contractsorm.Query) contractsorm.Query { return q.WhereNull("archived_at") })
+		ApplyScope("visible_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("visible", 1) }).
+		ApplyScope("archived_scope", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WhereNull("archived_at") })
 }
 
 // eagerScopeUser is the parent of the has-many and many-to-many eager reads. PostsNoVisible declares
@@ -106,7 +106,7 @@ func (eagerScopeUser) Relations() map[string]contractsorm.Relation {
 		"Posts": contractsorm.HasMany{Related: &eagerScopePost{}, ForeignKey: "user_id",
 			OnQuery: eagerScopeScopes},
 		"PostsNoVisible": contractsorm.HasMany{Related: &eagerScopePost{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return eagerScopeScopes(q).RemoveScope("visible_scope")
 			}},
 		"Roles": contractsorm.Many2Many{Related: &eagerScopeRole{}, Table: "eager_scope_role_user",
@@ -219,7 +219,7 @@ func TestEagerGlobalScopes_Many2ManyRemoval(t *testing.T) {
 	recorder.returnRows(`from "eager_scope_roles"`, []string{"id", "name", "pivot_eager_scope_user_id"},
 		[]driver.Value{int64(9), "admin", int64(1)})
 
-	cb := func(query contractsorm.Query) contractsorm.Query {
+	cb := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.RemoveScope("visible_scope").RemoveScope("archived_scope")
 	}
 	require.NoError(t, q.loadMany2Many(eagerScopeParents(), &eagerScopeUser{}, desc, eagerLoadEntry{Relation: "Roles", Callback: cb}, nil))
@@ -262,7 +262,7 @@ func TestEagerGlobalScopes_Removal(t *testing.T) {
 		{
 			name:     "callback removes every mounted scope",
 			relation: "Posts",
-			callback: func(query contractsorm.Query) contractsorm.Query {
+			callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return query.RemoveScope("visible_scope").RemoveScope("archived_scope")
 			},
 			sql:      `select * from "eager_scope_posts" where "eager_scope_posts"."user_id" in (?)`,
@@ -271,7 +271,9 @@ func TestEagerGlobalScopes_Removal(t *testing.T) {
 		{
 			name:     "callback removes one named scope",
 			relation: "Posts",
-			callback: func(query contractsorm.Query) contractsorm.Query { return query.RemoveScope("visible_scope") },
+			callback: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return query.RemoveScope("visible_scope")
+			},
 			sql:      `select * from "eager_scope_posts" where "eager_scope_posts"."user_id" in (?) and "archived_at" is null`,
 			bindings: driverBindings([]any{uint(1)}),
 		},

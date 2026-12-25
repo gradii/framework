@@ -45,8 +45,10 @@ func (emtgsPost) TableName() string { return "posts" }
 
 // withoutAllScopes invokes RemoveAllScopes when available (the ORM builder's withoutGlobalScopes()
 // counterpart), falling back to removing SoftDeletingScope explicitly.
-func withoutAllScopes(q contractsorm.Query) contractsorm.Query {
-	if remover, ok := q.(interface{ RemoveAllScopes() contractsorm.Query }); ok {
+func withoutAllScopes(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	if remover, ok := q.(interface {
+		RemoveAllScopes() contractsorm.EngineQuery
+	}); ok {
 		return remover.RemoveAllScopes()
 	}
 
@@ -55,7 +57,7 @@ func withoutAllScopes(q contractsorm.Query) contractsorm.Query {
 
 // --- schema & seeding --------------------------------------------------------
 
-func emtgsSetup(t *testing.T) contractsorm.Query {
+func emtgsSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	morphmap.Reset()
@@ -64,37 +66,37 @@ func emtgsSetup(t *testing.T) contractsorm.Query {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, deleted_at datetime null)`,
 		`create table comments (id integer primary key autoincrement, commentable_type varchar not null, commentable_id integer not null)`,
 	)
 
 	livePost := emtgsPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&livePost))
+	require.NoError(t, tx.Query[emtgsPost]().Create(&livePost))
 	comment1 := emtgsComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment1, "Commentable").(contractsorm.MorphToRelation).Associate(&livePost))
+	require.NoError(t, tx.MorphTo[emtgsPost](&comment1, "Commentable").Associate(&livePost))
 
 	deletedPost := emtgsPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedPost))
-	_, err := cloneRelationQuery(t, query).Delete(&deletedPost)
+	require.NoError(t, tx.Query[emtgsPost]().Create(&deletedPost))
+	_, err := tx.Query[emtgsPost]().Delete(&deletedPost)
 	require.NoError(t, err)
 	comment2 := emtgsComment{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment2, "Commentable").(contractsorm.MorphToRelation).Associate(&deletedPost))
+	require.NoError(t, tx.MorphTo[emtgsPost](&comment2, "Commentable").Associate(&deletedPost))
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentMorphToGlobalScopes_WithGlobalScopes(t *testing.T) {
-	query := emtgsSetup(t)
+	tx := emtgsSetup(t)
 
-	var comments []emtgsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtgsComment{}).
+	comments, err := tx.Query[emtgsComment]().
 		With("Commentable").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 2)
 	assert.NotNil(t, comments[0].Commentable)
@@ -102,15 +104,15 @@ func TestEloquentMorphToGlobalScopes_WithGlobalScopes(t *testing.T) {
 }
 
 func TestEloquentMorphToGlobalScopes_WithoutGlobalScope(t *testing.T) {
-	query := emtgsSetup(t)
+	tx := emtgsSetup(t)
 
-	var comments []emtgsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtgsComment{}).
-		With("Commentable", func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[emtgsComment]().
+		With("Commentable", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.RemoveScope(contractsorm.SoftDeletingScope)
 		}).
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 2)
 	assert.NotNil(t, comments[0].Commentable)
@@ -118,15 +120,15 @@ func TestEloquentMorphToGlobalScopes_WithoutGlobalScope(t *testing.T) {
 }
 
 func TestEloquentMorphToGlobalScopes_WithoutGlobalScopes(t *testing.T) {
-	query := emtgsSetup(t)
+	tx := emtgsSetup(t)
 
-	var comments []emtgsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtgsComment{}).
-		With("Commentable", func(q contractsorm.Query) contractsorm.Query {
+	comments, err := tx.Query[emtgsComment]().
+		With("Commentable", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return withoutAllScopes(q)
 		}).
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	require.Len(t, comments, 2)
 	assert.NotNil(t, comments[0].Commentable)
@@ -134,14 +136,16 @@ func TestEloquentMorphToGlobalScopes_WithoutGlobalScopes(t *testing.T) {
 }
 
 func TestEloquentMorphToGlobalScopes_LazyLoading(t *testing.T) {
-	query := emtgsSetup(t)
+	tx := emtgsSetup(t)
 
-	var comment emtgsComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emtgsComment{}).Latest("id").First(&comment))
+	comment, err := tx.Query[emtgsComment]().Latest("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, comment)
 	require.Equal(t, uint64(2), comment.ID)
 
-	var post emtgsPost
-	require.NoError(t, withoutAllScopes(cloneRelationQuery(t, query).Related(&comment, "Commentable")).First(&post))
+	post, err := contractsorm.FromQuery[emtgsPost](withoutAllScopes(tx.MorphTo[emtgsPost](comment, "Commentable").Unwrap())).First()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 	assert.NotZero(t, post.ID)
 	assert.Equal(t, uint64(2), post.ID)
 }

@@ -140,7 +140,7 @@ func (r ormConfig) GetBool(path string, defaultValue ...bool) bool {
 	return r.Config.GetBool(path, defaultValue...)
 }
 
-func newOrm(testQuery *TestQuery, queries map[string]*TestQuery) contractsorm.Orm {
+func newOrm(testQuery *TestQuery, queries map[string]*TestQuery) *contractsorm.Orm {
 	app := &mocksfoundation.Application{}
 	app.EXPECT().MakeConfig().Return(ormConfig{
 		Config: testQuery.Config(), connection: testQuery.Driver().Pool().Writers[0].Connection, queries: queries,
@@ -151,7 +151,7 @@ func newOrm(testQuery *TestQuery, queries map[string]*TestQuery) contractsorm.Or
 	if err != nil {
 		panic(err)
 	}
-	orm := instance.(contractsorm.Orm)
+	orm := contractsorm.Wrap(instance.(contractsorm.Engine))
 	for connection := range queries {
 		orm.Connection(connection)
 	}
@@ -166,7 +166,7 @@ func newSchema(testQuery *TestQuery, connectionToTestQuery map[string]*TestQuery
 	if len(connections) > 0 {
 		connection = connections[0]
 	}
-	schema, err := schema.NewSchema(testQuery.Config(), log, orm, testQuery.Driver(), nil, connection)
+	schema, err := schema.NewSchema(testQuery.Config(), log, orm.Engine(), testQuery.Driver(), nil, connection)
 	if err != nil {
 		log.Panic(err.Error())
 	}

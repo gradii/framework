@@ -31,7 +31,7 @@ type JwtGuardTestSuite struct {
 	mockCache        *mockscache.Cache
 	mockConfig       *mocksconfig.Config
 	mockContext      http.Context
-	mockDB           *mocksorm.Query
+	mockDB           *mocksorm.EngineQuery
 	mockLog          *mockslog.Log
 	mockUserProvider *mocksauth.UserProvider
 	now              *carbon.Carbon
@@ -45,7 +45,7 @@ func (s *JwtGuardTestSuite) SetupTest() {
 	s.mockCache = mockscache.NewCache(s.T())
 	s.mockConfig = mocksconfig.NewConfig(s.T())
 	s.mockContext = Background()
-	s.mockDB = mocksorm.NewQuery(s.T())
+	s.mockDB = mocksorm.NewEngineQuery(s.T())
 	s.mockLog = mockslog.NewLog(s.T())
 	s.mockUserProvider = mocksauth.NewUserProvider(s.T())
 

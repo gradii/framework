@@ -62,7 +62,7 @@ func (pendingAttributesModel) TableName() string { return "pending_attributes_mo
 // last_name, type and nullable timestamps — in sqlite DDL, plus the "a key" column the AddsAttributes
 // port fills: a typed Go model resolves an attribute through a struct field (AKey) whose column the
 // create path also writes, so the corpus's arbitrary key needs both.
-func pendingAttributesSchema(t *testing.T, query contractsorm.Query) {
+func pendingAttributesSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -83,36 +83,31 @@ func TestWithAttributesPending_AddsAttributes(t *testing.T) {
 	key := "a key"
 	value := "the value"
 
-	model := pendingAttributesModel{}
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&pendingAttributesModel{}).
+	model, err := query.Query[pendingAttributesModel]().
 		WithAttributes(map[string]any{key: value}, false).
-		Make(&model))
-
+		Make()
+	require.NoError(t, err)
+	require.NotNil(t, model)
 	assert.Equal(t, value, model.AKey)
 
 	// make() writes nothing: the row count stays zero (oracle-measured).
-	count, err := cloneRelationQuery(t, query).Model(&pendingAttributesModel{}).Count()
+	count, err := query.Query[pendingAttributesModel]().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), count)
 
 	// The asConditions flavours, pinned against the oracle (sqlite): false leaves the select bare;
 	// true adds the qualified equality, whose value the raw form renders inline.
-	falseModel := pendingAttributesModel{}
 	assert.Equal(t, `select * from "pending_attributes_models"`,
-		cloneRelationQuery(t, query).
-			Model(&pendingAttributesModel{}).
+		query.Query[pendingAttributesModel]().
 			WithAttributes(map[string]any{key: value}, false).
 			ToSql().
-			Get(&falseModel))
+			Get())
 
-	trueModel := pendingAttributesModel{}
 	assert.Equal(t, `select * from "pending_attributes_models" where "pending_attributes_models"."a key" = 'the value'`,
-		cloneRelationQuery(t, query).
-			Model(&pendingAttributesModel{}).
+		query.Query[pendingAttributesModel]().
 			WithAttributes(map[string]any{key: value}).
 			ToRawSql().
-			Get(&trueModel))
+			Get())
 }
 
 // TestWithAttributesPending_DoesNotAddWheres ports testDoesNotAddWheres: withAttributes(..., false)
@@ -127,12 +122,10 @@ func TestWithAttributesPending_DoesNotAddWheres(t *testing.T) {
 	key := "a key"
 	value := "the value"
 
-	model := pendingAttributesModel{}
-	statement := cloneRelationQuery(t, query).
-		Model(&pendingAttributesModel{}).
+	statement := query.Query[pendingAttributesModel]().
 		WithAttributes(map[string]any{key: value}, false).
 		ToSql().
-		Get(&model)
+		Get()
 
 	assert.Equal(t, `select * from "pending_attributes_models"`, statement)
 }
@@ -152,16 +145,16 @@ func TestWithAttributesPending_AddsWithCasts(t *testing.T) {
 	query := newRelationQuery(t)
 	pendingAttributesSchema(t, query)
 
-	model := pendingAttributesModel{}
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&pendingAttributesModel{}).
+	model, err := query.Query[pendingAttributesModel]().
 		WithAttributes(map[string]any{
 			"is_admin":   true,
 			"first_name": "FIRST",
 			"last_name":  "LAST",
 			"type":       pendingAttributesInternal,
 		}, false).
-		Make(&model))
+		Make()
+	require.NoError(t, err)
+	require.NotNil(t, model)
 
 	assert.True(t, model.IsAdmin)
 	assert.Equal(t, pendingAttributesInternal, model.Type)
@@ -186,8 +179,7 @@ func TestWithAttributesPending_AddsWithCastsViaDb(t *testing.T) {
 	pendingAttributesSchema(t, query)
 
 	created := pendingAttributesModel{}
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&pendingAttributesModel{}).
+	require.NoError(t, query.Query[pendingAttributesModel]().
 		WithAttributes(map[string]any{
 			"is_admin":   true,
 			"first_name": "FIRST",
@@ -196,8 +188,9 @@ func TestWithAttributesPending_AddsWithCastsViaDb(t *testing.T) {
 		}, false).
 		Create(&created))
 
-	reloaded := pendingAttributesModel{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&pendingAttributesModel{}).First(&reloaded))
+	reloaded, err := query.Query[pendingAttributesModel]().First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 
 	assert.True(t, reloaded.IsAdmin)
 	assert.Equal(t, pendingAttributesInternal, reloaded.Type)

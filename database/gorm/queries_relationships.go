@@ -41,47 +41,47 @@ import (
 // inner subquery, a string operator (defaults to ">="), and an int count (defaults to 1). For
 // nested relations dot-notation is honoured: `Has("Books.Author")` is shorthand for
 // `WhereHas("Books", q -> q.Has("Author"))`.
-func (r *OrmBuilder) Has(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) Has(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "and", false)
 }
 
 // OrHas adds a relationship count / exists condition to the query with an "or" conjunction.
-func (r *OrmBuilder) OrHas(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrHas(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "or", false)
 }
 
 // DoesntHave adds a relationship absence condition to the query.
 // Equivalent to Has(rel, "<", 1).
-func (r *OrmBuilder) DoesntHave(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) DoesntHave(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "and", true)
 }
 
 // OrDoesntHave adds a relationship absence condition with an "or" conjunction.
-func (r *OrmBuilder) OrDoesntHave(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrDoesntHave(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "or", true)
 }
 
 // WhereHas adds a relationship count / exists condition to the query with where clauses.
 // Functionally identical to Has - the rename merely makes call sites that always pass a callback
 // read more naturally.
-func (r *OrmBuilder) WhereHas(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereHas(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "and", false)
 }
 
 // OrWhereHas adds a relationship count / exists condition with where clauses and an "or"
 // conjunction.
-func (r *OrmBuilder) OrWhereHas(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereHas(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "or", false)
 }
 
 // WhereDoesntHave adds a relationship absence condition to the query with where clauses.
-func (r *OrmBuilder) WhereDoesntHave(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereDoesntHave(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "and", true)
 }
 
 // OrWhereDoesntHave adds a relationship absence condition with where clauses and an "or"
 // conjunction.
-func (r *OrmBuilder) OrWhereDoesntHave(relation string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereDoesntHave(relation string, args ...any) contractsorm.EngineQuery {
 	return r.queueRelationExistence(relation, args, "or", true)
 }
 
@@ -91,45 +91,45 @@ func (r *OrmBuilder) OrWhereDoesntHave(relation string, args ...any) contractsor
 // the parent table instead — Laravel's hasMorph(['*']), whose types come from the distinct
 // morph-type column read at compile time; Has / WhereHas / DoesntHave on a MorphTo take that path
 // automatically, mirroring how Eloquent's has() delegates to hasMorph($relation, ['*']).
-func (r *OrmBuilder) HasMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) HasMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "and", false)
 }
 
 // OrHasMorph adds a polymorphic relationship count / exists condition with an "or" conjunction.
-func (r *OrmBuilder) OrHasMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrHasMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "or", false)
 }
 
 // DoesntHaveMorph adds a polymorphic relationship absence condition.
-func (r *OrmBuilder) DoesntHaveMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) DoesntHaveMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "and", true)
 }
 
 // OrDoesntHaveMorph adds a polymorphic relationship absence condition with an "or" conjunction.
-func (r *OrmBuilder) OrDoesntHaveMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrDoesntHaveMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "or", true)
 }
 
 // WhereHasMorph adds a polymorphic existence condition with where clauses; callbacks may be
 // MorphRelationCallback for per-type scoping.
-func (r *OrmBuilder) WhereHasMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereHasMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "and", false)
 }
 
 // OrWhereHasMorph adds a polymorphic existence condition with where clauses and an "or"
 // conjunction.
-func (r *OrmBuilder) OrWhereHasMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereHasMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "or", false)
 }
 
 // WhereDoesntHaveMorph adds a polymorphic absence condition with where clauses.
-func (r *OrmBuilder) WhereDoesntHaveMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WhereDoesntHaveMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "and", true)
 }
 
 // OrWhereDoesntHaveMorph adds a polymorphic absence condition with where clauses and an "or"
 // conjunction.
-func (r *OrmBuilder) OrWhereDoesntHaveMorph(relation string, types []any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) OrWhereDoesntHaveMorph(relation string, types []any, args ...any) contractsorm.EngineQuery {
 	return r.queueMorphExistence(relation, types, args, "or", true)
 }
 
@@ -145,24 +145,24 @@ func (r *OrmBuilder) OrWhereDoesntHaveMorph(relation string, types []any, args .
 // many-to-many relation. Mirrors whereAttachedTo($model, $relationshipName = null): the relation
 // defaults to the plural camel form of the related model's type name and must resolve to a
 // many-to-many relation.
-func (r *OrmBuilder) WhereAttachedTo(related any, relation ...string) contractsorm.Query {
+func (r *OrmBuilder) WhereAttachedTo(related any, relation ...string) contractsorm.EngineQuery {
 	return r.whereAttachedTo(related, relation, false)
 }
 
 // OrWhereAttachedTo is WhereAttachedTo with an "or" conjunction. Mirrors orWhereAttachedTo,
 // which forwards to whereAttachedTo under Laravel's "or" boolean.
-func (r *OrmBuilder) OrWhereAttachedTo(related any, relation ...string) contractsorm.Query {
+func (r *OrmBuilder) OrWhereAttachedTo(related any, relation ...string) contractsorm.EngineQuery {
 	return r.whereAttachedTo(related, relation, true)
 }
 
 // WhereAttachedToCollection is WhereAttachedTo for a collection of models, mirroring
 // whereAttachedTo called with a collection: every model's key joins the list the existence
 // subquery matches against the related table's key.
-func (r *OrmBuilder) WhereAttachedToCollection(related any, relation ...string) contractsorm.Query {
+func (r *OrmBuilder) WhereAttachedToCollection(related any, relation ...string) contractsorm.EngineQuery {
 	return r.whereAttachedTo(related, relation, false)
 }
 
-func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) contractsorm.Query {
+func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) contractsorm.EngineQuery {
 	models := relatedModels(related)
 	if len(models) == 0 {
 		return r.withError(errors.OrmWhereAttachedToEmpty)
@@ -210,7 +210,7 @@ func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) co
 	// `in (49)` carries no binding - and binds any other list through whereIn; the qualified
 	// column is the related model's active qualifier (its self-join alias when the many-to-many
 	// relation targets the parent's own table), as getQualifiedKeyName qualifies it.
-	callback := func(query contractsorm.Query) contractsorm.Query {
+	callback := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		column := desc.RelatedTable + "." + keyColumn
 		if inner, ok := query.(*OrmBuilder); ok {
 			column = inner.tableQualifier(desc.RelatedTable) + "." + keyColumn
@@ -247,7 +247,7 @@ func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) co
 // string|Expression union Laravel's withAggregate accepts. relation may carry an "as" rename
 // ("foo as foo_bar"): the rename becomes the select alias verbatim, otherwise the alias is the
 // Str::snake derivation Laravel computes from name, function and column.
-func (r *OrmBuilder) WithAggregate(relation string, column any, fn string, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithAggregate(relation string, column any, fn string, args ...any) contractsorm.EngineQuery {
 	if r.err() != nil {
 		return r
 	}
@@ -258,7 +258,7 @@ func (r *OrmBuilder) WithAggregate(relation string, column any, fn string, args 
 	return r.withAggregate(relation, "", column, fn, args)
 }
 
-func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, fn string, args []any) contractsorm.Query {
+func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, fn string, args []any) contractsorm.EngineQuery {
 	if r.err() != nil {
 		return r
 	}
@@ -329,7 +329,7 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 	}
 
 	if len(r.query.State().Columns) == 0 {
-		if table := r.aggregateFromTable(parent); table != "" {
+		if table := r.aggregateSelectTable(parent); table != "" {
 			r.query.Select(table + ".*")
 		}
 	}
@@ -367,7 +367,7 @@ type withCountEntry struct {
 // (mirroring Laravel's parseWithRelations): a later entry with a callback overwrites the earlier
 // callback, while a later bare name preserves an existing callback. Empty relation names are
 // forwarded to ResolveRelation and rejected, matching Laravel's withCount([”, ...]).
-func (r *OrmBuilder) WithCount(relations ...any) contractsorm.Query {
+func (r *OrmBuilder) WithCount(relations ...any) contractsorm.EngineQuery {
 	if r.err() != nil {
 		return r
 	}
@@ -431,22 +431,22 @@ func (r *OrmBuilder) WithCount(relations ...any) contractsorm.Query {
 }
 
 // WithMax adds sub-select queries to include the max of the relation's column.
-func (r *OrmBuilder) WithMax(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithMax(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.WithAggregate(relation, column, "max", args...)
 }
 
 // WithMin adds sub-select queries to include the min of the relation's column.
-func (r *OrmBuilder) WithMin(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithMin(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.WithAggregate(relation, column, "min", args...)
 }
 
 // WithSum adds sub-select queries to include the sum of the relation's column.
-func (r *OrmBuilder) WithSum(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithSum(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.WithAggregate(relation, column, "sum", args...)
 }
 
 // WithAvg adds sub-select queries to include the average of the relation's column.
-func (r *OrmBuilder) WithAvg(relation string, column any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithAvg(relation string, column any, args ...any) contractsorm.EngineQuery {
 	return r.WithAggregate(relation, column, "avg", args...)
 }
 
@@ -456,7 +456,7 @@ func (r *OrmBuilder) WithAvg(relation string, column any, args ...any) contracts
 // native boolean on PostgreSQL), folded into a CASE 0/1 on SQL Server. Laravel casts the alias to
 // bool, so a `bool` dest field is the one that reads it on every driver; an integer field cannot
 // take PostgreSQL's boolean.
-func (r *OrmBuilder) WithExists(relations ...string) contractsorm.Query {
+func (r *OrmBuilder) WithExists(relations ...string) contractsorm.EngineQuery {
 	if r.err() != nil {
 		return r
 	}
@@ -491,7 +491,7 @@ func (r *OrmBuilder) WithExists(relations ...string) contractsorm.Query {
 
 // With eagerly loads the given relationships using Goravel's own loader. Accepts the
 // union of fedaco's with(...) shapes; see the orm.Query interface comment for the full grammar.
-func (r *OrmBuilder) With(args ...any) contractsorm.Query {
+func (r *OrmBuilder) With(args ...any) contractsorm.EngineQuery {
 	entries, err := relations.ParseEagerLoad(args)
 	if err != nil {
 		return r.withError(err)
@@ -502,7 +502,7 @@ func (r *OrmBuilder) With(args ...any) contractsorm.Query {
 	return r
 }
 
-func (r *OrmBuilder) Without(relations ...string) contractsorm.Query {
+func (r *OrmBuilder) Without(relations ...string) contractsorm.EngineQuery {
 	if len(relations) == 0 || len(r.eagerLoad) == 0 {
 		return r
 	}
@@ -521,7 +521,7 @@ func (r *OrmBuilder) Without(relations ...string) contractsorm.Query {
 	return r
 }
 
-func (r *OrmBuilder) WithOnly(args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithOnly(args ...any) contractsorm.EngineQuery {
 	r.eagerLoad = nil
 	return r.With(args...)
 }
@@ -530,7 +530,7 @@ func (r *OrmBuilder) WithOnly(args ...any) contractsorm.Query {
 // Internal: queueing
 // ---------------------------------------------------------------------------
 
-func (r *OrmBuilder) queueRelationExistence(relation string, args []any, conjunction string, doesntHave bool) contractsorm.Query {
+func (r *OrmBuilder) queueRelationExistence(relation string, args []any, conjunction string, doesntHave bool) contractsorm.EngineQuery {
 	cb, op, count, err := parseRelationArgs(args)
 	if err != nil {
 		return r.withError(err)
@@ -553,7 +553,7 @@ func (r *OrmBuilder) queueRelationExistence(relation string, args []any, conjunc
 	return r
 }
 
-func (r *OrmBuilder) queueMorphExistence(relation string, types []any, args []any, conjunction string, doesntHave bool) contractsorm.Query {
+func (r *OrmBuilder) queueMorphExistence(relation string, types []any, args []any, conjunction string, doesntHave bool) contractsorm.EngineQuery {
 	// A lone "*" is Laravel's auto-discovery marker: hasMorph compares `$types === ['*']` and
 	// reads the morph values from the parent table itself. The marker is consumed here; the values
 	// are resolved when the clause compiles.
@@ -643,7 +643,7 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 	// keep Laravel's through-specific self handling, which is not ported, so they never alias.
 	selfAlias := ""
 	relatedQualifier := desc.RelatedTable
-	if existenceLevelAliases(desc.Kind) && desc.ParentTable != "" && desc.RelatedTable == parentFrom {
+	if existenceLevelAliases(desc.Kind) && (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom {
 		selfAlias = nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(desc.RelatedTable, selfAlias)
@@ -707,7 +707,7 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 		//   nextSelfJoinAlias() so its join, correlation, and soft-delete predicate do not collide
 		//   with the outer parent table.
 		joinTarget := r.tableRef(desc.ThroughTable)
-		if selfAlias == "" && desc.ParentTable != "" && desc.ThroughTable == parentFrom {
+		if selfAlias == "" && (desc.ParentTable != "" || parentFrom != "") && desc.ThroughTable != "" && desc.ThroughTable == parentFrom {
 			throughAlias := nextSelfJoinAlias()
 			throughQualifier = throughAlias
 			joinTarget = r.tableRef(desc.ThroughTable + " as " + throughAlias)
@@ -831,7 +831,7 @@ func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, m
 	builder := r.subqueryBuilder(desc.RelatedTable)
 	selfAlias := ""
 	relatedQualifier := desc.RelatedTable
-	if desc.ParentTable != "" && desc.RelatedTable == parentFrom {
+	if (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom {
 		selfAlias = nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(desc.RelatedTable, selfAlias)
@@ -888,8 +888,11 @@ func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, column a
 	parentFrom, parentQualifier := desc.ParentTable, desc.ParentTable
 	if alias := r.existenceAlias; alias != "" {
 		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
-	} else if from := r.aggregateFromTable(r.parentModel()); from != "" {
-		parentFrom = from
+	} else if declared := r.declaredTable(); declared != "" {
+		parentFrom = declared
+		if q := declaredTableQualifier(declared); q != "" {
+			parentQualifier = q
+		}
 	}
 
 	var selectExpr string
@@ -974,13 +977,24 @@ func (r *OrmBuilder) deferWhere(boolean string, payload *deferredWhere) {
 type deferredWhereScope struct {
 	parent         any
 	trashedTable   string
+	declaredTable  string
 	existenceAlias string
 }
 
 // deferredWhereScope is the scope a query's own where list renders against: its model (or the
 // destination's), and the self-join alias of the existence level its builder scopes.
 func (r *OrmBuilder) deferredWhereScope() deferredWhereScope {
-	return deferredWhereScope{parent: r.parentModel(), existenceAlias: r.existenceAlias}
+	scope := deferredWhereScope{parent: r.parentModel(), existenceAlias: r.existenceAlias}
+	if r.existenceAlias != "" {
+		scope.trashedTable = r.existenceAlias
+	} else if declared := r.declaredTable(); declared != "" {
+		scope.declaredTable = declared
+		if q := declaredTableQualifier(declared); q != "" {
+			scope.trashedTable = q
+		}
+	}
+
+	return scope
 }
 
 // resolveDeferredWheres renders every deferred entry in builder's where list - nested groups
@@ -1110,7 +1124,12 @@ func (p *deferredWhere) scopeFor(scope deferredWhereScope) deferredWhereScope {
 	if p.model == nil {
 		return scope
 	}
-	if scope.parent != nil && sameTable(p.model, scope.parent) {
+	if scope.parent == nil {
+		next := scope
+		next.parent = p.model
+		return next
+	}
+	if sameTable(p.model, scope.parent) {
 		return scope
 	}
 
@@ -1292,6 +1311,11 @@ func (r *OrmBuilder) renderRelationExistence(builder *querybuilder.Builder, item
 	parentFrom, parentQualifier := desc.ParentTable, desc.ParentTable
 	if alias := scope.existenceAlias; alias != "" {
 		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
+	} else if scope.declaredTable != "" {
+		parentFrom = scope.declaredTable
+		if q := declaredTableQualifier(scope.declaredTable); q != "" {
+			parentQualifier = q
+		}
 	}
 
 	inner, _, err := r.compileExistenceSubqueryIn(desc, item.callback, parentFrom, parentQualifier, item.operator, item.count)
@@ -1336,12 +1360,12 @@ func (r *OrmBuilder) renderHasNested(builder *querybuilder.Builder, parent any, 
 		if len(rem) > 1 {
 			head := rem[0]
 			next := buildClosure(rem[1:])
-			return func(q contractsorm.Query) contractsorm.Query {
+			return func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.WhereHas(head, next)
 			}
 		}
 		leaf := rem[0]
-		return func(q contractsorm.Query) contractsorm.Query {
+		return func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			args := make([]any, 0, 3)
 			if leafCb != nil {
 				args = append(args, leafCb)
@@ -1377,10 +1401,15 @@ func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent an
 	parentFrom, parentQualifier := desc.ParentTable, desc.ParentTable
 	if alias := scope.existenceAlias; alias != "" {
 		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
+	} else if scope.declaredTable != "" {
+		parentFrom = scope.declaredTable
+		if q := declaredTableQualifier(scope.declaredTable); q != "" {
+			parentQualifier = q
+		}
 	}
 
 	if item.morphAuto {
-		return r.applyAutoMorphRelation(builder, parent, desc, item, boolean, parentFrom, parentQualifier)
+		return r.applyAutoMorphRelation(builder, parent, desc, item, boolean, parentFrom, parentQualifier, scope.declaredTable)
 	}
 
 	switch desc.Kind {
@@ -1425,12 +1454,12 @@ func (r *OrmBuilder) applyMorphRelation(builder *querybuilder.Builder, parent an
 // table itself instead of coming from model instances. Every value resolves through the morph map —
 // the port has no class strings to instantiate — and a value the map does not know is reported with
 // OrmMorphTypeUnknown, where Laravel would fail constructing the class the stored value names.
-func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, parent any, desc *relationDescriptor, item relationExistence, boolean string, parentFrom, parentQualifier string) error {
+func (r *OrmBuilder) applyAutoMorphRelation(builder *querybuilder.Builder, parent any, desc *relationDescriptor, item relationExistence, boolean string, parentFrom, parentQualifier, declaredTable string) error {
 	if desc.Kind != relKindMorphTo {
 		return errors.OrmRelationUnsupported.Args(item.relation, fmt.Sprintf("%T", parent), `auto morph discovery ("*") requires a MorphTo relation`)
 	}
 
-	aliases, err := r.distinctMorphTypes(parent, desc)
+	aliases, err := r.distinctMorphTypes(parent, desc, declaredTable)
 	if err != nil {
 		return err
 	}
@@ -1536,9 +1565,23 @@ func morphNullApplies(operator string, count int) bool {
 // the empty values. The read runs on the receiver's connection while the clause is compiled, and it
 // is deliberately unscoped: newModelQuery registers no global scopes and no soft-delete filter, so
 // trashed or scope-excluded parents still contribute their types, exactly as they do in Laravel.
-func (r *OrmBuilder) distinctMorphTypes(parent any, desc *relationDescriptor) ([]string, error) {
+func (r *OrmBuilder) distinctMorphTypes(parent any, desc *relationDescriptor, declaredTable string) ([]string, error) {
 	values := []any{}
-	read := r.relatedQuery(parent).RemoveScope(contractsorm.SoftDeletingScope).WithTrashed().Distinct(desc.MorphTypeColumn)
+	baseQuery := r.fresh()
+	if err := r.err(); err != nil {
+		baseQuery.withError(err)
+	}
+	if parent == r.parentModel() {
+		baseQuery.explicitConnection = r.explicitConnection
+	}
+	var base contractsorm.EngineQuery = baseQuery
+	if parent != nil {
+		base = baseQuery.Model(parent).(*OrmBuilder).bindConnection()
+	}
+	if declaredTable != "" {
+		base = base.Table(declaredTable)
+	}
+	read := base.RemoveScope(contractsorm.SoftDeletingScope).WithTrashed().Distinct(desc.MorphTypeColumn)
 	if err := read.Pluck(desc.MorphTypeColumn, &values); err != nil {
 		return nil, err
 	}
@@ -1564,7 +1607,7 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 	callback := item.callback
 	if item.morphCallback != nil {
 		morphCallback := item.morphCallback
-		callback = func(query contractsorm.Query) contractsorm.Query {
+		callback = func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return morphCallback(query, morphValue)
 		}
 	}
@@ -1614,7 +1657,7 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	builder := r.subqueryBuilder(relatedTable)
 	selfAlias := ""
 	relatedQualifier := relatedTable
-	if desc.ParentTable != "" && relatedTable == parentFrom {
+	if (desc.ParentTable != "" || parentFrom != "") && relatedTable != "" && relatedTable == parentFrom {
 		selfAlias = nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(relatedTable, selfAlias)
@@ -1778,7 +1821,7 @@ func (r *OrmBuilder) applySubquerySoftDelete(builder *querybuilder.Builder, tabl
 
 	subWrap := r.fresh()
 	subWrap.query = builder
-	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
+	subWrap.callScope(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		q.(*OrmBuilder).query.WhereNull(table+"."+column, core.BooleanAnd, false)
 		return q
 	})
@@ -1800,7 +1843,7 @@ func (r *OrmBuilder) applySubqueryThroughSoftDelete(builder *querybuilder.Builde
 
 	subWrap := r.fresh()
 	subWrap.query = builder
-	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
+	subWrap.callScope(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		q.(*OrmBuilder).query.WhereNull(table+"."+column, core.BooleanAnd, false)
 		return q
 	})
@@ -1861,10 +1904,13 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 		}
 
 		var scopeErr error
-		subQuery = subQuery.callScope(func(q contractsorm.Query) contractsorm.Query {
+		subQuery = subQuery.callScope(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			raw := mounted.scope(q)
 			returned, ok := ormBuilderOf(raw)
 			if !ok || returned == nil || returned.query == nil {
+				if err := builderErrOf(raw); err != nil {
+					q.(*OrmBuilder).withError(err)
+				}
 				returned = q.(*OrmBuilder)
 			} else if returned != q.(*OrmBuilder) {
 				returned = returned.cloneInternal()
@@ -1904,7 +1950,7 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 func (r *OrmBuilder) subqueryBuilder(table string) *querybuilder.Builder {
 	builder := querybuilder.NewBuilder(r.queryGrammar)
 	builder.SetDriver(r.dbConfig.Driver)
-	builder.FromRaw(r.tableRef(table), nil)
+	builder.From(table, "")
 
 	return builder
 }
@@ -1943,8 +1989,11 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 	}
 	scoped.model = model
 	scoped.existenceAlias = selfAlias
-	if returned, ok := ormBuilderOf(callback(scoped)); ok && returned != nil {
+	ret := callback(scoped)
+	if returned, ok := ormBuilderOf(ret); ok && returned != nil {
 		scoped = returned
+	} else if err := builderErrOf(ret); err != nil {
+		scoped.withError(err)
 	}
 
 	if err := scoped.err(); err != nil {
@@ -1959,7 +2008,7 @@ func (r *OrmBuilder) applyRelationScope(builder *querybuilder.Builder, callback 
 
 	subWrap := r.fresh()
 	subWrap.query = builder
-	subWrap.callScope(func(q contractsorm.Query) contractsorm.Query {
+	subWrap.callScope(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		appendRelationScopeClauses(q.(*OrmBuilder).query, scoped.query)
 		return q
 	})
@@ -1975,8 +2024,11 @@ func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, 
 	scoped := r.fresh()
 	scoped.model = model
 	scoped.existenceAlias = selfAlias
-	if returned, ok := desc.OnQuery(scoped).(*OrmBuilder); ok && returned != nil {
+	ret := desc.OnQuery(scoped)
+	if returned, ok := ormBuilderOf(ret); ok && returned != nil {
 		scoped = returned
+	} else if err := builderErrOf(ret); err != nil {
+		scoped.withError(err)
 	}
 
 	if err := scoped.err(); err != nil {
@@ -2019,9 +2071,14 @@ func (r *OrmBuilder) relationScopeQuery(desc *relationDescriptor, table string, 
 }
 
 func finishSubqueryScope(scoped *OrmBuilder, table string, model any) error {
+	var declared string
+	if scoped.existenceAlias == "" {
+		declared = scoped.declaredTable()
+	}
 	return scoped.resolveDeferredWheres(scoped.query, deferredWhereScope{
 		parent:         model,
 		trashedTable:   table,
+		declaredTable:  declared,
 		existenceAlias: scoped.existenceAlias,
 	})
 }
@@ -2078,7 +2135,11 @@ func appendWhereClauses(dst, src *querybuilder.Builder) {
 }
 
 func (r *OrmBuilder) parentModel() any {
-	return r.model
+	if r.model != nil {
+		return r.model
+	}
+
+	return r.targetModel
 }
 
 func (r *OrmBuilder) resolveModel(dest any) any {
@@ -2091,7 +2152,7 @@ func (r *OrmBuilder) resolveModel(dest any) any {
 		}
 	}
 
-	return nil
+	return r.targetModel
 }
 
 func (r *OrmBuilder) parentTable(parent any) string {
@@ -2101,12 +2162,15 @@ func (r *OrmBuilder) parentTable(parent any) string {
 	return ""
 }
 
-// aggregateFromTable returns the FROM table name used when withAggregate installs `from.*` on a
-// query with no explicit columns, mirroring Laravel's `$this->query->from.'.*'`.
-func (r *OrmBuilder) aggregateFromTable(parent any) string {
-	if r.query != nil {
-		if from, ok := r.query.State().From.(string); ok && from != "" {
-			return from
+// aggregateSelectTable returns the table or alias qualifier used when withAggregate installs
+// `<qualifier>.*` on a query with no explicit columns.
+func (r *OrmBuilder) aggregateSelectTable(parent any) string {
+	if r.existenceAlias != "" {
+		return r.existenceAlias
+	}
+	if declared := r.declaredTable(); declared != "" {
+		if q := declaredTableQualifier(declared); q != "" {
+			return q
 		}
 	}
 
@@ -2134,7 +2198,7 @@ func parseRelationArgs(args []any) (contractsorm.RelationCallback, string, int, 
 			continue
 		case contractsorm.RelationCallback:
 			cb = v
-		case func(contractsorm.Query) contractsorm.Query:
+		case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 			cb = contractsorm.RelationCallback(v)
 		case string:
 			op = v
@@ -2162,11 +2226,11 @@ func parseMorphRelationArgs(args []any) (contractsorm.RelationCallback, contract
 			continue
 		case contractsorm.MorphRelationCallback:
 			mcb = v
-		case func(contractsorm.Query, string) contractsorm.Query:
+		case func(contractsorm.EngineQuery, string) contractsorm.EngineQuery:
 			mcb = contractsorm.MorphRelationCallback(v)
 		case contractsorm.RelationCallback:
 			cb = v
-		case func(contractsorm.Query) contractsorm.Query:
+		case func(contractsorm.EngineQuery) contractsorm.EngineQuery:
 			cb = contractsorm.RelationCallback(v)
 		case string:
 			op = v

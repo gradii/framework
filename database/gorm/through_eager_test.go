@@ -46,7 +46,7 @@ func (throughScopeCountry) Relations() map[string]contractsorm.Relation {
 		"Posts": contractsorm.HasManyThrough{
 			Related: &relPost{},
 			Through: &relUser{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("rel_posts.published", 1)
 			},
 		},

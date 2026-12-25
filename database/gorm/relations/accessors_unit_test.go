@@ -161,14 +161,14 @@ type accessorCaptureBuilder struct {
 	dests   []any
 }
 
-func (b *accessorCaptureBuilder) WhereKey(id any) contractsorm.Query {
+func (b *accessorCaptureBuilder) WhereKey(id any) contractsorm.EngineQuery {
 	b.calls = append(b.calls, "WhereKey")
 	b.ids = append(b.ids, id)
 
 	return &accessorCaptureQuery{parent: b}
 }
 
-func (b *accessorCaptureBuilder) Where(column any, args ...any) contractsorm.Query {
+func (b *accessorCaptureBuilder) Where(column any, args ...any) contractsorm.EngineQuery {
 	b.calls = append(b.calls, "Where")
 	b.columns = append(b.columns, column)
 	b.ids = append(b.ids, args...)
@@ -177,7 +177,7 @@ func (b *accessorCaptureBuilder) Where(column any, args ...any) contractsorm.Que
 }
 
 type accessorCaptureQuery struct {
-	contractsorm.Query
+	contractsorm.EngineQuery
 
 	parent *accessorCaptureBuilder
 }

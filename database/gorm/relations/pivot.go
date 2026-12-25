@@ -32,7 +32,7 @@ import (
 // The frozen Builder widening (declared on relations.Builder in wrap.go — this is the complete
 // shape, no other Builder change):
 //
-//   - NewPivotQuery(table string, connection string) (contractsorm.Query, error)
+//   - NewPivotQuery(table string, connection string) (contractsorm.EngineQuery, error)
 //     AsPivot's newQueryWithoutRelationships() / newQueryWithoutScopes() / newModelQuery(): a
 //     fresh builder bound to the pivot's own table on the pivot's connection — "" keeps the
 //     current connection — and every select / update / delete / insert the pivot runs goes
@@ -249,7 +249,7 @@ func (p *Pivot) HasTimestampAttributes(attributes ...map[string]any) bool {
 // foreign key / related key pair constrains it, each read from the original bag with the current
 // attribute as the fallback (getOriginal($key, $this->getAttribute($key)): a null original is
 // used as-is).
-func (p *Pivot) SetKeysForSelectQuery(query contractsorm.Query) contractsorm.Query {
+func (p *Pivot) SetKeysForSelectQuery(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 	if _, ok := p.getOwnKey(); ok {
 		return query.Where(p.GetKeyName(), "=", p.keyForSaveQuery())
 	}
@@ -259,7 +259,7 @@ func (p *Pivot) SetKeysForSelectQuery(query contractsorm.Query) contractsorm.Que
 }
 
 // SetKeysForSaveQuery is AsPivot::setKeysForSaveQuery (AsPivot.php:120), the select variant.
-func (p *Pivot) SetKeysForSaveQuery(query contractsorm.Query) contractsorm.Query {
+func (p *Pivot) SetKeysForSaveQuery(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return p.SetKeysForSelectQuery(query)
 }
 
@@ -481,7 +481,7 @@ func (p *Pivot) Delete() (int64, error) {
 // constrained by the key pair. The where uses the ordered-pair array form so the compiled clause
 // is the nested group Laravel's where([...]) map produces — oracle: `where ("foreign" = ? and
 // "other" = ?)` — with the foreign-key pair first, deterministically.
-func (p *Pivot) getDeleteQuery() (contractsorm.Query, error) {
+func (p *Pivot) getDeleteQuery() (contractsorm.EngineQuery, error) {
 	query, err := p.builder.NewPivotQuery(p.GetTable(), p.connection)
 	if err != nil {
 		return nil, err
@@ -612,7 +612,7 @@ func (p *Pivot) GetQueueableID() any {
 // ?)`; the scalar 7 -> `select * from "table" where "table"."id" = ?`; the list [7, 8] ->
 // `select * from "table" where "table"."id" in (7, 8)` (Laravel inlines integer key lists; the
 // Go port binds them through WhereIn — the framework-wide key-list rendering).
-func (p *Pivot) NewQueryForRestoration(ids any) (contractsorm.Query, error) {
+func (p *Pivot) NewQueryForRestoration(ids any) (contractsorm.EngineQuery, error) {
 	if list, ok := pivotIDList(ids); ok {
 		return p.newQueryForCollectionRestoration(list)
 	}
@@ -630,7 +630,7 @@ func (p *Pivot) NewQueryForRestoration(ids any) (contractsorm.Query, error) {
 // same, the Go reading of PHP's undefined index), otherwise every id must parse as a segmented
 // restoration id and the groups join with orWhere, the first group included, exactly as
 // Laravel's unconditional orWhere renders.
-func (p *Pivot) newQueryForCollectionRestoration(ids []any) (contractsorm.Query, error) {
+func (p *Pivot) newQueryForCollectionRestoration(ids []any) (contractsorm.EngineQuery, error) {
 	if len(ids) == 0 {
 		return p.restoreByKey(ids)
 	}
@@ -655,7 +655,7 @@ func (p *Pivot) newQueryForCollectionRestoration(ids []any) (contractsorm.Query,
 		}
 
 		first, second, third, fourth := segments[0], segments[1], segments[2], segments[3]
-		query = query.OrWhere(func(inner contractsorm.Query) contractsorm.Query {
+		query = query.OrWhere(func(inner contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return inner.Where(first, "=", second).Where(third, "=", fourth)
 		})
 	}
@@ -665,7 +665,7 @@ func (p *Pivot) newQueryForCollectionRestoration(ids []any) (contractsorm.Query,
 
 // restoreFromSegments parses one "foreignKey:value:relatedKey:value" id into its where pair —
 // AsPivot.php:310-311's `->where($segments[0], $segments[1])->where($segments[2], $segments[3])`.
-func (p *Pivot) restoreFromSegments(id string) (contractsorm.Query, error) {
+func (p *Pivot) restoreFromSegments(id string) (contractsorm.EngineQuery, error) {
 	segments := strings.Split(id, ":")
 	if len(segments) < 4 {
 		return nil, errors.OrmPivotRestorationIDInvalid.Args(id)
@@ -681,7 +681,7 @@ func (p *Pivot) restoreFromSegments(id string) (contractsorm.Query, error) {
 
 // restoreByKey is Model::newQueryForRestoration (Model.php:1669) over the pivot's own qualified
 // key: a scalar key is an equality, a list a whereIn.
-func (p *Pivot) restoreByKey(ids any) (contractsorm.Query, error) {
+func (p *Pivot) restoreByKey(ids any) (contractsorm.EngineQuery, error) {
 	query, err := p.builder.NewPivotQuery(p.GetTable(), p.connection)
 	if err != nil {
 		return nil, err

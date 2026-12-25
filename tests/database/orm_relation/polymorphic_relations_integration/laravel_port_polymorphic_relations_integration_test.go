@@ -14,25 +14,10 @@ import (
 
 // This file ports Laravel's tests/Database/DatabaseEloquentPolymorphicRelationsIntegrationTest.php
 // (12.x) onto the framework ORM: one Go test per Laravel test method, named
-// TestPolymorphicRelationsIntegration_<method without the test prefix>. The four tables mirror the
-// corpus's createSchema() — posts, images and tags, each id + timestamps, and the taggables pivot
-// carrying eloquent_many_to_many_polymorphic_test_tag_id / taggable_id / taggable_type — and the
-// corpus's rows are created through the ORM with the same attach calls. Relations are loaded
-// explicitly through OrmBuilder.Load and With, the harness's lazy-loading rule: $post->tags becomes
-// Load(&post, "Tags"), since Go has no property-access magic.
-//
-// Every outcome this file asserts — the six morph-pivot counts, the two eager-load results, and the
-// chunkById page/iteration behaviour the third test asserts — was measured with the oracle
-// (.claude/laravel-oracle/oracle.php against illuminate/database v12.55.1), which executed the
-// corpus's scenarios against a real sqlite database; the SQL quoted in comments is the oracle's
-// executed statement text, not recalled.
+// TestPolymorphicRelationsIntegration_<method without the test prefix>.
 
 // --- models ------------------------------------------------------------------
 
-// polyRelationPost ports EloquentManyToManyPolymorphicTestPost: the posts table (id + timestamps)
-// with its tags() morphToMany relation. MorphClass pins the value written to and matched against
-// taggable_type — the Go counterpart of the class name Laravel stores (the oracle's pivot rows
-// carry "EloquentManyToManyPolymorphicTestPost").
 type polyRelationPost struct {
 	ID        uint             `gorm:"column:id;primaryKey;autoIncrement"`
 	CreatedAt *carbon.DateTime `gorm:"autoCreateTime;column:created_at"`
@@ -45,10 +30,6 @@ func (polyRelationPost) TableName() string { return "posts" }
 
 func (polyRelationPost) MorphClass() string { return "EloquentManyToManyPolymorphicTestPost" }
 
-// Relations declares tags(): morphToMany(EloquentManyToManyPolymorphicTestTag::class, 'taggable').
-// The corpus's pivot column for the related key is the class-derived
-// eloquent_many_to_many_polymorphic_test_tag_id, so RelatedPivotKey is set explicitly; the morph id
-// column taggable_id is the one the 'taggable' name derives.
 func (polyRelationPost) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Tags": contractsorm.MorphToMany{
@@ -61,8 +42,6 @@ func (polyRelationPost) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-// polyRelationImage ports EloquentManyToManyPolymorphicTestImage: the images table with the same
-// tags() morphToMany shape, distinguished only by its morph class.
 type polyRelationImage struct {
 	ID        uint             `gorm:"column:id;primaryKey;autoIncrement"`
 	CreatedAt *carbon.DateTime `gorm:"autoCreateTime;column:created_at"`
@@ -87,17 +66,6 @@ func (polyRelationImage) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-// polyRelationTag ports EloquentManyToManyPolymorphicTestTag: the tags table with its posts() and
-// images() morphedByMany relations. For the inverse direction the Go declaration is parent-relative:
-// ForeignPivotKey names the pivot column referencing the parent (the tag) and RelatedPivotKey the
-// column referencing the related (post / image) — the roles Laravel swaps internally for
-// morphedByMany, as the oracle's read
-//
-//	select "posts".*, ... from "posts" inner join "taggables" on "posts"."id" = "taggables"."taggable_id"
-//	where "taggables"."eloquent_many_to_many_polymorphic_test_tag_id" = ? and "taggables"."taggable_type" = ?
-//
-// shows. The morph value is resolved from the related model's MorphClass, which is what keeps
-// $tag->posts and $tag->images apart.
 type polyRelationTag struct {
 	ID        uint             `gorm:"column:id;primaryKey;autoIncrement"`
 	CreatedAt *carbon.DateTime `gorm:"autoCreateTime;column:created_at"`
@@ -128,9 +96,6 @@ func (polyRelationTag) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-// polyRelationPivot is the read-back shape for the taggables table: it pins the morph id and type
-// columns the attaches write (taggable_id and the class-name taggable_type the oracle measured, the
-// corpus registering no morph map).
 type polyRelationPivot struct {
 	TagID        uint   `gorm:"column:eloquent_many_to_many_polymorphic_test_tag_id"`
 	TaggableID   uint   `gorm:"column:taggable_id"`
@@ -141,13 +106,10 @@ func (polyRelationPivot) TableName() string { return "taggables" }
 
 // --- schema and seeding ------------------------------------------------------
 
-// polyRelationSchema mirrors the corpus's createSchema() in sqlite DDL: three id + timestamps
-// tables and the morph pivot, whose three columns the corpus's integer()/string() calls leave
-// NOT NULL.
-func polyRelationSchema(t *testing.T, query contractsorm.Query) {
+func polyRelationSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
 		`create table images (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
 		`create table tags (id integer primary key autoincrement, created_at datetime null, updated_at datetime null)`,
@@ -155,106 +117,85 @@ func polyRelationSchema(t *testing.T, query contractsorm.Query) {
 	)
 }
 
-// polyRelationCreatePost ports EloquentManyToManyPolymorphicTestPost::create(): a row carrying the
-// auto-assigned id and the automatic timestamps.
-func polyRelationCreatePost(t *testing.T, query contractsorm.Query) polyRelationPost {
+func polyRelationCreatePost(t *testing.T, tx *contractsorm.Tx) polyRelationPost {
 	t.Helper()
 
 	post := polyRelationPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[polyRelationPost]().Create(&post))
 	require.NotZero(t, post.ID, "Create must read the generated key back")
 
 	return post
 }
 
-// polyRelationCreateImage ports EloquentManyToManyPolymorphicTestImage::create().
-func polyRelationCreateImage(t *testing.T, query contractsorm.Query) polyRelationImage {
+func polyRelationCreateImage(t *testing.T, tx *contractsorm.Tx) polyRelationImage {
 	t.Helper()
 
 	image := polyRelationImage{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&image))
+	require.NoError(t, tx.Query[polyRelationImage]().Create(&image))
 	require.NotZero(t, image.ID, "Create must read the generated key back")
 
 	return image
 }
 
-// polyRelationCreateTag ports EloquentManyToManyPolymorphicTestTag::create().
-func polyRelationCreateTag(t *testing.T, query contractsorm.Query) polyRelationTag {
+func polyRelationCreateTag(t *testing.T, tx *contractsorm.Tx) polyRelationTag {
 	t.Helper()
 
 	tag := polyRelationTag{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&tag))
+	require.NoError(t, tx.Query[polyRelationTag]().Create(&tag))
 	require.NotZero(t, tag.ID, "Create must read the generated key back")
 
 	return tag
 }
 
-// polyRelationAttach ports $parent->tags()->attach($id): writes one pivot row per id (the morph
-// type from the parent's MorphClass); no pivot-existence read runs (round 6, item attach-dedup).
-func polyRelationAttach(t *testing.T, query contractsorm.Query, parent any, id uint) {
+func polyRelationAttach(t *testing.T, tx *contractsorm.Tx, parent any, id uint) {
 	t.Helper()
 
-	require.NoError(t, cloneRelationQuery(t, query).Relation(parent, "Tags").Attach([]any{id}))
+	require.NoError(t, tx.MorphToMany[polyRelationTag](parent, "Tags").Attach([]any{id}))
 }
 
 // --- ports of the corpus -----------------------------------------------------
 
-// Laravel: create post / image / tag / tag2; $post->tags()->attach($tag->id) twice (tag and tag2),
-// $image->tags()->attach($tag->id); then assertCount(2, $post->tags), (1, $image->tags),
-// (1, $tag->posts), (1, $tag->images), (1, $tag2->posts) and (0, $tag2->images). Oracle (real sqlite
-// execution): the six counts are exactly these; each attach compiles the insert
-//
-//	insert into "taggables" ("eloquent_many_to_many_polymorphic_test_tag_id", "taggable_id", "taggable_type") values (?, ?, ?)
-//
-// and each lazy read the morph-pinned join, e.g.
-//
-//	select "tags".*, ... from "tags" inner join "taggables" on "tags"."id" = "taggables"."eloquent_many_to_many_polymorphic_test_tag_id" where "taggables"."taggable_id" = ? and "taggables"."taggable_type" = ?   (bindings [1, "EloquentManyToManyPolymorphicTestPost"])
-//	select "images".*, ... from "images" inner join "taggables" on "images"."id" = "taggables"."taggable_id" where "taggables"."eloquent_many_to_many_polymorphic_test_tag_id" = ? and "taggables"."taggable_type" = ?   (bindings [1, "EloquentManyToManyPolymorphicTestImage"])
-//
-// The tag->posts / tag->images split is what pins the type half: both pivots reference tag 1, and
-// only the morph type separates the post's row from the image's; the port reads the three pivot
-// rows back as well, pinning the stored taggable_id / class-name taggable_type values.
 func TestPolymorphicRelationsIntegration_Creation(t *testing.T) {
-	query := newRelationQuery(t)
-	polyRelationSchema(t, query)
+	tx := newRelationQuery(t)
+	polyRelationSchema(t, tx)
 
-	post := polyRelationCreatePost(t, query)
-	image := polyRelationCreateImage(t, query)
-	tag := polyRelationCreateTag(t, query)
-	tag2 := polyRelationCreateTag(t, query)
+	post := polyRelationCreatePost(t, tx)
+	image := polyRelationCreateImage(t, tx)
+	tag := polyRelationCreateTag(t, tx)
+	tag2 := polyRelationCreateTag(t, tx)
 
-	polyRelationAttach(t, query, &post, tag.ID)
-	polyRelationAttach(t, query, &post, tag2.ID)
-	polyRelationAttach(t, query, &image, tag.ID)
+	polyRelationAttach(t, tx, &post, tag.ID)
+	polyRelationAttach(t, tx, &post, tag2.ID)
+	polyRelationAttach(t, tx, &image, tag.ID)
 
-	// $post->tags — the lazy load, explicit in Go; every Load re-reads.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&post, "Tags"))
+	require.NoError(t, tx.Query[polyRelationPost]().Load(&post, "Tags"))
 	assert.Len(t, post.Tags, 2)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&image, "Tags"))
+	require.NoError(t, tx.Query[polyRelationImage]().Load(&image, "Tags"))
 	assert.Len(t, image.Tags, 1)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&tag, "Posts"))
+	require.NoError(t, tx.Query[polyRelationTag]().Load(&tag, "Posts"))
 	assert.Len(t, tag.Posts, 1)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&tag, "Images"))
+	require.NoError(t, tx.Query[polyRelationTag]().Load(&tag, "Images"))
 	assert.Len(t, tag.Images, 1)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&tag2, "Posts"))
+	require.NoError(t, tx.Query[polyRelationTag]().Load(&tag2, "Posts"))
 	assert.Len(t, tag2.Posts, 1)
 
-	// assertCount(0, $tag2->images): tag2 is attached to the post only, so the image-typed read is
-	// empty.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&tag2, "Images"))
+	require.NoError(t, tx.Query[polyRelationTag]().Load(&tag2, "Images"))
 	assert.Len(t, tag2.Images, 0)
 
-	// The pivot rows the three attaches wrote, as the oracle measured them on real sqlite: post 1
-	// carries tags 1 and 2 typed "EloquentManyToManyPolymorphicTestPost", image 1 carries tag 1
-	// typed "EloquentManyToManyPolymorphicTestImage" — the class names, since the corpus registers
-	// no morph map. This pins the morph columns and their values, which the counts above can only
-	// infer from the relation reads.
-	pivots := []polyRelationPivot{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&polyRelationPivot{}).Get(&pivots))
+	// Also exercise typed MorphedByMany[R] queries directly against tag and tag2.
+	tagPosts, err := tx.MorphedByMany[polyRelationPost](&tag, "Posts").Get()
+	require.NoError(t, err)
+	assert.Len(t, tagPosts, 1)
+	tag2Images, err := tx.MorphedByMany[polyRelationImage](&tag2, "Images").Get()
+	require.NoError(t, err)
+	assert.Empty(t, tag2Images)
+
+	pivots, err := tx.Query[polyRelationPivot]().Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []polyRelationPivot{
 		{TagID: tag.ID, TaggableID: post.ID, TaggableType: "EloquentManyToManyPolymorphicTestPost"},
 		{TagID: tag2.ID, TaggableID: post.ID, TaggableType: "EloquentManyToManyPolymorphicTestPost"},
@@ -262,75 +203,44 @@ func TestPolymorphicRelationsIntegration_Creation(t *testing.T) {
 	}, pivots)
 }
 
-// Laravel: post + tag, attach; Post::with('tags')->whereId(1)->first() and
-// Tag::with('posts')->whereId(1)->first(); both relations are loaded and cross-reference the other
-// row's key. Oracle (real sqlite execution): relationLoaded('tags') and relationLoaded('posts') are
-// both true, with ids 1/1; the eager reads compile as
-//
-//	select "tags".*, ... where "taggables"."taggable_id" in (1) and "taggables"."taggable_type" = ?                              (bindings ["EloquentManyToManyPolymorphicTestPost"])
-//	select "posts".*, ... where "taggables"."eloquent_many_to_many_polymorphic_test_tag_id" in (1) and "taggables"."taggable_type" = ?   (bindings ["EloquentManyToManyPolymorphicTestPost"])
 func TestPolymorphicRelationsIntegration_EagerLoading(t *testing.T) {
-	query := newRelationQuery(t)
-	polyRelationSchema(t, query)
+	tx := newRelationQuery(t)
+	polyRelationSchema(t, tx)
 
-	post := polyRelationCreatePost(t, query)
-	tag := polyRelationCreateTag(t, query)
-	polyRelationAttach(t, query, &post, tag.ID)
+	post := polyRelationCreatePost(t, tx)
+	tag := polyRelationCreateTag(t, tx)
+	polyRelationAttach(t, tx, &post, tag.ID)
 
-	// Laravel re-reads each row with with('…')->whereId(1)->first(). The port reads through Get:
-	// First(&struct) leaves its single-row cursor open while retrieved() runs the eager query, which
-	// deadlocks on the harness's one-connection pool, while Get drains its cursor before the eager
-	// query runs. The observable is the same — the requested row, with the relation attached.
-	posts := []polyRelationPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&polyRelationPost{}).With("Tags").Where("id", 1).Get(&posts))
+	posts, err := tx.Query[polyRelationPost]().With("Tags").Where("id", 1).Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 1)
 
-	tags := []polyRelationTag{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&polyRelationTag{}).With("Posts").Where("id", 1).Get(&tags))
+	tags, err := tx.Query[polyRelationTag]().With("Posts").Where("id", 1).Get()
+	require.NoError(t, err)
 	require.Len(t, tags, 1)
 
-	// Laravel asserts relationLoaded('tags') / relationLoaded('posts'); in Go the eager load shows as
-	// the relation field being populated by the query, before any explicit Load runs.
 	require.Len(t, posts[0].Tags, 1)
 	require.Len(t, tags[0].Posts, 1)
 	assert.Equal(t, tag.ID, posts[0].Tags[0].ID)
 	assert.Equal(t, post.ID, tags[0].Posts[0].ID)
 }
 
-// Laravel: post + tag1/tag2/tag3, attach all three; $post->tags()->chunkById(2, cb) — the callback
-// fires twice, the pages' first ids are 1 and 3, and the final count is 3. Oracle (real sqlite
-// execution): two pages; page 1
-//
-//	select "tags".*, "taggables"."taggable_id" as "pivot_taggable_id", "taggables"."eloquent_many_to_many_polymorphic_test_tag_id" as "pivot_eloquent_many_to_many_polymorphic_test_tag_id", "taggables"."taggable_type" as "pivot_taggable_type" from "tags" inner join "taggables" on "tags"."id" = "taggables"."eloquent_many_to_many_polymorphic_test_tag_id" where "taggables"."taggable_id" = ? and "taggables"."taggable_type" = ? and "tags"."id" is not null order by "tags"."id" asc limit 2
-//
-// with bindings [1, "EloquentManyToManyPolymorphicTestPost"]; page 2 replaces the is-not-null check
-// by `and "tags"."id" > ?` (bindings [1, "EloquentManyToManyPolymorphicTestPost", 2]).
-//
-// The flip re-ran the oracle (php .claude/laravel-oracle/oracle.php /tmp/polyrel-chunk/oracle_stmts.php,
-// illuminate/database v12.55.1): callbacks 2, pages [1, 2] / [3], total 3, exactly the two statements
-// above. The port pins the same two page statements through the query log, Go-rendered: same select
-// list, predicates, order and limit, with the join operand order reversed
-// ("taggables"."eloquent_many_to_many_polymorphic_test_tag_id" = "tags"."id" where the oracle prints
-// the other order) and the bindings inlined as literals.
 func TestPolymorphicRelationsIntegration_ChunkById(t *testing.T) {
-	query := newRelationQuery(t)
-	polyRelationSchema(t, query)
+	tx := newRelationQuery(t)
+	polyRelationSchema(t, tx)
 
-	post := polyRelationCreatePost(t, query)
-	tag := polyRelationCreateTag(t, query)
-	tag2 := polyRelationCreateTag(t, query)
-	tag3 := polyRelationCreateTag(t, query)
-	polyRelationAttach(t, query, &post, tag.ID)
-	polyRelationAttach(t, query, &post, tag2.ID)
-	polyRelationAttach(t, query, &post, tag3.ID)
+	post := polyRelationCreatePost(t, tx)
+	tag := polyRelationCreateTag(t, tx)
+	tag2 := polyRelationCreateTag(t, tx)
+	tag3 := polyRelationCreateTag(t, tx)
+	polyRelationAttach(t, tx, &post, tag.ID)
+	polyRelationAttach(t, tx, &post, tag2.ID)
+	polyRelationAttach(t, tx, &post, tag3.ID)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	tags := []polyRelationTag{}
 	callbacks, total := 0, 0
-	require.NoError(t, withContext.WithContext(ctx).Related(&post, "Tags").ChunkById(2, &tags, func(page int) error {
+	require.NoError(t, tx.WithContext(ctx).MorphToMany[polyRelationTag](&post, "Tags").ChunkById(2, func(tags []polyRelationTag, page int) error {
 		callbacks++
 		total += len(tags)
 		require.Equal(t, callbacks, page, "the callback's page is the 1-based page number")

@@ -35,19 +35,18 @@ import (
 // where Laravel's null attribute compiles `is null` — the query log inlines the binding.
 
 func TestHasManyThrough_LimitOnAnExistingParentCompilesThePlainLimit(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
-	country := hasManyThroughCountry{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&country).First(&country))
+	country, err := tx.Query[hasManyThroughCountry]().First()
+	require.NoError(t, err)
+	require.NotNil(t, country)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	posts := []hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&country, "Posts").Take(1).Get(&posts))
+	posts, err := tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](country, "Posts").Take(1).Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 1, "the plain limit caps the existing parent's read")
 	assert.Equal(t, "A title", posts[0].Title)
 
@@ -57,18 +56,16 @@ func TestHasManyThrough_LimitOnAnExistingParentCompilesThePlainLimit(t *testing.
 }
 
 func TestHasManyThrough_LimitOnANewParentCompilesTheGroupLimit(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
 	// A prototype far parent: no key, so the relation partitions by "users"."country_id" — the
 	// through first key — and the statement executes on sqlite (T8) matching no row.
-	posts := []hasManyThroughPost{}
-	require.NoError(t, withContext.WithContext(ctx).Related(&hasManyThroughCountry{}, "Posts").Limit(1).Get(&posts))
+	posts, err := tx.WithContext(ctx).HasManyThrough[hasManyThroughPost](&hasManyThroughCountry{}, "Posts").Limit(1).Get()
+	require.NoError(t, err)
 	assert.Empty(t, posts)
 
 	logs := databasedb.GetQueryLog(ctx)
@@ -91,19 +88,19 @@ func TestHasManyThrough_LimitOnANewParentCompilesTheGroupLimit(t *testing.T) {
 //
 // and each country carries one post.
 func TestHasManyThrough_EagerLimitCompilesTheGroupLimit(t *testing.T) {
-	query := newRelationQuery(t)
-	hasManyThroughSchema(t, query)
-	hasManyThroughSeedData(t, query)
-	hasManyThroughSeedDataExtended(t, query)
+	tx := newRelationQuery(t)
+	hasManyThroughSchema(t, tx)
+	hasManyThroughSeedData(t, tx)
+	hasManyThroughSeedDataExtended(t, tx)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	found := []hasManyThroughCountry{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&hasManyThroughCountry{}).OrderBy("id").
-		With("Posts", func(q contractsorm.Query) contractsorm.Query { return q.Limit(1) }).
-		Get(&found))
+	found, err := tx.WithContext(ctx).Query[hasManyThroughCountry]().OrderBy("id").
+		WithRel[hasManyThroughPost]("Posts", func(q contractsorm.Query[hasManyThroughPost]) contractsorm.Query[hasManyThroughPost] {
+		return q.Limit(1)
+	}).
+		Get()
+	require.NoError(t, err)
 	require.Len(t, found, 2)
 	assert.Len(t, found[0].Posts, 1, "the eager callback's limit caps rows per far parent")
 	assert.Len(t, found[1].Posts, 1)

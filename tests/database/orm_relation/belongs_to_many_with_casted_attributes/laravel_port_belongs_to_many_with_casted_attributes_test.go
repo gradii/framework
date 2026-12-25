@@ -106,10 +106,10 @@ func (belongsToManyWithCastedAttributesRelated) TableName() string { return "rel
 // belongsToManyWithCastedAttributesSchema is the schema the corpus's relation implies: the parents
 // table keyed by parent_key, the relateds table keyed by related_key, and the pivot table named
 // 'relation', whose foreign_key column is the varchar that carries the casted '1'.
-func belongsToManyWithCastedAttributesSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyWithCastedAttributesSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table parents (id integer primary key autoincrement, parent_key integer not null)`,
 		`create table relateds (related_key integer primary key not null)`,
 		`create table relation (foreign_key varchar not null, related_key integer not null)`,
@@ -119,20 +119,22 @@ func belongsToManyWithCastedAttributesSchema(t *testing.T, query contractsorm.Qu
 // belongsToManyWithCastedAttributesSeedData creates the corpus's fixtures as rows: the two parents
 // keyed 1 and 2, the one related row, and the one pivot row whose foreign_key is the text '1' —
 // the Go representation of the corpus's casted pivot attribute (__toString() = '1').
-func belongsToManyWithCastedAttributesSeedData(t *testing.T, query contractsorm.Query) {
+func belongsToManyWithCastedAttributesSeedData(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	for _, parentKey := range []int{1, 2} {
 		parent := belongsToManyWithCastedAttributesParent{ParentKey: parentKey}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+		require.NoError(t, tx.Query[belongsToManyWithCastedAttributesParent]().Create(&parent))
 	}
 
 	related := belongsToManyWithCastedAttributesRelated{RelatedKey: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&related))
+	require.NoError(t, tx.Query[belongsToManyWithCastedAttributesRelated]().Create(&related))
 
 	// A string value, not an int: the pivot's foreign_key arrives as '1', so matching the parent
 	// keyed 1 is the loader's dictKey normalisation at work, not a typed lookup.
-	require.NoError(t, cloneRelationQuery(t, query).Table("relation").Create(map[string]any{
+	cloner, ok := tx.EngineQuery().(contractsorm.QueryWithClone)
+	require.True(t, ok, "the ORM engine query must support Clone")
+	require.NoError(t, cloner.Clone().Table("relation").Create(map[string]any{
 		"foreign_key": "1",
 		"related_key": 1,
 	}))
@@ -143,20 +145,19 @@ func belongsToManyWithCastedAttributesSeedData(t *testing.T, query contractsorm.
 // TestBelongsToManyWithCastedAttributes_ModelsAreProperlyMatchedToParents ports
 // testModelsAreProperlyMatchedToParents.
 func TestBelongsToManyWithCastedAttributes_ModelsAreProperlyMatchedToParents(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithCastedAttributesSchema(t, query)
-	belongsToManyWithCastedAttributesSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithCastedAttributesSchema(t, tx)
+	belongsToManyWithCastedAttributesSeedData(t, tx)
 
 	// Laravel: $relation->match([$model1, $model2], Collection::wrap($result1), 'foo') — the Go
 	// loader performs the same dictionary match inside an eager load, so that is the port's call.
 	// The port reads through Get: First would leave its single-row cursor open while the eager
 	// query runs, against the harness's one-connection pool.
-	found := []belongsToManyWithCastedAttributesParent{}
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&belongsToManyWithCastedAttributesParent{}).
+	found, err := tx.Query[belongsToManyWithCastedAttributesParent]().
 		With("Foo").
 		OrderBy("parent_key", "asc").
-		Get(&found))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, found, 2)
 	require.Equal(t, 1, found[0].ParentKey)
 	require.Equal(t, 2, found[1].ParentKey)

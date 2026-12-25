@@ -305,7 +305,7 @@ func (r *Container) MakeNotification() contractsnotification.Manager {
 	return instance.(contractsnotification.Manager)
 }
 
-func (r *Container) MakeOrm() contractsorm.Orm {
+func (r *Container) MakeOrm() contractsorm.Engine {
 	instance, err := r.Make(facades.FacadeToBinding[facades.Orm])
 	if err != nil {
 		logMakeErrorIfNeeded(err)
@@ -315,7 +315,7 @@ func (r *Container) MakeOrm() contractsorm.Orm {
 		return nil
 	}
 
-	return instance.(contractsorm.Orm)
+	return instance.(contractsorm.Engine)
 }
 
 func (r *Container) MakeProcess() contractsprocess.Process {

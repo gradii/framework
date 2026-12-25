@@ -104,22 +104,19 @@ func (mdTag) TableName() string { return "tags" }
 
 func mdStrPtr(s string) *string { return &s }
 
-func mdWithQueryLog(t *testing.T, query contractsorm.Query) (contractsorm.Query, context.Context) {
+func mdWithQueryLog(t *testing.T, tx *contractsorm.Tx) (*contractsorm.Tx, context.Context) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must implement QueryWithContext")
-
-	return withCtx.WithContext(ctx), ctx
+	return tx.WithContext(ctx), ctx
 }
 
 // mdSetup mirrors EloquentMultiDimensionalArrayEagerLoadingTest::afterRefreshingDatabase().
-func mdSetup(t *testing.T) contractsorm.Query {
+func mdSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement)`,
 		`create table avatars (id integer primary key autoincrement, user_id integer not null)`,
 		`create table posts (id integer primary key autoincrement, title varchar not null, content varchar not null, user_id integer not null)`,
@@ -129,41 +126,40 @@ func mdSetup(t *testing.T) contractsorm.Query {
 	)
 
 	user := mdUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[mdUser]().Create(&user))
 
 	avatar := mdAvatar{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Avatar").Create(&avatar))
+	require.NoError(t, tx.HasOne[mdAvatar](&user, "Avatar").Create(&avatar))
 
 	posts := []mdPost{
 		{Title: mdStrPtr("1. post title"), Content: mdStrPtr("1. post content")},
 		{Title: mdStrPtr("2. post title"), Content: mdStrPtr("2. post content")},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation).CreateMany(&posts))
+	require.NoError(t, tx.HasMany[mdPost](&user, "Posts").CreateMany(posts))
 
 	for i := range posts {
 		img := mdImage{}
-		require.NoError(t, cloneRelationQuery(t, query).Related(&posts[i], "Image").Create(&img))
+		require.NoError(t, tx.HasOne[mdImage](&posts[i], "Image").Create(&img))
 
 		comment := mdComment{Title: mdStrPtr("comment title"), Content: mdStrPtr("comment content")}
-		require.NoError(t, cloneRelationQuery(t, query).Related(&posts[i], "Comments").Create(&comment))
+		require.NoError(t, tx.HasMany[mdComment](&posts[i], "Comments").Create(&comment))
 
 		for range 3 {
 			tag := mdTag{}
-			require.NoError(t, cloneRelationQuery(t, query).Related(&comment, "Tags").Create(&tag))
+			require.NoError(t, tx.HasMany[mdTag](&comment, "Tags").Create(&tag))
 		}
 	}
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentMultiDimensionalArrayEagerLoading_ItCanEagerLoad(t *testing.T) {
-	query := mdSetup(t)
-	logged, ctx := mdWithQueryLog(t, query)
+	tx := mdSetup(t)
+	logged, ctx := mdWithQueryLog(t, tx)
 
-	var users []mdUser
-	require.NoError(t, logged.Model(&mdUser{}).
+	users, err := logged.Query[mdUser]().
 		With(
 			"Avatar",
 			map[string]any{
@@ -175,7 +171,8 @@ func TestEloquentMultiDimensionalArrayEagerLoading_ItCanEagerLoad(t *testing.T) 
 				},
 			},
 		).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 6)
@@ -209,19 +206,19 @@ func TestEloquentMultiDimensionalArrayEagerLoading_ItCanEagerLoad(t *testing.T) 
 }
 
 func TestEloquentMultiDimensionalArrayEagerLoading_ItAppliesConstraintsViaClosuresAndCanContinueEagerLoading(t *testing.T) {
-	query := mdSetup(t)
-	logged, ctx := mdWithQueryLog(t, query)
+	tx := mdSetup(t)
+	logged, ctx := mdWithQueryLog(t, tx)
 
-	var users []mdUser
-	require.NoError(t, logged.Model(&mdUser{}).
+	users, err := logged.Query[mdUser]().
 		With(map[string]any{
-			"Posts": func(q contractsorm.Query) contractsorm.Query {
+			"Posts": contractsorm.Rel[mdPost](func(q contractsorm.Query[mdPost]) contractsorm.Query[mdPost] {
 				return q.WithCount("Comments").With(map[string]any{
 					"Comments": []string{"Tags"},
 				})
-			},
+			}),
 		}).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 4)
@@ -248,17 +245,17 @@ func TestEloquentMultiDimensionalArrayEagerLoading_ItAppliesConstraintsViaClosur
 }
 
 func TestEloquentMultiDimensionalArrayEagerLoading_ItCanSpecifyAttributesToSelectInKeys(t *testing.T) {
-	query := mdSetup(t)
-	logged, ctx := mdWithQueryLog(t, query)
+	tx := mdSetup(t)
+	logged, ctx := mdWithQueryLog(t, tx)
 
-	var users []mdUser
-	require.NoError(t, logged.Model(&mdUser{}).
+	users, err := logged.Query[mdUser]().
 		With(map[string]any{
 			"Posts:id,title,user_id": map[string]any{
 				"Comments:id,content,post_id": []string{"Tags"},
 			},
 		}).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 4)
@@ -292,18 +289,18 @@ func TestEloquentMultiDimensionalArrayEagerLoading_ItCanSpecifyAttributesToSelec
 }
 
 func TestEloquentMultiDimensionalArrayEagerLoading_ItMixesWithDotNotation(t *testing.T) {
-	query := mdSetup(t)
-	logged, ctx := mdWithQueryLog(t, query)
+	tx := mdSetup(t)
+	logged, ctx := mdWithQueryLog(t, tx)
 
-	var users []mdUser
-	require.NoError(t, logged.Model(&mdUser{}).
+	users, err := logged.Query[mdUser]().
 		With(
 			map[string]any{
 				"Posts": []string{"Comments"},
 			},
 			"Posts.Image",
 		).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 4)
@@ -325,22 +322,22 @@ func TestEloquentMultiDimensionalArrayEagerLoading_ItMixesWithDotNotation(t *tes
 }
 
 func TestEloquentMultiDimensionalArrayEagerLoading_ItMixesConstraintsFromDotNotation(t *testing.T) {
-	query := mdSetup(t)
-	logged, ctx := mdWithQueryLog(t, query)
+	tx := mdSetup(t)
+	logged, ctx := mdWithQueryLog(t, tx)
 
-	var users []mdUser
-	require.NoError(t, logged.Model(&mdUser{}).
+	users, err := logged.Query[mdUser]().
 		With(map[string]any{
-			"Posts.Comments": func(q contractsorm.Query) contractsorm.Query {
+			"Posts.Comments": contractsorm.Rel[mdComment](func(q contractsorm.Query[mdComment]) contractsorm.Query[mdComment] {
 				return q.With("Tags")
-			},
+			}),
 			"Posts:id,title,user_id": map[string]any{
-				"Comments": func(q contractsorm.Query) contractsorm.Query {
+				"Comments": contractsorm.Rel[mdComment](func(q contractsorm.Query[mdComment]) contractsorm.Query[mdComment] {
 					return q.WithCount("Tags")
-				},
+				}),
 			},
 		}).
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 4)

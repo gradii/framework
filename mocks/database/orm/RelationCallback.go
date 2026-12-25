@@ -21,19 +21,19 @@ func (_m *RelationCallback) EXPECT() *RelationCallback_Expecter {
 }
 
 // Execute provides a mock function with given fields: query
-func (_m *RelationCallback) Execute(query orm.Query) orm.Query {
+func (_m *RelationCallback) Execute(query orm.EngineQuery) orm.EngineQuery {
 	ret := _m.Called(query)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Execute")
 	}
 
-	var r0 orm.Query
-	if rf, ok := ret.Get(0).(func(orm.Query) orm.Query); ok {
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(orm.EngineQuery) orm.EngineQuery); ok {
 		r0 = rf(query)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Query)
+			r0 = ret.Get(0).(orm.EngineQuery)
 		}
 	}
 
@@ -46,24 +46,24 @@ type RelationCallback_Execute_Call struct {
 }
 
 // Execute is a helper method to define mock.On call
-//   - query orm.Query
+//   - query orm.EngineQuery
 func (_e *RelationCallback_Expecter) Execute(query interface{}) *RelationCallback_Execute_Call {
 	return &RelationCallback_Execute_Call{Call: _e.mock.On("Execute", query)}
 }
 
-func (_c *RelationCallback_Execute_Call) Run(run func(query orm.Query)) *RelationCallback_Execute_Call {
+func (_c *RelationCallback_Execute_Call) Run(run func(query orm.EngineQuery)) *RelationCallback_Execute_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(orm.Query))
+		run(args[0].(orm.EngineQuery))
 	})
 	return _c
 }
 
-func (_c *RelationCallback_Execute_Call) Return(_a0 orm.Query) *RelationCallback_Execute_Call {
+func (_c *RelationCallback_Execute_Call) Return(_a0 orm.EngineQuery) *RelationCallback_Execute_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *RelationCallback_Execute_Call) RunAndReturn(run func(orm.Query) orm.Query) *RelationCallback_Execute_Call {
+func (_c *RelationCallback_Execute_Call) RunAndReturn(run func(orm.EngineQuery) orm.EngineQuery) *RelationCallback_Execute_Call {
 	_c.Call.Return(run)
 	return _c
 }

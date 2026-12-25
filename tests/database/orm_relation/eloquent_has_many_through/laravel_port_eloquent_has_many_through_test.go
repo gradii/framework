@@ -71,11 +71,11 @@ func (ehmtUser) Relations() map[string]contractsorm.Relation {
 			Through:   &ehmtTeam{},
 			FirstKey:  "owner_id",
 			SecondKey: "team_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("select_users_id", func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ehmtUserWithGlobalScope](func(q contractsorm.Query[ehmtUserWithGlobalScope]) contractsorm.Query[ehmtUserWithGlobalScope] {
+				return q.ApplyScope("select_users_id", func(q contractsorm.Query[ehmtUserWithGlobalScope]) contractsorm.Query[ehmtUserWithGlobalScope] {
 					return q.Select("users.id")
 				})
-			},
+			}),
 		},
 		"Team": contractsorm.BelongsTo{
 			Related:    &ehmtTeam{},
@@ -131,9 +131,9 @@ func (ehmtTeam) Relations() map[string]contractsorm.Relation {
 			Through:   &ehmtUser{},
 			FirstKey:  "team_id",
 			SecondKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ehmtArticle](func(q contractsorm.Query[ehmtArticle]) contractsorm.Query[ehmtArticle] {
 				return q.Latest()
-			},
+			}),
 		},
 	}
 }
@@ -191,11 +191,11 @@ func (ehmtArticle) Relations() map[string]contractsorm.Relation {
 
 // --- helpers & schema --------------------------------------------------------
 
-func ehmtSetup(t *testing.T) contractsorm.Query {
+func ehmtSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, slug varchar null, team_id integer null, name varchar not null)`,
 		`create table teams (id integer primary key autoincrement, owner_id integer null, owner_slug varchar null)`,
 		`create table categories (id integer primary key autoincrement, parent_id integer null, deleted_at datetime null)`,
@@ -203,7 +203,7 @@ func ehmtSetup(t *testing.T) contractsorm.Query {
 		`create table articles (id integer primary key autoincrement, user_id integer not null, title varchar not null unique, created_at datetime null, updated_at datetime null)`,
 	)
 
-	return query
+	return tx
 }
 
 func ehmtStringPtr(s string) *string { return &s }
@@ -220,14 +220,12 @@ func ehmtArticleIs(a, b *ehmtArticle) bool {
 	return a != nil && b != nil && a.ID != 0 && a.ID == b.ID && a.TableName() == b.TableName()
 }
 
-func ehmtWithQueryLog(t *testing.T, query contractsorm.Query) (contractsorm.Query, context.Context) {
+func ehmtWithQueryLog(t *testing.T, tx *contractsorm.Tx) (*contractsorm.Tx, context.Context) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	return withCtx.WithContext(ctx), ctx
+	return tx.WithContext(ctx), ctx
 }
 
 // ehmtWasRecentlyCreated inspects the query log of a FirstOrCreate / CreateOrFirst call: true when
@@ -244,39 +242,40 @@ func ehmtWasRecentlyCreated(ctx context.Context) bool {
 // --- ports of the corpus -----------------------------------------------------
 
 func TestEloquentHasManyThrough_BasicCreateAndRetrieve(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	user := ehmtUser{Name: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&user))
 
 	team1 := ehmtTeam{OwnerID: &user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team1))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team1))
 	team2 := ehmtTeam{OwnerID: &user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team2))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team2))
 
 	mate1 := ehmtUser{Name: "John", TeamID: &team1.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&mate1))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&mate1))
 	mate2 := ehmtUser{Name: "Jack", TeamID: &team2.ID, Slug: nil}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&mate2))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&mate2))
 
 	unrelated := ehmtUser{Name: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&unrelated))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&unrelated))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "TeamMates"))
+	require.NoError(t, tx.Query[ehmtUser]().Load(&user, "TeamMates"))
 	mateIDs := make([]uint64, len(user.TeamMates))
 	for i, m := range user.TeamMates {
 		mateIDs[i] = m.ID
 	}
 	assert.Equal(t, []uint64{mate1.ID, mate2.ID}, mateIDs)
 
-	var hasIDs []uint64
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehmtUser{}).Has("TeamMates").Pluck("id", &hasIDs))
+	hasIDs, err := tx.Query[ehmtUser]().Has("TeamMates").PluckValues[uint64]("id")
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{user.ID}, hasIDs)
 
-	loggedFirst, ctxFirst := ehmtWithQueryLog(t, query)
-	var firstResult ehmtUser
-	require.NoError(t, loggedFirst.Related(&user, "TeamMates").First(&firstResult))
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&mate1))
+	loggedFirst, ctxFirst := ehmtWithQueryLog(t, tx)
+	firstResult, err := loggedFirst.HasManyThrough[ehmtUser](&user, "TeamMates").First()
+	require.NoError(t, err)
+	require.NotNil(t, firstResult)
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(&mate1))
 	assert.Equal(t, mate1.ID, firstResult.ID)
 	assert.Equal(t, mate1.Name, firstResult.Name)
 	assert.Equal(t, mate1.TeamID, firstResult.TeamID)
@@ -285,10 +284,11 @@ func TestEloquentHasManyThrough_BasicCreateAndRetrieve(t *testing.T) {
 	require.Len(t, firstLogs, 1)
 	assert.Contains(t, firstLogs[0].Query, `as "laravel_through_key"`)
 
-	loggedWhere, ctxWhere := ehmtWithQueryLog(t, query)
-	var jackResult ehmtUser
-	require.NoError(t, loggedWhere.Related(&user, "TeamMates").Where("name", "Jack").First(&jackResult))
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&mate2))
+	loggedWhere, ctxWhere := ehmtWithQueryLog(t, tx)
+	jackResult, err := loggedWhere.HasManyThrough[ehmtUser](&user, "TeamMates").Where("name", "Jack").First()
+	require.NoError(t, err)
+	require.NotNil(t, jackResult)
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(&mate2))
 	assert.Equal(t, mate2.ID, jackResult.ID)
 	assert.Equal(t, mate2.Name, jackResult.Name)
 	assert.Equal(t, mate2.TeamID, jackResult.TeamID)
@@ -299,18 +299,18 @@ func TestEloquentHasManyThrough_BasicCreateAndRetrieve(t *testing.T) {
 }
 
 func TestEloquentHasManyThrough_GlobalScopeColumns(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	user := ehmtUser{Name: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&user))
 
 	team1 := ehmtTeam{OwnerID: &user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team1))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team1))
 
 	mate := ehmtUser{Name: str.Random(16), TeamID: &team1.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&mate))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&mate))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "TeamMatesWithGlobalScope"))
+	require.NoError(t, tx.Query[ehmtUser]().Load(&user, "TeamMatesWithGlobalScope"))
 	require.Len(t, user.TeamMatesWithGlobalScope, 1)
 	assert.Equal(t, uint64(2), user.TeamMatesWithGlobalScope[0].ID)
 	require.NotNil(t, user.TeamMatesWithGlobalScope[0].LaravelThroughKey)
@@ -320,63 +320,63 @@ func TestEloquentHasManyThrough_GlobalScopeColumns(t *testing.T) {
 }
 
 func TestEloquentHasManyThrough_HasSelf(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	user := ehmtUser{Name: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&user))
 
 	team := ehmtTeam{OwnerID: &user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 
 	mate := ehmtUser{Name: str.Random(16), TeamID: &team.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&mate))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&mate))
 
-	var users []ehmtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehmtUser{}).Has("TeamMates").Get(&users))
+	users, err := tx.Query[ehmtUser]().Has("TeamMates").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 }
 
 func TestEloquentHasManyThrough_HasSelfCustomOwnerKey(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	slug := str.Random(16)
 	user := ehmtUser{Slug: &slug, Name: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&user))
 
 	team := ehmtTeam{OwnerSlug: user.Slug}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 
 	mate := ehmtUser{Name: str.Random(16), TeamID: &team.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&mate))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&mate))
 
-	var users []ehmtUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehmtUser{}).Has("TeamMatesBySlug").Get(&users))
+	users, err := tx.Query[ehmtUser]().Has("TeamMatesBySlug").Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 1)
 }
 
 func TestEloquentHasManyThrough_HasSameParentAndThroughParentTable(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	cat1 := ehmtCategory{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&cat1))
+	require.NoError(t, tx.Query[ehmtCategory]().Create(&cat1))
 	cat2 := ehmtCategory{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&cat2))
+	require.NoError(t, tx.Query[ehmtCategory]().Create(&cat2))
 
 	cat3 := ehmtCategory{ParentID: &cat1.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&cat3))
+	require.NoError(t, tx.Query[ehmtCategory]().Create(&cat3))
 
 	cat4 := ehmtCategory{ParentID: &cat2.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&cat4))
-	_, err := cloneRelationQuery(t, query).Delete(&cat4)
+	require.NoError(t, tx.Query[ehmtCategory]().Create(&cat4))
+	_, err := tx.Query[ehmtCategory]().Delete(&cat4)
 	require.NoError(t, err)
 
 	prod1 := ehmtProduct{CategoryID: cat3.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&prod1))
+	require.NoError(t, tx.Query[ehmtProduct]().Create(&prod1))
 	prod2 := ehmtProduct{CategoryID: cat4.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&prod2))
+	require.NoError(t, tx.Query[ehmtProduct]().Create(&prod2))
 
-	var categories []ehmtCategory
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehmtCategory{}).Has("SubProducts").Get(&categories))
+	categories, err := tx.Query[ehmtCategory]().Has("SubProducts").Get()
+	require.NoError(t, err)
 
 	ids := make([]uint64, len(categories))
 	for i, c := range categories {
@@ -386,21 +386,19 @@ func TestEloquentHasManyThrough_HasSameParentAndThroughParentTable(t *testing.T)
 }
 
 func TestEloquentHasManyThrough_FirstOrNewOnMissingRecord(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	taylor := ehmtUser{Name: "Taylor", Slug: ehmtStringPtr("taylor")}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&taylor))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&taylor))
 	team := ehmtTeam{OwnerID: &taylor.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 
-	var user1 ehmtUser
-	rel, ok := cloneRelationQuery(t, query).Related(&taylor, "TeamMates").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.FirstOrNew(
-		&user1,
+	user1, err := tx.HasManyThrough[ehmtUser](&taylor, "TeamMates").FirstOrNew(
 		map[string]any{"slug": "tony"},
 		map[string]any{"name": "Tony", "team_id": team.ID},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, user1)
 
 	assert.Zero(t, user1.ID)
 	require.NotNil(t, user1.TeamID)
@@ -409,30 +407,28 @@ func TestEloquentHasManyThrough_FirstOrNewOnMissingRecord(t *testing.T) {
 	assert.Equal(t, "tony", *user1.Slug)
 	assert.Equal(t, "Tony", user1.Name)
 
-	count, err := cloneRelationQuery(t, query).Model(&ehmtUser{}).Count()
+	count, err := tx.Query[ehmtUser]().Count()
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, count)
 }
 
 func TestEloquentHasManyThrough_FirstOrNewWhenRecordExists(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	taylor := ehmtUser{Name: "Taylor", Slug: ehmtStringPtr("taylor")}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&taylor))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&taylor))
 	team := ehmtTeam{OwnerID: &taylor.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 
 	existingTony := ehmtUser{Name: "Tony Messias", Slug: ehmtStringPtr("tony")}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team, "Members").(contractsorm.HasManyRelation).Create(&existingTony))
+	require.NoError(t, tx.HasMany[ehmtUser](&team, "Members").Create(&existingTony))
 
-	var newTony ehmtUser
-	rel, ok := cloneRelationQuery(t, query).Related(&taylor, "TeamMates").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.FirstOrNew(
-		&newTony,
+	newTony, err := tx.HasManyThrough[ehmtUser](&taylor, "TeamMates").FirstOrNew(
 		map[string]any{"slug": "tony"},
 		map[string]any{"name": "Tony", "team_id": team.ID},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, newTony)
 
 	assert.NotZero(t, newTony.ID)
 	require.NotNil(t, newTony.TeamID)
@@ -441,30 +437,28 @@ func TestEloquentHasManyThrough_FirstOrNewWhenRecordExists(t *testing.T) {
 	assert.Equal(t, "tony", *newTony.Slug)
 	assert.Equal(t, "Tony Messias", newTony.Name)
 
-	assert.True(t, ehmtUserIs(&existingTony, &newTony))
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&existingTony))
+	assert.True(t, ehmtUserIs(&existingTony, newTony))
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(&existingTony))
 	require.NotNil(t, existingTony.Slug)
 	assert.Equal(t, "tony", *existingTony.Slug)
 	assert.Equal(t, "Tony Messias", existingTony.Name)
 }
 
 func TestEloquentHasManyThrough_FirstOrCreateWhenModelDoesntExist(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	owner := ehmtUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&owner))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&owner))
 	team := ehmtTeam{OwnerID: &owner.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 
-	logged, ctx := ehmtWithQueryLog(t, query)
-	var mate ehmtUser
-	rel, ok := logged.Related(&owner, "TeamMates").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.FirstOrCreate(
-		&mate,
+	logged, ctx := ehmtWithQueryLog(t, tx)
+	mate, err := logged.HasManyThrough[ehmtUser](&owner, "TeamMates").FirstOrCreate(
 		map[string]any{"slug": "adam"},
 		map[string]any{"name": "Adam"},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, mate)
 
 	assert.True(t, ehmtWasRecentlyCreated(ctx))
 	assert.NotZero(t, mate.ID)
@@ -475,29 +469,27 @@ func TestEloquentHasManyThrough_FirstOrCreateWhenModelDoesntExist(t *testing.T) 
 }
 
 func TestEloquentHasManyThrough_FirstOrCreateWhenModelExists(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	owner := ehmtUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&owner))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&owner))
 	team := ehmtTeam{OwnerID: &owner.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 
 	seeded := ehmtUser{Slug: ehmtStringPtr("adam"), Name: "Adam Wathan"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team, "Members").(contractsorm.HasManyRelation).Create(&seeded))
+	require.NoError(t, tx.HasMany[ehmtUser](&team, "Members").Create(&seeded))
 
-	logged, ctx := ehmtWithQueryLog(t, query)
-	var mate ehmtUser
-	rel, ok := logged.Related(&owner, "TeamMates").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.FirstOrCreate(
-		&mate,
+	logged, ctx := ehmtWithQueryLog(t, tx)
+	mate, err := logged.HasManyThrough[ehmtUser](&owner, "TeamMates").FirstOrCreate(
 		map[string]any{"slug": "adam"},
 		map[string]any{"name": "Adam"},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, mate)
 
 	assert.False(t, ehmtWasRecentlyCreated(ctx))
 	require.NotNil(t, mate.TeamID)
-	require.NoError(t, cloneRelationQuery(t, query).Load(&mate, "Team"))
+	require.NoError(t, tx.Query[ehmtUser]().Load(mate, "Team"))
 	assert.True(t, ehmtTeamIs(&team, mate.Team))
 	assert.Equal(t, "Adam Wathan", mate.Name)
 	require.NotNil(t, mate.Slug)
@@ -505,206 +497,196 @@ func TestEloquentHasManyThrough_FirstOrCreateWhenModelExists(t *testing.T) {
 }
 
 func TestEloquentHasManyThrough_FirstOrCreateRegressionIssue(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	team1 := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team1))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team1))
 	team2 := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team2))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team2))
 
 	jane := ehmtUser{Name: "Jane", Slug: ehmtStringPtr("jane")}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team2, "Members").(contractsorm.HasManyRelation).Create(&jane))
+	require.NoError(t, tx.HasMany[ehmtUser](&team2, "Members").Create(&jane))
 	john := ehmtUser{Name: "John", Slug: ehmtStringPtr("john")}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team1, "Members").(contractsorm.HasManyRelation).Create(&john))
+	require.NoError(t, tx.HasMany[ehmtUser](&team1, "Members").Create(&john))
 
 	taylor := ehmtUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&taylor))
-	_, err := cloneRelationQuery(t, query).Model(&team1).Where("id", team1.ID).Update("owner_id", taylor.ID)
+	require.NoError(t, tx.Query[ehmtUser]().Create(&taylor))
+	_, err := tx.Query[ehmtTeam]().Where("id", team1.ID).Update("owner_id", taylor.ID)
 	require.NoError(t, err)
 
-	logged, ctx := ehmtWithQueryLog(t, query)
-	var newJohn ehmtUser
-	rel, ok := logged.Related(&taylor, "TeamMates").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.FirstOrCreate(
-		&newJohn,
+	logged, ctx := ehmtWithQueryLog(t, tx)
+	newJohn, err := logged.HasManyThrough[ehmtUser](&taylor, "TeamMates").FirstOrCreate(
 		map[string]any{"slug": "john"},
 		map[string]any{"name": "John Doe"},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, newJohn)
 
 	assert.False(t, ehmtWasRecentlyCreated(ctx))
-	assert.True(t, ehmtUserIs(&john, &newJohn))
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&newJohn))
+	assert.True(t, ehmtUserIs(&john, newJohn))
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(newJohn))
 	require.NotNil(t, newJohn.Slug)
 	assert.Equal(t, "john", *newJohn.Slug)
 	assert.Equal(t, "John", newJohn.Name)
 
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&john))
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(&john))
 	require.NotNil(t, john.Slug)
 	assert.Equal(t, "john", *john.Slug)
 	assert.Equal(t, "John", john.Name)
 
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&jane))
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(&jane))
 	require.NotNil(t, jane.Slug)
 	assert.Equal(t, "jane", *jane.Slug)
 	assert.Equal(t, "Jane", jane.Name)
 }
 
 func TestEloquentHasManyThrough_CreateOrFirstWhenRecordDoesntExist(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	team := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 	tony := ehmtUser{Name: "Tony"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team, "Members").(contractsorm.HasManyRelation).Create(&tony))
+	require.NoError(t, tx.HasMany[ehmtUser](&team, "Members").Create(&tony))
 
-	logged, ctx := ehmtWithQueryLog(t, query)
-	var article ehmtArticle
-	rel, ok := logged.Related(&team, "Articles").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.CreateOrFirst(
-		&article,
+	logged, ctx := ehmtWithQueryLog(t, tx)
+	article, err := logged.HasManyThrough[ehmtArticle](&team, "Articles").CreateOrFirst(
 		map[string]any{"title": "Laravel Forever"},
 		map[string]any{"user_id": tony.ID},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, article)
 
 	assert.True(t, ehmtWasRecentlyCreated(ctx))
 	assert.Equal(t, "Laravel Forever", article.Title)
-	require.NoError(t, cloneRelationQuery(t, query).Load(&article, "User"))
+	require.NoError(t, tx.Query[ehmtArticle]().Load(article, "User"))
 	assert.True(t, ehmtUserIs(&tony, article.User))
 }
 
 func TestEloquentHasManyThrough_CreateOrFirstWhenRecordExists(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	team := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 	taylor := ehmtUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team, "Members").(contractsorm.HasManyRelation).Create(&taylor))
+	require.NoError(t, tx.HasMany[ehmtUser](&team, "Members").Create(&taylor))
 	tony := ehmtUser{Name: "Tony"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team, "Members").(contractsorm.HasManyRelation).Create(&tony))
+	require.NoError(t, tx.HasMany[ehmtUser](&team, "Members").Create(&tony))
 
 	existingArticle := ehmtArticle{Title: "Laravel Forever"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&taylor, "Articles").(contractsorm.HasManyRelation).Create(&existingArticle))
+	require.NoError(t, tx.HasMany[ehmtArticle](&taylor, "Articles").Create(&existingArticle))
 
-	logged, ctx := ehmtWithQueryLog(t, query)
-	var newArticle ehmtArticle
-	rel, ok := logged.Related(&team, "Articles").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.CreateOrFirst(
-		&newArticle,
+	logged, ctx := ehmtWithQueryLog(t, tx)
+	newArticle, err := logged.HasManyThrough[ehmtArticle](&team, "Articles").CreateOrFirst(
 		map[string]any{"title": "Laravel Forever"},
 		map[string]any{"user_id": tony.ID},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, newArticle)
 
 	assert.False(t, ehmtWasRecentlyCreated(ctx))
 	assert.Equal(t, "Laravel Forever", newArticle.Title)
-	require.NoError(t, cloneRelationQuery(t, query).Load(&newArticle, "User"))
+	require.NoError(t, tx.Query[ehmtArticle]().Load(newArticle, "User"))
 	assert.True(t, ehmtUserIs(&taylor, newArticle.User))
-	assert.True(t, ehmtArticleIs(&existingArticle, &newArticle))
+	assert.True(t, ehmtArticleIs(&existingArticle, newArticle))
 }
 
 func TestEloquentHasManyThrough_CreateOrFirstWhenRecordExistsInTransaction(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	team := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 	taylor := ehmtUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team, "Members").(contractsorm.HasManyRelation).Create(&taylor))
+	require.NoError(t, tx.HasMany[ehmtUser](&team, "Members").Create(&taylor))
 	tony := ehmtUser{Name: "Tony"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team, "Members").(contractsorm.HasManyRelation).Create(&tony))
+	require.NoError(t, tx.HasMany[ehmtUser](&team, "Members").Create(&tony))
 
 	existingArticle := ehmtArticle{Title: "Laravel Forever"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&taylor, "Articles").(contractsorm.HasManyRelation).Create(&existingArticle))
+	require.NoError(t, tx.HasMany[ehmtArticle](&taylor, "Articles").Create(&existingArticle))
 
-	logged, ctx := ehmtWithQueryLog(t, query)
-	tx, err := logged.BeginTransaction()
+	logged, ctx := ehmtWithQueryLog(t, tx)
+	subTx, err := logged.BeginTransaction()
 	require.NoError(t, err)
 
-	var newArticle ehmtArticle
-	rel, ok := tx.Related(&team, "Articles").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.CreateOrFirst(
-		&newArticle,
+	newArticle, err := subTx.HasManyThrough[ehmtArticle](&team, "Articles").CreateOrFirst(
 		map[string]any{"title": "Laravel Forever"},
 		map[string]any{"user_id": tony.ID},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, newArticle)
 	wasCreated := ehmtWasRecentlyCreated(ctx)
-	require.NoError(t, tx.Commit())
+	require.NoError(t, subTx.Commit())
 
 	assert.False(t, wasCreated)
 	assert.Equal(t, "Laravel Forever", newArticle.Title)
-	require.NoError(t, cloneRelationQuery(t, query).Load(&newArticle, "User"))
+	require.NoError(t, tx.Query[ehmtArticle]().Load(newArticle, "User"))
 	assert.True(t, ehmtUserIs(&taylor, newArticle.User))
-	assert.True(t, ehmtArticleIs(&existingArticle, &newArticle))
+	assert.True(t, ehmtArticleIs(&existingArticle, newArticle))
 }
 
 func TestEloquentHasManyThrough_CreateOrFirstRegressionIssue(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	team1 := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team1))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team1))
 
 	taylor := ehmtUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team1, "Members").(contractsorm.HasManyRelation).Create(&taylor))
+	require.NoError(t, tx.HasMany[ehmtUser](&team1, "Members").Create(&taylor))
 	tony := ehmtUser{Name: "Tony"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&team1, "Members").(contractsorm.HasManyRelation).Create(&tony))
+	require.NoError(t, tx.HasMany[ehmtUser](&team1, "Members").Create(&tony))
 
 	existingTonyArticle := ehmtArticle{Title: "The New createOrFirst Method"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&tony, "Articles").(contractsorm.HasManyRelation).Create(&existingTonyArticle))
+	require.NoError(t, tx.HasMany[ehmtArticle](&tony, "Articles").Create(&existingTonyArticle))
 	existingTaylorArticle := ehmtArticle{Title: "Laravel Forever"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&taylor, "Articles").(contractsorm.HasManyRelation).Create(&existingTaylorArticle))
+	require.NoError(t, tx.HasMany[ehmtArticle](&taylor, "Articles").Create(&existingTaylorArticle))
 
-	logged, ctx := ehmtWithQueryLog(t, query)
-	var newArticle ehmtArticle
-	rel, ok := logged.Related(&team1, "Articles").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.CreateOrFirst(
-		&newArticle,
+	logged, ctx := ehmtWithQueryLog(t, tx)
+	newArticle, err := logged.HasManyThrough[ehmtArticle](&team1, "Articles").CreateOrFirst(
 		map[string]any{"title": "Laravel Forever"},
 		map[string]any{"user_id": tony.ID},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, newArticle)
 
 	assert.False(t, ehmtWasRecentlyCreated(ctx))
-	assert.True(t, ehmtArticleIs(&existingTaylorArticle, &newArticle))
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&newArticle))
+	assert.True(t, ehmtArticleIs(&existingTaylorArticle, newArticle))
+	require.NoError(t, tx.Query[ehmtArticle]().Refresh(newArticle))
 	assert.Equal(t, "Laravel Forever", newArticle.Title)
-	require.NoError(t, cloneRelationQuery(t, query).Load(&newArticle, "User"))
+	require.NoError(t, tx.Query[ehmtArticle]().Load(newArticle, "User"))
 	assert.True(t, ehmtUserIs(&taylor, newArticle.User))
 
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&existingTaylorArticle))
+	require.NoError(t, tx.Query[ehmtArticle]().Refresh(&existingTaylorArticle))
 	assert.Equal(t, "Laravel Forever", existingTaylorArticle.Title)
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&existingTonyArticle))
+	require.NoError(t, tx.Query[ehmtArticle]().Refresh(&existingTonyArticle))
 	assert.Equal(t, "The New createOrFirst Method", existingTonyArticle.Title)
-	require.NoError(t, cloneRelationQuery(t, query).Load(&existingTonyArticle, "User"))
+	require.NoError(t, tx.Query[ehmtArticle]().Load(&existingTonyArticle, "User"))
 	assert.True(t, ehmtUserIs(&tony, existingTonyArticle.User))
 }
 
 func TestEloquentHasManyThrough_UpdateOrCreateAffectingWrongModelsRegression(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	team1 := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team1))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team1))
 	team2 := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team2))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team2))
 
 	// Jane's ID matches team1's ID (1) to trigger the regression scenario where a through join's
 	// intermediate table ID would clobber the related model's ID if columns were unselected.
 	jane := ehmtUser{Name: "Jane", Slug: ehmtStringPtr("jane-slug"), TeamID: &team2.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&jane))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&jane))
 	john := ehmtUser{Name: "John", Slug: ehmtStringPtr("john-slug"), TeamID: &team1.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&john))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&john))
 
 	taylor := ehmtUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&taylor))
-	_, err := cloneRelationQuery(t, query).Model(&team1).Where("id", team1.ID).Update("owner_id", taylor.ID)
+	require.NoError(t, tx.Query[ehmtUser]().Create(&taylor))
+	_, err := tx.Query[ehmtTeam]().Where("id", team1.ID).Update("owner_id", taylor.ID)
 	require.NoError(t, err)
 
 	assert.Equal(t, uint64(2), john.ID)
 	assert.Equal(t, uint64(1), jane.ID)
 
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&john))
-	require.NoError(t, cloneRelationQuery(t, query).Refresh(&jane))
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(&john))
+	require.NoError(t, tx.Query[ehmtUser]().Refresh(&jane))
 	assert.Equal(t, uint64(2), john.ID)
 	assert.Equal(t, uint64(1), jane.ID)
 	require.NotNil(t, john.Slug)
@@ -712,34 +694,34 @@ func TestEloquentHasManyThrough_UpdateOrCreateAffectingWrongModelsRegression(t *
 	assert.Equal(t, "john-slug", *john.Slug)
 	assert.Equal(t, "jane-slug", *jane.Slug)
 
-	var updated ehmtUser
-	rel, ok := cloneRelationQuery(t, query).Related(&taylor, "TeamMates").(contractsorm.HasManyThroughRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.UpdateOrCreate(
-		&updated,
+	updated, err := tx.HasManyThrough[ehmtUser](&taylor, "TeamMates").UpdateOrCreate(
 		map[string]any{"name": "John"},
 		map[string]any{"slug": "john-doe"},
-	))
+	)
+	require.NoError(t, err)
+	require.NotNil(t, updated)
 
-	var freshJohn ehmtUser
-	require.NoError(t, cloneRelationQuery(t, query).Fresh(&john, &freshJohn))
+	freshJohn, err := tx.Query[ehmtUser]().Fresh(&john)
+	require.NoError(t, err)
+	require.NotNil(t, freshJohn)
 	require.NotNil(t, freshJohn.Slug)
 	assert.Equal(t, "john-doe", *freshJohn.Slug)
 
-	var freshJane ehmtUser
-	require.NoError(t, cloneRelationQuery(t, query).Fresh(&jane, &freshJane))
+	freshJane, err := tx.Query[ehmtUser]().Fresh(&jane)
+	require.NoError(t, err)
+	require.NotNil(t, freshJane)
 	require.NotNil(t, freshJane.Slug)
 	assert.Equal(t, "jane-slug", *freshJane.Slug)
 }
 
 func TestEloquentHasManyThrough_One(t *testing.T) {
-	query := ehmtSetup(t)
+	tx := ehmtSetup(t)
 
 	team := ehmtTeam{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&team))
+	require.NoError(t, tx.Query[ehmtTeam]().Create(&team))
 
 	user := ehmtUser{TeamID: &team.ID, Name: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[ehmtUser]().Create(&user))
 
 	now := carbon.Now()
 	older := ehmtArticle{
@@ -747,24 +729,23 @@ func TestEloquentHasManyThrough_One(t *testing.T) {
 		Title:      str.Random(16),
 		Timestamps: databaseorm.Timestamps{CreatedAt: carbon.NewDateTime(now.SubDay())},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&older))
+	require.NoError(t, tx.Query[ehmtArticle]().Create(&older))
 
 	latestArticle := ehmtArticle{
 		UserID:     user.ID,
 		Title:      str.Random(16),
 		Timestamps: databaseorm.Timestamps{CreatedAt: carbon.NewDateTime(now)},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&latestArticle))
+	require.NoError(t, tx.Query[ehmtArticle]().Create(&latestArticle))
 
-	// Exercise HasManyThroughRelation.One() chained with Latest(), mirroring
+	// Exercise HasManyThroughQuery.One() chained with Latest(), mirroring
 	// `$this->articles()->one()->latest()`, as well as eager/lazy loading LatestArticle.
-	oneRel := cloneRelationQuery(t, query).Related(&team, "Articles").(contractsorm.HasManyThroughRelation).One()
-	oneRel.Latest()
-	var viaOne ehmtArticle
-	require.NoError(t, oneRel.GetResults(&viaOne))
+	viaOne, err := tx.HasManyThrough[ehmtArticle](&team, "Articles").One().Latest().GetResults()
+	require.NoError(t, err)
+	require.NotNil(t, viaOne)
 	assert.Equal(t, latestArticle.ID, viaOne.ID)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&team, "LatestArticle"))
+	require.NoError(t, tx.Query[ehmtTeam]().Load(&team, "LatestArticle"))
 	require.NotNil(t, team.LatestArticle)
 	assert.Equal(t, latestArticle.ID, team.LatestArticle.ID)
 }

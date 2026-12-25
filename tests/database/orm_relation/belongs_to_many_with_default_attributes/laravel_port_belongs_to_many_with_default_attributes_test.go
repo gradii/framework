@@ -108,10 +108,10 @@ func (belongsToManyWithDefaultAttributesUser) TableName() string { return "users
 // belongsToManyWithDefaultAttributesSchema creates the tables the corpus's mock implies: users as
 // the related table and club_user as the pivot with the is_admin column withPivotValue names.
 // clubs exists so the parent rows seeded through the ORM are real.
-func belongsToManyWithDefaultAttributesSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyWithDefaultAttributesSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table clubs (id integer primary key autoincrement)`,
 		`create table users (id integer primary key autoincrement, name varchar not null)`,
 		`create table club_user (club_id integer not null, user_id integer not null, is_admin integer null)`,
@@ -123,12 +123,12 @@ func belongsToManyWithDefaultAttributesSchema(t *testing.T, query contractsorm.Q
 // holds user 3 with is_admin 1, so a fetch that ignored the club_id scope would see a second row.
 // The pivot rows go through the relation writer's with-attrs entry, the ORM's per-row pivot
 // attribute surface.
-func belongsToManyWithDefaultAttributesSeed(t *testing.T, query contractsorm.Query) {
+func belongsToManyWithDefaultAttributesSeed(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	for _, id := range []uint{1, 2} {
 		club := belongsToManyWithDefaultAttributesClub{ID: id}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&club))
+		require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesClub]().Create(&club))
 	}
 
 	users := []belongsToManyWithDefaultAttributesUser{
@@ -137,17 +137,17 @@ func belongsToManyWithDefaultAttributesSeed(t *testing.T, query contractsorm.Que
 		{ID: 3, Name: "other-club-admin"},
 	}
 	for i := range users {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&users[i]))
+		require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesUser]().Create(&users[i]))
 	}
 
 	club1 := belongsToManyWithDefaultAttributesClub{ID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&club1, "Users").AttachWithPivot(map[any]map[string]any{
+	require.NoError(t, tx.Many2Many[belongsToManyWithDefaultAttributesUser](&club1, "Users").AttachWithPivot(map[any]map[string]any{
 		uint(1): {"is_admin": 1},
 		uint(2): {"is_admin": 0},
 	}))
 
 	club2 := belongsToManyWithDefaultAttributesClub{ID: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&club2, "Users").AttachWithPivot(map[any]map[string]any{
+	require.NoError(t, tx.Many2Many[belongsToManyWithDefaultAttributesUser](&club2, "Users").AttachWithPivot(map[any]map[string]any{
 		uint(3): {"is_admin": 1},
 	}))
 }
@@ -172,12 +172,11 @@ func whereClause(t *testing.T, statement string) string {
 // three builder calls with Mockery expectations; the port asserts them on the compiled query and
 // then fetches through the relation, the behavior the conditions govern.
 func TestBelongsToManyWithDefaultAttributes_WithPivotValueMethodSetsWhereConditionsForFetching(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithDefaultAttributesSchema(t, query)
-	belongsToManyWithDefaultAttributesSeed(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithDefaultAttributesSchema(t, tx)
+	belongsToManyWithDefaultAttributesSeed(t, tx)
 
 	club := belongsToManyWithDefaultAttributesClub{ID: 1}
-	dest := &belongsToManyWithDefaultAttributesUser{}
 
 	// Oracle (sqlite): the relation compiles
 	//   select * from "users" inner join "club_user" on "users"."id" = "club_user"."user_id"
@@ -185,7 +184,7 @@ func TestBelongsToManyWithDefaultAttributes_WithPivotValueMethodSetsWhereConditi
 	// with bindings [1, 1]. Our where clause is that string byte for byte; the join renders with
 	// the operands swapped and "ON" uppercased, the framework's join spelling, outside this
 	// corpus's assertions.
-	statement := cloneRelationQuery(t, query).Related(&club, "Users").ToSql().Get(dest)
+	statement := tx.Many2Many[belongsToManyWithDefaultAttributesUser](&club, "Users").ToSql().Get()
 	assert.Contains(t, statement, `inner join "club_user"`)
 	assert.Equal(t, 1, strings.Count(statement, "inner join"), "the corpus's mocked builder sees exactly one join")
 	assert.Equal(t,
@@ -195,7 +194,7 @@ func TestBelongsToManyWithDefaultAttributes_WithPivotValueMethodSetsWhereConditi
 
 	// The oracle's toRawSql renders the bound values as
 	//   ... where "club_user"."club_id" = 1 and "club_user"."is_admin" = 1
-	raw := cloneRelationQuery(t, query).Related(&club, "Users").ToRawSql().Get(dest)
+	raw := tx.Many2Many[belongsToManyWithDefaultAttributesUser](&club, "Users").ToRawSql().Get()
 	assert.Equal(t,
 		`where "club_user"."club_id" = 1 and "club_user"."is_admin" = 1`,
 		whereClause(t, raw))
@@ -204,7 +203,7 @@ func TestBelongsToManyWithDefaultAttributes_WithPivotValueMethodSetsWhereConditi
 	// the is_admin condition filters user 2 out, the club_id scope excludes club 2's user 3.
 	// Laravel lazy-loads the relation through property access; the port loads it explicitly.
 	loaded := belongsToManyWithDefaultAttributesClub{ID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Load(&loaded, "Users"))
+	require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesClub]().Load(&loaded, "Users"))
 	require.Len(t, loaded.Users, 1)
 	assert.Equal(t, uint(1), loaded.Users[0].ID)
 	assert.Equal(t, "admin", loaded.Users[0].Name)
@@ -216,25 +215,23 @@ func TestBelongsToManyWithDefaultAttributes_WithPivotValueMethodSetsWhereConditi
 // 'is_admin' => 1]] — the pivot value stamped onto the pivot row. The corpus pins the insert
 // arguments through a mocked query; the port probed the same write against the harness database.
 func TestBelongsToManyWithDefaultAttributes_WithPivotValueMethodSetsDefaultArgumentsForInsertion(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithDefaultAttributesSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithDefaultAttributesSchema(t, tx)
 
 	// The corpus builds the relation and calls withPivotValue(['is_admin' => 1]) at runtime; the
-	// Go port reaches the same relation object through Related and records the pair the same way.
+	// Go port reaches the same relation object through Many2Many and records the pair the same way.
 	club := belongsToManyWithDefaultAttributesClub{ID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&club))
+	require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesClub]().Create(&club))
 	user := belongsToManyWithDefaultAttributesUser{ID: 1, Name: "admin"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesUser]().Create(&user))
 
-	relation, ok := cloneRelationQuery(t, query).Related(&club, "Users").(contractsorm.BelongsToManyRelation)
-	require.True(t, ok, "Related must return a many-to-many relation object")
-	require.NoError(t, relation.WithPivotValue("is_admin", 1).Attach([]any{uint(1)}))
+	require.NoError(t, tx.Many2Many[belongsToManyWithDefaultAttributesUser](&club, "Users").WithPivotValue("is_admin", 1).Attach([]any{uint(1)}))
 
 	// Oracle (sqlite): the attach after withPivotValue(['is_admin' => 1]) writes
 	//   insert into "club_user" ("club_id", "is_admin", "user_id") values (1, 1, 1)
 	// (the corpus pins [['club_id' => 1, 'user_id' => 1, 'is_admin' => 1]]).
-	rows := []belongsToManyWithDefaultAttributesPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyWithDefaultAttributesPivotRow{}).Where("club_id", 1).Get(&rows))
+	rows, err := tx.Query[belongsToManyWithDefaultAttributesPivotRow]().Where("club_id", 1).Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, uint(1), rows[0].ClubID)
 	assert.Equal(t, uint(1), rows[0].UserID)
@@ -258,24 +255,21 @@ func (belongsToManyWithDefaultAttributesPivotRow) TableName() string { return "c
 // executed: /tmp/r7pv/attach_pv_probe.php A5 (sync) and A6 (toggle) both insert with the recorded
 // value.
 func TestBelongsToManyWithDefaultAttributes_WithPivotValueStampsSyncAndToggle(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithDefaultAttributesSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithDefaultAttributesSchema(t, tx)
 
 	for _, id := range []uint{1, 2} {
 		club := belongsToManyWithDefaultAttributesClub{ID: id}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&club))
+		require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesClub]().Create(&club))
 		user := belongsToManyWithDefaultAttributesUser{ID: id, Name: "u"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+		require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesUser]().Create(&user))
 	}
 
-	mustRelation := func(clubID uint) contractsorm.BelongsToManyRelation {
+	mustRelation := func(clubID uint) contractsorm.BelongsToManyQuery[belongsToManyWithDefaultAttributesUser] {
 		t.Helper()
 
 		club := belongsToManyWithDefaultAttributesClub{ID: clubID}
-		relation, ok := cloneRelationQuery(t, query).Related(&club, "Users").(contractsorm.BelongsToManyRelation)
-		require.True(t, ok, "Related must return a many-to-many relation object")
-
-		return relation.WithPivotValue("is_admin", 1)
+		return tx.Many2Many[belongsToManyWithDefaultAttributesUser](&club, "Users").WithPivotValue("is_admin", 1)
 	}
 
 	_, err := mustRelation(1).Sync([]any{uint(1)})
@@ -283,8 +277,8 @@ func TestBelongsToManyWithDefaultAttributes_WithPivotValueStampsSyncAndToggle(t 
 	_, err = mustRelation(2).Toggle([]any{uint(2)})
 	require.NoError(t, err)
 
-	rows := []belongsToManyWithDefaultAttributesPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyWithDefaultAttributesPivotRow{}).Get(&rows))
+	rows, err := tx.Query[belongsToManyWithDefaultAttributesPivotRow]().Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	for _, row := range rows {
 		require.NotNil(t, row.IsAdmin, "club %d user %d lost the recorded pivot value", row.ClubID, row.UserID)

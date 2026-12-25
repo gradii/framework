@@ -18,24 +18,21 @@ import (
 // same INSERT as the non-fail form. Each verb lands on its own club so the three writes do not
 // detach one another.
 func TestBelongsToManyWithDefaultAttributes_WithPivotValueStampsTheOrFailFamily(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyWithDefaultAttributesSchema(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyWithDefaultAttributesSchema(t, tx)
 
 	for _, id := range []uint{1, 2, 3} {
 		club := belongsToManyWithDefaultAttributesClub{ID: id}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&club))
+		require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesClub]().Create(&club))
 		user := belongsToManyWithDefaultAttributesUser{ID: id, Name: "u"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+		require.NoError(t, tx.Query[belongsToManyWithDefaultAttributesUser]().Create(&user))
 	}
 
-	mustRelation := func(clubID uint) contractsorm.BelongsToManyRelation {
+	mustRelation := func(clubID uint) contractsorm.BelongsToManyQuery[belongsToManyWithDefaultAttributesUser] {
 		t.Helper()
 
 		club := belongsToManyWithDefaultAttributesClub{ID: clubID}
-		relation, ok := cloneRelationQuery(t, query).Related(&club, "Users").(contractsorm.BelongsToManyRelation)
-		require.True(t, ok, "Related must return a many-to-many relation object")
-
-		return relation.WithPivotValue("is_admin", 1)
+		return tx.Many2Many[belongsToManyWithDefaultAttributesUser](&club, "Users").WithPivotValue("is_admin", 1)
 	}
 
 	require.NoError(t, mustRelation(1).AttachOrFail([]any{uint(1)}))
@@ -44,8 +41,8 @@ func TestBelongsToManyWithDefaultAttributes_WithPivotValueStampsTheOrFailFamily(
 	_, err = mustRelation(3).ToggleOrFail([]any{uint(3)})
 	require.NoError(t, err)
 
-	rows := []belongsToManyWithDefaultAttributesPivotRow{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&belongsToManyWithDefaultAttributesPivotRow{}).Get(&rows))
+	rows, err := tx.Query[belongsToManyWithDefaultAttributesPivotRow]().Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 3)
 	for _, row := range rows {
 		require.NotNil(t, row.IsAdmin, "club %d user %d lost the recorded pivot value", row.ClubID, row.UserID)

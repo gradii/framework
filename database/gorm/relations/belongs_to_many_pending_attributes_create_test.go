@@ -46,7 +46,7 @@ func (mmStampedUser) Relations() map[string]contractsorm.Relation {
 			Table:           "mm_stamped_pivot",
 			ForeignPivotKey: "user_id",
 			RelatedPivotKey: "role_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return query.WithAttributes("name", "stamped")
 			},
 			PivotValues: []contractsorm.PivotValue{{Column: "kind", Value: "primary"}},
@@ -72,7 +72,7 @@ func (mmStampedPost) Relations() map[string]contractsorm.Relation {
 		"Children": contractsorm.HasMany{
 			Related:    &mmStampedChild{},
 			ForeignKey: "post_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return query.WithAttributes("flag", true)
 			},
 		},
@@ -248,7 +248,7 @@ func (mmPendPost) Relations() map[string]contractsorm.Relation {
 		"Children": contractsorm.HasMany{
 			Related:    &mmPendChild{},
 			ForeignKey: "post_id",
-			OnQuery: func(query contractsorm.Query) contractsorm.Query {
+			OnQuery: func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return query.WithAttributes("title", "from pending")
 			},
 		},

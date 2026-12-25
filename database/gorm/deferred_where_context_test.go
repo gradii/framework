@@ -20,12 +20,12 @@ import (
 // dwcOnlyTrashedOr is the "x" scope the B2ref pin mounts on the builder: a no-op OnlyTrashed() for
 // a model without the framework soft-delete type, then OrWhere. It used to be declared
 // GlobalScopes(); scopes mount on the builder with ApplyScope now.
-func dwcOnlyTrashedOr(q contractsorm.Query) contractsorm.Query {
+func dwcOnlyTrashedOr(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return q.OnlyTrashed().OrWhere("id", 6)
 }
 
 // dwcPlainTrashedOr is the same scope without the no-op OnlyTrashed: the reference shape.
-func dwcPlainTrashedOr(q contractsorm.Query) contractsorm.Query {
+func dwcPlainTrashedOr(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return q.OrWhere("id", 6)
 }
 
@@ -40,7 +40,7 @@ type dwcPlainOr struct{ ID uint }
 
 func (dwcPlainOr) TableName() string { return "plain_users" }
 
-func dwcCompile(t *testing.T, q contractsorm.Query) (string, []any) {
+func dwcCompile(t *testing.T, q contractsorm.EngineQuery) (string, []any) {
 	t.Helper()
 
 	statement, bindings, err := q.(*OrmBuilder).compileSelect()
@@ -53,7 +53,7 @@ func dwcCompile(t *testing.T, q contractsorm.Query) (string, []any) {
 // `select * from "sd_users" where ("sd_users"."deleted_at" is not null)`. The Go form names the model
 // only inside the closure, under a Table-only query; the entry renders against the closure's model.
 func TestDeferredWhere_ClosureModelRendersOnlyTrashed(t *testing.T) {
-	q := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	q := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Model(&scpSdUser{}).OnlyTrashed()
 	})
 
@@ -64,7 +64,7 @@ func TestDeferredWhere_ClosureModelRendersOnlyTrashed(t *testing.T) {
 
 // Oracle B1b: the closure's has('posts') correlates to the closure builder's model.
 func TestDeferredWhere_ClosureModelRendersHas(t *testing.T) {
-	q := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	q := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Model(&scpSdUser{}).Has("Posts")
 	})
 
@@ -92,15 +92,15 @@ func TestDeferredWhere_InertOnlyTrashedDoesNotDecideTheScopeConnector(t *testing
 // closures carries the same clause and bindings twice ([1,1]).
 func TestDeferredWhere_SharedPayloadRendersOncePerStatement(t *testing.T) {
 	n := 0
-	pre := compiledQuery(t, &scpSdUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	pre := compiledQuery(t, &scpSdUser{}).WhereHas("Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		n++
 
 		return q.Where("id", n)
 	})
 
 	q := compiledQuery(t, &scpSdUser{}).
-		Where(func(contractsorm.Query) contractsorm.Query { return pre }).
-		Where(func(contractsorm.Query) contractsorm.Query { return pre })
+		Where(func(contractsorm.EngineQuery) contractsorm.EngineQuery { return pre }).
+		Where(func(contractsorm.EngineQuery) contractsorm.EngineQuery { return pre })
 
 	exists := `(exists (select * from "sd_posts" where "sd_users"."id" = "sd_posts"."sd_user_id" and "id" = ? and "sd_posts"."deleted_at" is null))`
 	statement, bindings := dwcCompile(t, q)
@@ -113,7 +113,7 @@ func TestDeferredWhere_SharedPayloadRendersOncePerStatement(t *testing.T) {
 // placeholder count has to match the binding count.
 func TestDeferredWhere_SharedPayloadKeepsPlaceholdersAndBindingsAligned(t *testing.T) {
 	m := 0
-	pre := compiledQuery(t, &scpSdUser{}).WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+	pre := compiledQuery(t, &scpSdUser{}).WhereHas("Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		m++
 		ids := make([]any, m)
 		for i := range ids {
@@ -124,8 +124,8 @@ func TestDeferredWhere_SharedPayloadKeepsPlaceholdersAndBindingsAligned(t *testi
 	})
 
 	q := compiledQuery(t, &scpSdUser{}).
-		Where(func(contractsorm.Query) contractsorm.Query { return pre }).
-		Where(func(contractsorm.Query) contractsorm.Query { return pre })
+		Where(func(contractsorm.EngineQuery) contractsorm.EngineQuery { return pre }).
+		Where(func(contractsorm.EngineQuery) contractsorm.EngineQuery { return pre })
 
 	statement, bindings := dwcCompile(t, q)
 	placeholders := 0
@@ -171,7 +171,7 @@ func (dwcPlain) TableName() string { return "plain_users" }
 func TestDeferredWhere_EarlierDestinationDoesNotPruneOnlyTrashed(t *testing.T) {
 	q := compiledQuery(t, nil).Table("sd_users")
 	_ = q.ToSql().Get(&[]dwcProjection{})
-	q = q.Scopes(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() })
+	q = q.Scopes(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() })
 
 	assert.Equal(t, `select * from "sd_users" where "sd_users"."deleted_at" is not null`, q.ToSql().Get(&[]scpSdUser{}))
 	assert.Equal(t, `update "sd_users" set "email" = ? where "sd_users"."deleted_at" is not null`, q.Model(&scpSdUser{}).ToSql().Update("email", "x"))
@@ -180,7 +180,7 @@ func TestDeferredWhere_EarlierDestinationDoesNotPruneOnlyTrashed(t *testing.T) {
 // Oracle F2: Node::whereHas('children', fn ($q) => $q->onlyTrashed()) filters the self-join alias. A
 // slice-shaped model on the callback query names the same table, so the alias is kept.
 func TestDeferredWhere_SliceModelKeepsTheSelfJoinAlias(t *testing.T) {
-	q := compiledQuery(t, &dwcNode{}).WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
+	q := compiledQuery(t, &dwcNode{}).WhereHas("Children", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Model(&[]dwcNode{}).OnlyTrashed()
 	})
 
@@ -192,13 +192,13 @@ func TestDeferredWhere_SliceModelKeepsTheSelfJoinAlias(t *testing.T) {
 // The closure's model counts whenever the closure sets it, before or after its OnlyTrashed / Has call
 // (oracle B1c/B1b shapes).
 func TestDeferredWhere_ClosureModelSetAfterTheCall(t *testing.T) {
-	trashed := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	trashed := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OnlyTrashed().Model(&scpSdUser{})
 	})
 	statement, _ := dwcCompile(t, trashed)
 	assert.Equal(t, `select * from "sd_users" where ("sd_users"."deleted_at" is not null)`, statement)
 
-	has := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.Query) contractsorm.Query {
+	has := compiledQuery(t, nil).Table("sd_users").Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("Posts").Model(&scpSdUser{})
 	})
 	statement, _ = dwcCompile(t, has)
@@ -212,12 +212,12 @@ func TestDeferredWhere_InertOnlyTrashedLateModelOrNested(t *testing.T) {
 	const want = `select * from "plain_users" where "id" = ? or ("id" = ?)`
 
 	late := compiledQuery(t, nil).Table("plain_users").Where("id", 1).
-		Scopes(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed().OrWhere("id", 6) })
+		Scopes(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed().OrWhere("id", 6) })
 	assert.Equal(t, want, late.ToSql().Get(&[]dwcPlain{}))
 
 	nested := compiledQuery(t, nil).Table("plain_users").Where("id", 1).
-		Scopes(func(q contractsorm.Query) contractsorm.Query {
-			return q.Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }).OrWhere("id", 6)
+		Scopes(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() }).OrWhere("id", 6)
 		})
 	assert.Equal(t, want, nested.ToSql().Get(&[]dwcPlain{}))
 
@@ -231,12 +231,12 @@ func TestDeferredWhere_InertOnlyTrashedLateModelOrNested(t *testing.T) {
 func TestDeferredWhere_ClosureInsideASelfRelationCallbackUsesTheAlias(t *testing.T) {
 	want := regexp.MustCompile(`^select \* from "nodes" where exists \(select \* from "nodes" as "(laravel_reserved_\d+)" where "nodes"\."id" = "laravel_reserved_\d+"\."parent_id" and \("laravel_reserved_\d+"\."deleted_at" is not null\) and "laravel_reserved_\d+"\."deleted_at" is null\) and "nodes"\."deleted_at" is null$`)
 
-	for name, closure := range map[string]func(contractsorm.Query) contractsorm.Query{
-		"no model":    func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() },
-		"slice model": func(q contractsorm.Query) contractsorm.Query { return q.Model(&[]dwcNode{}).OnlyTrashed() },
+	for name, closure := range map[string]func(contractsorm.EngineQuery) contractsorm.EngineQuery{
+		"no model":    func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() },
+		"slice model": func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Model(&[]dwcNode{}).OnlyTrashed() },
 	} {
 		t.Run(name, func(t *testing.T) {
-			q := compiledQuery(t, &dwcNode{}).WhereHas("Children", func(q contractsorm.Query) contractsorm.Query {
+			q := compiledQuery(t, &dwcNode{}).WhereHas("Children", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where(closure)
 			})
 

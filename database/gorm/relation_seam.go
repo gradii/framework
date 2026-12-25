@@ -87,16 +87,17 @@ func (r *OrmBuilder) RelationInfoOf(parent any, relation string) (relations.Rela
 
 // NewQuery builds the same query with no state of its own — fresh(). contracts Query.Fresh is
 // the model refresh, hence the name.
-func (r *OrmBuilder) NewQuery() contractsorm.Query {
+func (r *OrmBuilder) NewQuery() contractsorm.EngineQuery {
 	query := r.fresh()
 	query.withZero = append([]string(nil), r.withZero...)
+	query.explicitConnection = r.explicitConnection
 
 	return query
 }
 
 // WriteSession is the fresh session a relation write persists through, keeping the caller's
 // event suppression — relationWriteSession().
-func (r *OrmBuilder) WriteSession() contractsorm.Query {
+func (r *OrmBuilder) WriteSession() contractsorm.EngineQuery {
 	return r.relationWriteSession()
 }
 
@@ -128,7 +129,7 @@ func (r *OrmBuilder) FirstFound(dest any) (bool, error) {
 // whole state), so the select compiles through the grammar's group-limit dispatch — the
 // row_number() over (partition by column) derived table bounded at value rows per group — in place
 // of the plain select; a negative value is ignored, as groupLimit ignores it.
-func (r *OrmBuilder) GroupLimit(value int, column string) contractsorm.Query {
+func (r *OrmBuilder) GroupLimit(value int, column string) contractsorm.EngineQuery {
 	r.query.GroupLimit(value, column)
 
 	return r

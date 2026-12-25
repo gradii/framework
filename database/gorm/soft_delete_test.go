@@ -219,7 +219,7 @@ func TestSoftDeletePredicate_WithoutTrashedMatrix(t *testing.T) {
 			name: "ApplyScope(SoftDeletingScope) before withoutTrashed is dropped",
 			build: func() *OrmBuilder {
 				return newRelQueryWith(t, &softDeleteUser{}).
-					ApplyScope(contractsorm.SoftDeletingScope, func(q contractsorm.Query) contractsorm.Query {
+					ApplyScope(contractsorm.SoftDeletingScope, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return q.Where("name", "custom")
 					}).
 					WithoutTrashed().(*OrmBuilder)
@@ -232,7 +232,7 @@ func TestSoftDeletePredicate_WithoutTrashedMatrix(t *testing.T) {
 			build: func() *OrmBuilder {
 				return newRelQueryWith(t, &softDeleteUser{}).
 					WithoutTrashed().
-					ApplyScope(contractsorm.SoftDeletingScope, func(q contractsorm.Query) contractsorm.Query {
+					ApplyScope(contractsorm.SoftDeletingScope, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return q.Where("name", "custom")
 					}).(*OrmBuilder)
 			},
@@ -251,7 +251,7 @@ func TestSoftDeletePredicate_WithoutTrashedMatrix(t *testing.T) {
 			name: "nested closure withoutTrashed does not remove outer SoftDeletingScope",
 			build: func() *OrmBuilder {
 				return newRelQueryWith(t, &softDeleteUser{}).
-					Where(func(q contractsorm.Query) contractsorm.Query {
+					Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return q.WithTrashed().WithoutTrashed()
 					}).(*OrmBuilder)
 			},
@@ -262,7 +262,7 @@ func TestSoftDeletePredicate_WithoutTrashedMatrix(t *testing.T) {
 			name: "whereHas with withTrashed then withoutTrashed emits single is null",
 			build: func() *OrmBuilder {
 				return newRelQueryWith(t, &softDeleteUser{}).
-					WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return q.WithTrashed().WithoutTrashed()
 					}).(*OrmBuilder)
 			},
@@ -273,7 +273,7 @@ func TestSoftDeletePredicate_WithoutTrashedMatrix(t *testing.T) {
 			name: "whereHas preserves withoutTrashed call position",
 			build: func() *OrmBuilder {
 				return newRelQueryWith(t, &softDeleteUser{}).
-					WhereHas("Posts", func(q contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return q.Where("title", "x").WithoutTrashed().Where("id", 7)
 					}).(*OrmBuilder)
 			},
@@ -286,7 +286,7 @@ func TestSoftDeletePredicate_WithoutTrashedMatrix(t *testing.T) {
 				return newRelQueryWith(t, &softDeleteUser{}).
 					WithCount(contractsorm.RelationCount{
 						Name: "Posts",
-						Callback: func(q contractsorm.Query) contractsorm.Query {
+						Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 							return q.WithTrashed().WithoutTrashed()
 						},
 					}).(*OrmBuilder)

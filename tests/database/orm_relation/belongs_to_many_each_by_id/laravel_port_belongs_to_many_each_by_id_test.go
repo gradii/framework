@@ -18,7 +18,7 @@ import (
 // through the ORM. The only relation touch is eachById's callback, and a ported test runs that
 // relation explicitly: Go has no property-access magic.
 //
-// The corpus's eachById now runs for real: Query.Related returns a query whose EachById walks the
+// The corpus's eachById now runs for real: tx.BelongsToMany returns a query whose EachById walks the
 // keyset of the related model's qualified key, the defaults BelongsToMany::orderedChunkById
 // installs for the joined read, hydrating the page's models before the callback. The oracle
 // (illuminate/database v12.55.1, executed against sqlite with this seed) measures one statement —
@@ -71,10 +71,10 @@ func (belongsToManyEachByIdArticle) TableName() string { return "articles" }
 
 // belongsToManyEachByIdSchema mirrors the corpus's createSchema(): the pivot carries Laravel's
 // foreign keys onto users and articles (the harness enables the foreign_keys pragma).
-func belongsToManyEachByIdSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyEachByIdSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, email varchar not null unique)`,
 		`create table articles (id integer primary key autoincrement, title varchar not null)`,
 		`create table article_user (id integer primary key autoincrement, article_id integer not null, user_id integer not null, foreign key (article_id) references articles (id), foreign key (user_id) references users (id))`,
@@ -85,18 +85,18 @@ func belongsToManyEachByIdSchema(t *testing.T, query contractsorm.Query) {
 // pivot's insertion order differs from the key order eachById walks, which is the point of the
 // corpus test. Laravel bulk-inserts the articles through the query builder; the port creates them
 // row by row — same rows, same ids.
-func belongsToManyEachByIdSeedData(t *testing.T, query contractsorm.Query) {
+func belongsToManyEachByIdSeedData(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	user := belongsToManyEachByIdUser{ID: 1, Email: "taylorotwell@gmail.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[belongsToManyEachByIdUser]().Create(&user))
 
 	for id := uint(1); id <= 3; id++ {
 		article := belongsToManyEachByIdArticle{ID: id, Title: "Another title"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+		require.NoError(t, tx.Query[belongsToManyEachByIdArticle]().Create(&article))
 	}
 
-	_, err := cloneRelationQuery(t, query).Relation(&user, "Articles").Sync([]any{3, 1, 2})
+	_, err := tx.BelongsToMany[belongsToManyEachByIdArticle](&user, "Articles").Sync([]any{3, 1, 2})
 	require.NoError(t, err)
 }
 
@@ -106,25 +106,23 @@ func belongsToManyEachByIdSeedData(t *testing.T, query contractsorm.Query) {
 // in key order (1, 2, 3) and the corpus's counter ends at 3. Laravel's count defaults to 1000; the
 // Go form takes it explicitly.
 func TestBelongsToManyEachById_BelongsToEachById(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyEachByIdSchema(t, query)
-	belongsToManyEachByIdSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyEachByIdSchema(t, tx)
+	belongsToManyEachByIdSeedData(t, tx)
 
 	// Laravel: $user = User::query()->first().
-	user := belongsToManyEachByIdUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&user).First(&user))
+	user, err := tx.Query[belongsToManyEachByIdUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, user)
 	require.Equal(t, uint(1), user.ID)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	article := belongsToManyEachByIdArticle{}
 	var (
 		ids     []uint
 		indexes []int
 	)
-	require.NoError(t, withContext.WithContext(ctx).Related(&user, "Articles").EachById(1000, &article, func(index int) error {
+	require.NoError(t, tx.WithContext(ctx).BelongsToMany[belongsToManyEachByIdArticle](user, "Articles").EachById(1000, func(article *belongsToManyEachByIdArticle, index int) error {
 		ids = append(ids, article.ID)
 		indexes = append(indexes, index)
 

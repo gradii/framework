@@ -16,7 +16,7 @@ import (
 // newRelationSQL compiles the statement the Related query would run, through the same path the ORM
 // executes, and returns it. It used to hand the query to GORM in DryRun mode; compiling here pins the
 // SQL a caller really gets.
-func newRelationSQL(t *testing.T, q contractsorm.Query, dest any) string {
+func newRelationSQL(t *testing.T, q contractsorm.EngineQuery, dest any) string {
 	t.Helper()
 	gq, ok := ormBuilderOf(q)
 	if !ok {
@@ -173,7 +173,7 @@ func (scopedUser) Relations() map[string]contractsorm.Relation {
 		"Books": contractsorm.HasMany{
 			Related:    &scopedBook{},
 			ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("published", true)
 			},
 		},

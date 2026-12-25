@@ -19,7 +19,7 @@ import (
 // connection. The builder's own connection — and "" — keeps this query, so its transaction,
 // writer and grammar carry over; any other name resolves through the config exactly the way
 // refreshConnection resolves a model's declared connection, cached on the queries map.
-func (r *OrmBuilder) NewPivotQuery(table string, connection string) (contractsorm.Query, error) {
+func (r *OrmBuilder) NewPivotQuery(table string, connection string) (contractsorm.EngineQuery, error) {
 	if connection == "" || connection == r.dbConfig.Connection {
 		return r.pivotTableQuery(table), nil
 	}

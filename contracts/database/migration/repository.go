@@ -1,9 +1,9 @@
 package migration
 
 type File struct {
-	Migration string
-	ID        uint
-	Batch     int
+	Migration string `db:"migration"`
+	ID        uint   `db:"id"`
+	Batch     int    `db:"batch"`
 }
 
 type Repository interface {

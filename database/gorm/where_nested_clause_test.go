@@ -16,7 +16,7 @@ import (
 // way Eloquent's does, not when the statement is compiled.
 func TestWhere_ClosureNestsAndMergesEagerLoads(t *testing.T) {
 	query := newRelQueryWith(t, &relUser{}).
-		Where(func(nested contractsorm.Query) contractsorm.Query {
+		Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return nested.Where("id", 1).With("Books")
 		}).(*OrmBuilder)
 
@@ -35,7 +35,7 @@ func TestWhere_ClosureNestsAndMergesEagerLoads(t *testing.T) {
 // count guard Eloquent's addNestedWhereQuery has.
 func TestWhere_ClosureWithoutWheresLeavesNoGroup(t *testing.T) {
 	query := newRelQueryWith(t, &relUser{}).
-		Where(func(nested contractsorm.Query) contractsorm.Query { return nested.With("Books") }).(*OrmBuilder)
+		Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery { return nested.With("Books") }).(*OrmBuilder)
 
 	query = query.forTarget(&[]relUser{})
 
@@ -50,7 +50,7 @@ func TestWhere_ClosureWithoutWheresLeavesNoGroup(t *testing.T) {
 // the same query twice does not run it again.
 func TestWhere_ClosureRunsAtCallTime(t *testing.T) {
 	calls := 0
-	query := newRelQueryWith(t, &relUser{}).Where(func(nested contractsorm.Query) contractsorm.Query {
+	query := newRelQueryWith(t, &relUser{}).Where(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 		calls++
 
 		return nested.Where("id", 1)
@@ -71,7 +71,7 @@ func TestWhere_ClosureRunsAtCallTime(t *testing.T) {
 // the boolean.
 func TestOrWhere_ClosureGroupKeepsTheOrConnector(t *testing.T) {
 	query := newRelQueryWith(t, &relUser{}).Where("id", 1).
-		OrWhere(func(nested contractsorm.Query) contractsorm.Query {
+		OrWhere(func(nested contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return nested.Where("name", "John")
 		}).(*OrmBuilder)
 	query = query.forTarget(&[]relUser{})

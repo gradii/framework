@@ -16,11 +16,11 @@ import (
 var attributeMapper = reflectx.NewMapperFunc("", func(name string) string { return name })
 
 type FactoryImpl struct {
-	count *int              // number of models to generate
-	query ormcontract.Query // query instance
+	count *int                    // number of models to generate
+	query ormcontract.EngineQuery // query instance
 }
 
-func NewFactoryImpl(query ormcontract.Query) *FactoryImpl {
+func NewFactoryImpl(query ormcontract.EngineQuery) *FactoryImpl {
 	return &FactoryImpl{
 		query: query,
 	}

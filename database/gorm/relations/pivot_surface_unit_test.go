@@ -76,14 +76,14 @@ type pivotSurfaceCaptureBuilder struct {
 	dirs      [][]string
 }
 
-func (b *pivotSurfaceCaptureBuilder) ConfigurePivotRead(accessor string, columns []string) contractsorm.Query {
+func (b *pivotSurfaceCaptureBuilder) ConfigurePivotRead(accessor string, columns []string) contractsorm.EngineQuery {
 	b.accessors = append(b.accessors, accessor)
 	b.columns = append(b.columns, columns)
 
 	return &pivotSurfaceCaptureQuery{parent: b}
 }
 
-func (b *pivotSurfaceCaptureBuilder) OrderBy(column string, direction ...string) contractsorm.Query {
+func (b *pivotSurfaceCaptureBuilder) OrderBy(column string, direction ...string) contractsorm.EngineQuery {
 	b.orders = append(b.orders, column)
 	b.dirs = append(b.dirs, direction)
 
@@ -96,11 +96,11 @@ type pivotSurfaceCaptureQuery struct {
 	parent *pivotSurfaceCaptureBuilder
 }
 
-func (q *pivotSurfaceCaptureQuery) ConfigurePivotRead(accessor string, columns []string) contractsorm.Query {
+func (q *pivotSurfaceCaptureQuery) ConfigurePivotRead(accessor string, columns []string) contractsorm.EngineQuery {
 	return q.parent.ConfigurePivotRead(accessor, columns)
 }
 
-func (q *pivotSurfaceCaptureQuery) OrderBy(column string, direction ...string) contractsorm.Query {
+func (q *pivotSurfaceCaptureQuery) OrderBy(column string, direction ...string) contractsorm.EngineQuery {
 	return q.parent.OrderBy(column, direction...)
 }
 

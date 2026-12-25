@@ -1161,7 +1161,7 @@ func (morphScopedImage) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Imageable": contractsorm.MorphTo{
 			Name: "imageable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("published", true)
 			},
 		},

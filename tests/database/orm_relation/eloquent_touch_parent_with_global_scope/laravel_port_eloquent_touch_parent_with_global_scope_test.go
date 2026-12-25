@@ -26,7 +26,7 @@ import (
 // parent via Comment creation updates `posts.updated_at` without compiling an invalid joined UPDATE.
 
 // etpgsAgeScope mirrors Post's `addGlobalScope('age', ...)` join scope.
-func etpgsAgeScope(q contractsorm.Query) contractsorm.Query {
+func etpgsAgeScope(q contractsorm.Query[etpgsPost]) contractsorm.Query[etpgsPost] {
 	return q.Join("comments", "comments.post_id", "=", "posts.id")
 }
 
@@ -70,31 +70,31 @@ func (etpgsComment) Relations() map[string]contractsorm.Relation {
 			Related:    &etpgsPost{},
 			ForeignKey: "post_id",
 			Touches:    true,
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[etpgsPost](func(q contractsorm.Query[etpgsPost]) contractsorm.Query[etpgsPost] {
 				return q.ApplyScope("age", etpgsAgeScope)
-			},
+			}),
 		},
 	}
 }
 
 // --- schema ------------------------------------------------------------------
 
-func etpgsSetup(t *testing.T) contractsorm.Query {
+func etpgsSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, title varchar not null, created_at datetime null, updated_at datetime null)`,
 		`create table comments (id integer primary key autoincrement, post_id integer not null, title varchar not null, created_at datetime null, updated_at datetime null)`,
 	)
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus -----------------------------------------------------
 
 func TestEloquentTouchParentWithGlobalScope_BasicCreateAndRetrieve(t *testing.T) {
-	query := etpgsSetup(t)
+	tx := etpgsSetup(t)
 
 	post := etpgsPost{
 		Title: str.Random(16),
@@ -102,26 +102,24 @@ func TestEloquentTouchParentWithGlobalScope_BasicCreateAndRetrieve(t *testing.T)
 			UpdatedAt: carbon.NewDateTime(carbon.Parse("2016-10-10 10:10:10")),
 		},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[etpgsPost]().Create(&post))
 
-	var freshBefore etpgsPost
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&etpgsPost{}).
+	freshBefore, err := tx.Query[etpgsPost]().
 		ApplyScope("age", etpgsAgeScope).
-		Fresh(&post, &freshBefore))
+		Fresh(&post)
+	require.NoError(t, err)
+	require.NotNil(t, freshBefore)
 	require.NotNil(t, freshBefore.UpdatedAt)
 	assert.Equal(t, "2016-10-10", freshBefore.UpdatedAt.ToDateString())
 
 	comment := etpgsComment{Title: str.Random(16)}
-	rel, ok := cloneRelationQuery(t, query).Related(&post, "Comments").(contractsorm.HasManyRelation)
-	require.True(t, ok)
-	require.NoError(t, rel.Create(&comment))
+	require.NoError(t, tx.HasMany[etpgsComment](&post, "Comments").Create(&comment))
 
-	var freshAfter etpgsPost
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&etpgsPost{}).
+	freshAfter, err := tx.Query[etpgsPost]().
 		ApplyScope("age", etpgsAgeScope).
-		Fresh(&post, &freshAfter))
+		Fresh(&post)
+	require.NoError(t, err)
+	require.NotNil(t, freshAfter)
 	require.NotNil(t, freshAfter.UpdatedAt)
 	assert.NotEqual(t, "2016-10-10", freshAfter.UpdatedAt.ToDateString())
 }

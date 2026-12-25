@@ -44,9 +44,9 @@ func (deferredScopeUser) Relations() map[string]contractsorm.Relation {
 }
 
 // deferredHasPostsScope is the "hasPosts" scope the D1 case mounts on the builder.
-func deferredHasPostsScope(q contractsorm.Query) contractsorm.Query {
-	return q.Where("active", 1).Where(func(q2 contractsorm.Query) contractsorm.Query {
-		return q2.Where("id", 2).WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 3) })
+func deferredHasPostsScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return q.Where("active", 1).Where(func(q2 contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q2.Where("id", 2).WhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery { return p.Where("id", 3) })
 	}).Where("id", 4)
 }
 
@@ -61,8 +61,8 @@ type deferredTrashedScopeUser struct {
 func (deferredTrashedScopeUser) TableName() string { return "sd_users" }
 
 // deferredClosureTrashedScope is the "closureTrashed" scope the D2 case mounts on the builder.
-func deferredClosureTrashedScope(q contractsorm.Query) contractsorm.Query {
-	return q.Where(func(q2 contractsorm.Query) contractsorm.Query { return q2.Where("id", 2).OnlyTrashed() }).Where("id", 4)
+func deferredClosureTrashedScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return q.Where(func(q2 contractsorm.EngineQuery) contractsorm.EngineQuery { return q2.Where("id", 2).OnlyTrashed() }).Where("id", 4)
 }
 
 // deferredRichQuery builds a query carrying every kind of deferred entry: a whereHas with a
@@ -73,15 +73,15 @@ func deferredRichQuery(t *testing.T) *OrmBuilder {
 
 	query := compiledQuery(t, &scpSdUser{}).
 		Where("id", 1).
-		WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 2) }).
+		WhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery { return p.Where("id", 2) }).
 		OnlyTrashed().
 		Where("email", "a").
-		Where(func(q contractsorm.Query) contractsorm.Query {
-			return q.Where("id", 3).WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 4) }).OnlyTrashed()
+		Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.Where("id", 3).WhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery { return p.Where("id", 4) }).OnlyTrashed()
 		}).
-		Where(func(q contractsorm.Query) contractsorm.Query {
-			return q.Where(func(q2 contractsorm.Query) contractsorm.Query {
-				return q2.WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 5) }).Where("id", 6)
+		Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.Where(func(q2 contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q2.WhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery { return p.Where("id", 5) }).Where("id", 6)
 			})
 		}).
 		OrWhereHas("Posts")
@@ -184,8 +184,8 @@ func (deferredAltUser) Relations() map[string]contractsorm.Relation {
 // nothing back.
 func TestDeferredWhere_TheSameQueryCompilesAgainstEachDestination(t *testing.T) {
 	query := compiledQuery(t, nil).Where("id", 1).
-		WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 2) }).
-		Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }).(*OrmBuilder)
+		WhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery { return p.Where("id", 2) }).
+		Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() }).(*OrmBuilder)
 	compile := func(dest any) (string, []any) {
 		statement, bindings, err := query.forTarget(dest).compileSelect()
 		require.NoError(t, err)
@@ -215,8 +215,8 @@ func TestDeferredWhere_ACloneDoesNotSeeLaterEntries(t *testing.T) {
 	original := compiledQuery(t, &scpSdUser{}).Where("id", 1).(*OrmBuilder)
 	clone := original.Clone().(*OrmBuilder)
 
-	original.WhereHas("Posts").Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() })
-	clone.Where("email", "a").OrWhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 2) })
+	original.WhereHas("Posts").Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() })
+	clone.Where("email", "a").OrWhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery { return p.Where("id", 2) })
 
 	const originalSQL = `select * from "sd_users" where "id" = ? and exists (select * from "sd_posts" where "sd_users"."id" = "sd_posts"."sd_user_id" and "sd_posts"."deleted_at" is null) and ("sd_users"."deleted_at" is not null) and "sd_users"."deleted_at" is null`
 
@@ -244,8 +244,8 @@ func TestDeferredWhere_ACloneDoesNotSeeLaterEntries(t *testing.T) {
 func TestDeferredWhere_ToSqlThenExecuteAgree(t *testing.T) {
 	query, recorder := newRecordingRelQuery(t, nil)
 	query = query.Where("id", 1).
-		WhereHas("Posts", func(p contractsorm.Query) contractsorm.Query { return p.Where("id", 2) }).
-		Where(func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "a").OnlyTrashed() }).
+		WhereHas("Posts", func(p contractsorm.EngineQuery) contractsorm.EngineQuery { return p.Where("id", 2) }).
+		Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("email", "a").OnlyTrashed() }).
 		Where("id", 3).(*OrmBuilder)
 
 	var users []scpSdUser
@@ -272,9 +272,9 @@ func TestDeferredWhere_OnlyTrashedOnANonSoftDeleteModelKeepsBindingsAligned(t *t
 		Where("id", 1).
 		OnlyTrashed().
 		Where("name", "b").
-		WhereHas("Books", func(q contractsorm.Query) contractsorm.Query { return q.Where("id", 3) }).
-		Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed().Where("name", "c") }).
-		Where(func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }).
+		WhereHas("Books", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("id", 3) }).
+		Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed().Where("name", "c") }).
+		Where(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() }).
 		Where("id", 5).(*OrmBuilder)
 
 	statement, bindings := compileDeferred(t, query)
@@ -338,7 +338,7 @@ func (deferredOrHasScopeUser) Relations() map[string]contractsorm.Relation {
 }
 
 // deferredActiveOrPostsScope is the "activeOrPosts" scope the E1/E2 cases mount on the builder.
-func deferredActiveOrPostsScope(q contractsorm.Query) contractsorm.Query {
+func deferredActiveOrPostsScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return q.Where("active", 1).OrWhereHas("Posts")
 }
 
@@ -379,8 +379,8 @@ func (deferredRelScopeUser) Relations() map[string]contractsorm.Relation {
 		"Posts": contractsorm.HasMany{
 			Related:    &deferredScopedPost{},
 			ForeignKey: "sd_user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("commented", func(q contractsorm.Query) contractsorm.Query { return q.WhereHas("Comments") })
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("commented", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WhereHas("Comments") })
 			},
 		},
 	}
@@ -432,7 +432,9 @@ type deferredPlainTrashedScopeUser struct {
 func (deferredPlainTrashedScopeUser) TableName() string { return "rel_users" }
 
 // deferredTrashedOnlyScope is the "trashedOnly" scope the guard test mounts on the builder.
-func deferredTrashedOnlyScope(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }
+func deferredTrashedOnlyScope(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+	return q.OnlyTrashed()
+}
 
 // TestDeferredWhere_MassWriteGuardCountsWhatRenders pins the mass-update / delete guard over deferred
 // entries: an update or delete constrained only by a whereHas carries the rendered exists and runs,
@@ -473,13 +475,13 @@ type deferredOfManyOwner struct {
 func (deferredOfManyOwner) TableName() string { return "rel_deep_owners" }
 
 func (deferredOfManyOwner) Relations() map[string]contractsorm.Relation {
-	active := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
+	active := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }
 	return map[string]contractsorm.Relation{
 		"OtClosureAfter": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", active).OfMany("", "", func(sub contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("active", active).OfMany("", "", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.ApplyScope("active", active)
-				}).Where(func(q2 contractsorm.Query) contractsorm.Query { return q2.Where("id", 9).OnlyTrashed() })
+				}).Where(func(q2 contractsorm.EngineQuery) contractsorm.EngineQuery { return q2.Where("id", 9).OnlyTrashed() })
 			}},
 	}
 }

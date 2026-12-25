@@ -62,28 +62,25 @@ func TestStrictMorphs_WhereHasMorphStrictModeUnmappedType(t *testing.T) {
 		orm.RequireMorphMap(false)
 	})
 
-	var rows []strictMorphWiringComment
-
 	// Lax: the unmapped type contributes the table-name fallback (the port's documented
 	// divergence), the clause compiles and executes — strict mode is the only thing that fails.
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&strictMorphWiringComment{}).
+	_, err := query.Query[strictMorphWiringComment]().
 		WhereHasMorph("commentable", []any{&strictMorphWiringPhoto{}}).
-		Get(&rows))
+		Get()
+	require.NoError(t, err)
 
 	// Strict: the same call raises the class violation, the timing Laravel gives at call time.
 	orm.RequireMorphMap()
-	err := cloneRelationQuery(t, query).
-		Model(&strictMorphWiringComment{}).
+	_, err = query.Query[strictMorphWiringComment]().
 		WhereHasMorph("commentable", []any{&strictMorphWiringPhoto{}}).
-		Get(&rows)
+		Get()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmClassMorphViolation)
 
 	// Strict, mapped: the alias resolves before the strict check, the query runs.
 	orm.EnforceMorphMap(map[string]any{"wiring_photo": &strictMorphWiringPhoto{}})
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&strictMorphWiringComment{}).
+	_, err = query.Query[strictMorphWiringComment]().
 		WhereHasMorph("commentable", []any{&strictMorphWiringPhoto{}}).
-		Get(&rows))
+		Get()
+	require.NoError(t, err)
 }

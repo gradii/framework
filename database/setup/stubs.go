@@ -161,8 +161,8 @@ import (
 	"github.com/gradii/framework/contracts/database/orm"
 )
 
-func Orm() orm.Orm {
-	return App().MakeOrm()
+func Orm() *orm.Orm {
+	return orm.Wrap(App().MakeOrm())
 }
 `
 

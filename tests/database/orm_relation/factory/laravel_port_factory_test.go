@@ -3,34 +3,6 @@ package factory
 // This file ports the applicable subset of Laravel's tests/Database/DatabaseEloquentFactoryTest.php
 // (12.x) onto Goravel's minimal orm.Factory contract (database/factory: Count, Create,
 // CreateQuietly, and Make).
-//
-// # Which Laravel calls map to which Go calls
-//
-// A model satisfies factory.Model by returning, from Factory(), a factory whose Definition() is the
-// default attribute map keyed by Go field name; database/factory.FactoryImpl offers Count(n) /
-// Create / CreateQuietly / Make over a query handle:
-//
-//   - new()->create() / new()->createOne() / times(n)->create()  ->  Create, with Count(n) for the counted form
-//   - new()->create(['name' => ...]) / set('name', ...)->create()  ->  Create with an attribute map
-//   - createMany(list)  ->  one Create per list record (the Go factory has no createMany)
-//   - make() / makeOne()  ->  Make;  all()  ->  Find
-//
-// Laravel factory features outside Goravel's minimal contract — raw(), lazy(), sequences,
-// has()/for()/hasAttached(), recycle(), afterMaking()/afterCreating() callbacks, withoutParents(),
-// trashed(), insert(), and PHP class-name factory resolution — have no Go counterpart and are
-// intentionally omitted rather than skipped.
-//
-// # SQL
-//
-// The corpus asserts behaviour, not compiled SQL: no test pins a SQL string. The oracle
-// (.claude/laravel-oracle/oracle.php against illuminate/database v12.55.1) was nevertheless used to
-// measure the statement a factory-created users row compiles to —
-//
-//	insert into "users" ("name", "options", "created_at", "updated_at") values (?, ?, ?, ?)
-//
-// — which is the column set the ported Create path writes: the definition's name/options plus the
-// model's automatic timestamps. Laravel inserts one row per model (timed creations and createMany
-// loop save()), and Count(n).Create(&slice) likewise executes one insert per row.
 
 import (
 	"testing"
@@ -75,10 +47,10 @@ func (factoryUserFactory) Definition() map[string]any {
 
 // factorySchema mirrors the corpus setUp's createSchema() — the five tables every test in the
 // Laravel suite migrates first, in sqlite DDL.
-func factorySchema(t *testing.T, query contractsorm.Query) {
+func factorySchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, name varchar not null, options varchar null, created_at datetime null, updated_at datetime null)`,
 		`create table posts (id integer primary key autoincrement, user_id integer not null, title varchar not null, deleted_at datetime null, created_at datetime null, updated_at datetime null)`,
 		`create table comments (id integer primary key autoincrement, commentable_id integer not null, commentable_type varchar not null, user_id integer not null, body varchar not null, deleted_at datetime null, created_at datetime null, updated_at datetime null)`,
@@ -92,10 +64,10 @@ func factorySchema(t *testing.T, query contractsorm.Query) {
 // Ports test_basic_model_can_be_created: every creation form persists a model through the Go
 // factory (create/createOne/set/createMany/times -> Create, with Count for the counted forms).
 func TestFactory_BasicModelCanBeCreated(t *testing.T) {
-	query := newRelationQuery(t)
-	factorySchema(t, query)
+	tx := newRelationQuery(t)
+	factorySchema(t, tx)
 
-	fa := frameworkfactory.NewFactoryImpl(cloneRelationQuery(t, query))
+	fa := frameworkfactory.NewFactoryImpl(cloneEngineQuery(t, tx))
 
 	// $user = FactoryTestUserFactory::new()->create();
 	var user factoryUser
@@ -118,8 +90,7 @@ func TestFactory_BasicModelCanBeCreated(t *testing.T) {
 	assert.Equal(t, "Taylor Otwell", setTaylor.Name)
 
 	// $users = FactoryTestUserFactory::new()->createMany([['name' => 'Taylor Otwell'],
-	// ['name' => 'Jeffrey Way']]);  The Go factory has no createMany: one Create per record is the
-	// same persistence step Laravel loops, and the corpus asserts only the collection and its count.
+	// ['name' => 'Jeffrey Way']]);
 	var many []factoryUser
 	for _, name := range []string{"Taylor Otwell", "Jeffrey Way"} {
 		var created factoryUser
@@ -146,8 +117,7 @@ func TestFactory_BasicModelCanBeCreated(t *testing.T) {
 	require.Len(t, twiceAgain, 2)
 	require.NotZero(t, twiceAgain[0].ID)
 
-	// $users = FactoryTestUserFactory::times(3)->createMany([two records]);  The list caps the
-	// count, so two models are created; the port creates one model per record, the same rows.
+	// $users = FactoryTestUserFactory::times(3)->createMany([two records]);
 	var capped []factoryUser
 	for _, name := range []string{"Taylor Otwell", "Jeffrey Way"} {
 		var created factoryUser
@@ -172,10 +142,10 @@ func TestFactory_BasicModelCanBeCreated(t *testing.T) {
 // Ports test_make_creates_unpersisted_model_instance: Make fills a model from the definition
 // without persisting it, so the table stays empty.
 func TestFactory_MakeCreatesUnpersistedModelInstance(t *testing.T) {
-	query := newRelationQuery(t)
-	factorySchema(t, query)
+	tx := newRelationQuery(t)
+	factorySchema(t, tx)
 
-	fa := frameworkfactory.NewFactoryImpl(cloneRelationQuery(t, query))
+	fa := frameworkfactory.NewFactoryImpl(cloneEngineQuery(t, tx))
 
 	// $user = FactoryTestUserFactory::new()->makeOne();
 	var user factoryUser
@@ -189,7 +159,7 @@ func TestFactory_MakeCreatesUnpersistedModelInstance(t *testing.T) {
 	assert.Equal(t, "Taylor Otwell", taylor.Name)
 
 	// $this->assertCount(0, FactoryTestUser::all());
-	var users []factoryUser
-	require.NoError(t, cloneRelationQuery(t, query).Find(&users))
+	users, err := tx.Query[factoryUser]().Get()
+	require.NoError(t, err)
 	assert.Len(t, users, 0)
 }

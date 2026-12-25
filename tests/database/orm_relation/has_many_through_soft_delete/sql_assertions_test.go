@@ -12,19 +12,11 @@ import (
 	databaseorm "github.com/gradii/framework/database/orm"
 )
 
-func enableThroughSDQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
-	t.Helper()
-
+func enableThroughSDQueryLog(tx *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, tx.WithContext(ctx)
 }
 
-// sqlAssertSDPost adds SoftDeletes on the related model alongside the soft-deletable through model
-// (tchUser) so we can verify WithTrashedParents() removes ONLY `"users"."deleted_at" is null` while
-// keeping `"sd_posts"."deleted_at" is null`.
 type sqlAssertSDPost struct {
 	databaseorm.SoftDeletes
 
@@ -57,34 +49,32 @@ func (sqlAssertSDCountry) Relations() map[string]contractsorm.Relation {
 }
 
 func TestHasManyThroughSoftDeleteSQL_ThroughSoftDeleteVsWithTrashedParentsOnPlainRelated(t *testing.T) {
-	query := newRelationQuery(t)
-	tchSchema(t, query)
-	tchSeed(t, query)
+	tx := newRelationQuery(t)
+	tchSchema(t, tx)
+	tchSeed(t, tx)
 
 	// 1. Default lazy HasManyThrough SQL includes `"users"."deleted_at" is null`.
-	defaultRel := cloneRelationQuery(t, query).Related(&tchCountry{ID: 1}, "Posts")
+	defaultRel := tx.HasManyThrough[tchPost](&tchCountry{ID: 1}, "Posts")
 	assert.Equal(t,
 		`select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = ? and "users"."deleted_at" is null`,
-		defaultRel.ToSql().Get(&[]tchPost{}),
+		defaultRel.ToSql().Get(),
 	)
 	assert.Equal(t,
 		`select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = 1 and "users"."deleted_at" is null`,
-		defaultRel.ToRawSql().Get(&[]tchPost{}),
+		defaultRel.ToRawSql().Get(),
 	)
 
 	// 2. WithTrashedParents() omits `"users"."deleted_at" is null`.
-	withTrashedParentsRel := cloneRelationQuery(t, query).
-		Related(&tchCountry{ID: 1}, "Posts").(contractsorm.HasManyThroughRelation).
-		WithTrashedParents()
+	withTrashedParentsRel := tx.HasManyThrough[tchPost](&tchCountry{ID: 1}, "Posts").WithTrashedParents()
 	assert.Equal(t,
 		`select "posts".*, "users"."country_id" as "laravel_through_key" from "posts" inner join "users" on "users"."id" = "posts"."user_id" where "users"."country_id" = ?`,
-		withTrashedParentsRel.ToSql().Get(&[]tchPost{}),
+		withTrashedParentsRel.ToSql().Get(),
 	)
 
 	// 3. Eager With("Posts") vs With("Posts", WithTrashedParents) logged SQL.
-	ctxDefault, loggedDefault := enableThroughSDQueryLog(t, query)
-	var defaultCountries []tchCountry
-	require.NoError(t, loggedDefault.Model(&tchCountry{}).With("Posts").Get(&defaultCountries))
+	ctxDefault, loggedDefault := enableThroughSDQueryLog(tx)
+	defaultCountries, err := loggedDefault.Query[tchCountry]().With("Posts").Get()
+	require.NoError(t, err)
 	require.Len(t, defaultCountries, 1)
 	require.Len(t, defaultCountries[0].Posts, 1)
 
@@ -96,13 +86,13 @@ func TestHasManyThroughSoftDeleteSQL_ThroughSoftDeleteVsWithTrashedParentsOnPlai
 		logsDefault[1].Query,
 	)
 
-	ctxTrashedParents, loggedTrashedParents := enableThroughSDQueryLog(t, query)
-	var trashedParentsCountries []tchCountry
-	require.NoError(t, loggedTrashedParents.Model(&tchCountry{}).
-		With("Posts", func(q contractsorm.Query) contractsorm.Query {
+	ctxTrashedParents, loggedTrashedParents := enableThroughSDQueryLog(tx)
+	trashedParentsCountries, err := loggedTrashedParents.Query[tchCountry]().
+		With("Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.(contractsorm.HasManyThroughRelation).WithTrashedParents()
 		}).
-		Get(&trashedParentsCountries))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, trashedParentsCountries, 1)
 	require.Len(t, trashedParentsCountries[0].Posts, 2)
 
@@ -116,37 +106,36 @@ func TestHasManyThroughSoftDeleteSQL_ThroughSoftDeleteVsWithTrashedParentsOnPlai
 }
 
 func TestHasManyThroughSoftDeleteSQL_BothThroughAndRelatedSoftDeletes(t *testing.T) {
-	query := newRelationQuery(t)
-	tchSchema(t, query)
-	tchSeed(t, query)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	tchSchema(t, tx)
+	tchSeed(t, tx)
+	runRelationSchema(t, tx,
 		`create table sd_posts (id integer primary key autoincrement, user_id integer not null, title varchar not null, deleted_at datetime null)`,
 	)
 
-	// User 1 is live; user 2 is soft-deleted by tchSeed.
 	liveUserLivePost := sqlAssertSDPost{UserID: 1, Title: "LiveUser-LivePost"}
 	liveUserDeletedPost := sqlAssertSDPost{UserID: 1, Title: "LiveUser-DeletedPost"}
 	deletedUserLivePost := sqlAssertSDPost{UserID: 2, Title: "DeletedUser-LivePost"}
 	deletedUserDeletedPost := sqlAssertSDPost{UserID: 2, Title: "DeletedUser-DeletedPost"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&liveUserLivePost))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&liveUserDeletedPost))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedUserLivePost))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedUserDeletedPost))
-	_, err := cloneRelationQuery(t, query).Delete(&liveUserDeletedPost)
+	require.NoError(t, tx.Query[sqlAssertSDPost]().Create(&liveUserLivePost))
+	require.NoError(t, tx.Query[sqlAssertSDPost]().Create(&liveUserDeletedPost))
+	require.NoError(t, tx.Query[sqlAssertSDPost]().Create(&deletedUserLivePost))
+	require.NoError(t, tx.Query[sqlAssertSDPost]().Create(&deletedUserDeletedPost))
+	_, err := tx.Query[sqlAssertSDPost]().Delete(&liveUserDeletedPost)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Delete(&deletedUserDeletedPost)
+	_, err = tx.Query[sqlAssertSDPost]().Delete(&deletedUserDeletedPost)
 	require.NoError(t, err)
 
 	// 1. Default lazy & eager read: BOTH `"sd_posts"."deleted_at" is null` AND `"users"."deleted_at" is null`.
-	defaultRel := cloneRelationQuery(t, query).Related(&sqlAssertSDCountry{ID: 1}, "SDPosts")
+	defaultRel := tx.HasManyThrough[sqlAssertSDPost](&sqlAssertSDCountry{ID: 1}, "SDPosts")
 	assert.Equal(t,
 		`select "sd_posts".*, "users"."country_id" as "laravel_through_key" from "sd_posts" inner join "users" on "users"."id" = "sd_posts"."user_id" where "users"."country_id" = ? and "sd_posts"."deleted_at" is null and "users"."deleted_at" is null`,
-		defaultRel.ToSql().Get(&[]sqlAssertSDPost{}),
+		defaultRel.ToSql().Get(),
 	)
 
-	ctxDefault, loggedDefault := enableThroughSDQueryLog(t, query)
-	var defaultPosts []sqlAssertSDPost
-	require.NoError(t, loggedDefault.Related(&sqlAssertSDCountry{ID: 1}, "SDPosts").OrderBy("sd_posts.id").Get(&defaultPosts))
+	ctxDefault, loggedDefault := enableThroughSDQueryLog(tx)
+	defaultPosts, err := loggedDefault.HasManyThrough[sqlAssertSDPost](&sqlAssertSDCountry{ID: 1}, "SDPosts").OrderBy("sd_posts.id").Get()
+	require.NoError(t, err)
 	require.Len(t, defaultPosts, 1)
 	assert.Equal(t, "LiveUser-LivePost", defaultPosts[0].Title)
 
@@ -158,21 +147,19 @@ func TestHasManyThroughSoftDeleteSQL_BothThroughAndRelatedSoftDeletes(t *testing
 	)
 
 	// 2. WithTrashedParents(): omits `"users"."deleted_at" is null` while KEEPING `"sd_posts"."deleted_at" is null`.
-	trashedParentsRel := cloneRelationQuery(t, query).
-		Related(&sqlAssertSDCountry{ID: 1}, "SDPosts").(contractsorm.HasManyThroughRelation).
-		WithTrashedParents()
+	trashedParentsRel := tx.HasManyThrough[sqlAssertSDPost](&sqlAssertSDCountry{ID: 1}, "SDPosts").WithTrashedParents()
 	assert.Equal(t,
 		`select "sd_posts".*, "users"."country_id" as "laravel_through_key" from "sd_posts" inner join "users" on "users"."id" = "sd_posts"."user_id" where "users"."country_id" = ? and "sd_posts"."deleted_at" is null`,
-		trashedParentsRel.ToSql().Get(&[]sqlAssertSDPost{}),
+		trashedParentsRel.ToSql().Get(),
 	)
 
-	ctxLazyTP, loggedLazyTP := enableThroughSDQueryLog(t, query)
-	var tpPosts []sqlAssertSDPost
-	require.NoError(t, loggedLazyTP.
-		Related(&sqlAssertSDCountry{ID: 1}, "SDPosts").(contractsorm.HasManyThroughRelation).
+	ctxLazyTP, loggedLazyTP := enableThroughSDQueryLog(tx)
+	tpPosts, err := loggedLazyTP.
+		HasManyThrough[sqlAssertSDPost](&sqlAssertSDCountry{ID: 1}, "SDPosts").
 		WithTrashedParents().
 		OrderBy("sd_posts.id").
-		Get(&tpPosts))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, tpPosts, 2)
 	assert.Equal(t, []string{"LiveUser-LivePost", "DeletedUser-LivePost"}, []string{tpPosts[0].Title, tpPosts[1].Title})
 
@@ -184,13 +171,13 @@ func TestHasManyThroughSoftDeleteSQL_BothThroughAndRelatedSoftDeletes(t *testing
 	)
 
 	// 3. Eager With("SDPosts", WithTrashedParents) logged SQL also keeps `"sd_posts"."deleted_at" is null` and omits `"users"."deleted_at" is null`.
-	ctxEagerTP, loggedEagerTP := enableThroughSDQueryLog(t, query)
-	var countries []sqlAssertSDCountry
-	require.NoError(t, loggedEagerTP.Model(&sqlAssertSDCountry{}).
-		With("SDPosts", func(q contractsorm.Query) contractsorm.Query {
+	ctxEagerTP, loggedEagerTP := enableThroughSDQueryLog(tx)
+	countries, err := loggedEagerTP.Query[sqlAssertSDCountry]().
+		With("SDPosts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.(contractsorm.HasManyThroughRelation).WithTrashedParents().OrderBy("sd_posts.id")
 		}).
-		Get(&countries))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, countries, 1)
 	require.Len(t, countries[0].SDPosts, 2)
 

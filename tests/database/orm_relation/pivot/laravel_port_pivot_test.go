@@ -83,7 +83,7 @@ type pivotCorpusCustomColumnsParent struct {
 func (pivotCorpusCustomColumnsParent) TableName() string { return "pivot_corpus_parents" }
 
 // pivotCorpusRoleUser is the pivot table's row shape: the delete flip's count assertions read the
-// harness rows through it (a bare Where chain compiles no FROM clause; Model scopes the table).
+// harness rows through it (a bare Where chain compiles no FROM clause; Query[T] scopes the table).
 type pivotCorpusRoleUser struct {
 	ID      uint64 `gorm:"column:id;primaryKey"`
 	Foreign string `gorm:"column:foreign"`
@@ -93,19 +93,17 @@ type pivotCorpusRoleUser struct {
 
 func (pivotCorpusRoleUser) TableName() string { return "role_user" }
 
-// newPivotCorpusBuilder opens the harness database and returns the one builder as both the ORM
-// query (schema, seeds, counts) and the relations.Builder the Pivot type executes on:
-// newRelationQuery builds the gorm OrmBuilder and returns it under its contractsorm.Query
-// interface.
-func newPivotCorpusBuilder(t *testing.T) (*databasegorm.OrmBuilder, contractsorm.Query) {
+// newPivotCorpusBuilder opens the harness database and returns the one builder as both the Go 1.27
+// *Tx handle (schema, seeds, typed counts) and the relations.Builder the Pivot type executes on.
+func newPivotCorpusBuilder(t *testing.T) (*databasegorm.OrmBuilder, *contractsorm.Tx) {
 	t.Helper()
 
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
-	builder, ok := query.(*databasegorm.OrmBuilder)
+	builder, ok := tx.EngineQuery().(*databasegorm.OrmBuilder)
 	require.True(t, ok, "the harness query must be the gorm OrmBuilder the pivot executes on")
 
-	return builder, query
+	return builder, tx
 }
 
 // --- ports of the corpus ---------------------------------------------------------------------
@@ -232,17 +230,16 @@ func TestPivot_DeleteMethodDeletesModelByKeys(t *testing.T) {
 	// interactions on a mocked builder, so the flip pins the same observable against the harness
 	// sqlite database: delete() removes exactly the row matching BOTH pivot key values and reports
 	// the affected count; the neighbours sharing one key each stay.
-	builder, query := newPivotCorpusBuilder(t)
-	runRelationSchema(t, query,
+	builder, tx := newPivotCorpusBuilder(t)
+	runRelationSchema(t, tx,
 		`create table role_user (id integer primary key autoincrement, "foreign" text, "other" text, note text)`)
 
-	seed := cloneRelationQuery(t, query)
 	for _, row := range []struct{ foreign, other, note string }{
 		{"foreign.value", "other.value", "target"},
 		{"foreign.value", "other.kept", "shares foreign"},
 		{"foreign.kept", "other.value", "shares other"},
 	} {
-		_, err := seed.Exec(`insert into role_user ("foreign", "other", note) values (?, ?, ?)`, row.foreign, row.other, row.note)
+		_, err := tx.Exec(`insert into role_user ("foreign", "other", note) values (?, ?, ?)`, row.foreign, row.other, row.note)
 		require.NoError(t, err)
 	}
 
@@ -263,11 +260,11 @@ func TestPivot_DeleteMethodDeletesModelByKeys(t *testing.T) {
 	assert.EqualValues(t, 1, rowsAffected)
 	assert.False(t, pivot.Exists())
 
-	sharesForeign, err := cloneRelationQuery(t, query).Model(&pivotCorpusRoleUser{}).Where("foreign", "foreign.value").Count()
+	sharesForeign, err := tx.Query[pivotCorpusRoleUser]().Where("foreign", "foreign.value").Count()
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, sharesForeign)
 
-	sharesOther, err := cloneRelationQuery(t, query).Model(&pivotCorpusRoleUser{}).Where("other", "other.value").Count()
+	sharesOther, err := tx.Query[pivotCorpusRoleUser]().Where("other", "other.value").Count()
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, sharesOther)
 }

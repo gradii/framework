@@ -189,8 +189,8 @@ type Application interface {
 	MakeModule() module.Registry
 	// MakeNotification resolves the notification instance.
 	MakeNotification() notification.Manager
-	// MakeOrm resolves the orm instance.
-	MakeOrm() orm.Orm
+	// MakeOrm resolves the orm engine instance.
+	MakeOrm() orm.Engine
 	// MakeProcess resolves the process instance.
 	MakeProcess() process.Process
 	// MakeQueue resolves the queue instance.

@@ -47,16 +47,16 @@ func (emmPost) Relations() map[string]contractsorm.Relation {
 		"LatestComment": contractsorm.MorphOne{
 			Related: &emmComment{},
 			Name:    "commentable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[emmComment](func(q contractsorm.Query[emmComment]) contractsorm.Query[emmComment] {
 				return q.LatestOfMany()
-			},
+			}),
 		},
 		"OldestComment": contractsorm.MorphOne{
 			Related: &emmComment{},
 			Name:    "commentable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[emmComment](func(q contractsorm.Query[emmComment]) contractsorm.Query[emmComment] {
 				return q.OldestOfMany()
-			},
+			}),
 		},
 	}
 }
@@ -87,7 +87,7 @@ func (emmComment) Relations() map[string]contractsorm.Relation {
 
 // --- schema ------------------------------------------------------------------
 
-func emmSetup(t *testing.T) contractsorm.Query {
+func emmSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	morphmap.Reset()
@@ -97,38 +97,39 @@ func emmSetup(t *testing.T) contractsorm.Query {
 	})
 	t.Cleanup(morphmap.Reset)
 
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table posts (id integer primary key autoincrement, title varchar not null, created_at datetime null, updated_at datetime null)`,
 		`create table comments (id integer primary key autoincrement, name varchar not null, commentable_id integer not null, commentable_type varchar not null, created_at datetime null, updated_at datetime null)`,
 	)
 
-	return query
+	return tx
 }
 
 // --- ports of the corpus (in exact PHP method order) -------------------------
 
 func TestEloquentMorphMany_UpdateModelWithDefaultWithCount(t *testing.T) {
-	query := emmSetup(t)
+	tx := emmSetup(t)
 
 	post := emmPost{Title: str.Random(16)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emmPost]().Create(&post))
 
 	// Post declares protected $withCount = ['comments'] in PHP, which attaches a MorphMany count
 	// subselect (carrying a select-phase morph_type binding) to Post's default builder. Verify both
 	// updating through a builder carrying WithCount("Comments") and re-reading with WithCount.
-	_, err := cloneRelationQuery(t, query).Model(&post).
+	_, err := tx.Query[emmPost]().Model(&post).
 		WithCount("Comments").
 		Where("id", post.ID).
 		Update("title", "new name")
 	require.NoError(t, err)
 	assert.Equal(t, "new name", post.Title)
 
-	var reloaded emmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emmPost{}).
+	reloaded, err := tx.Query[emmPost]().
 		WithCount("Comments").
 		Where("id", post.ID).
-		First(&reloaded))
+		First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, "new name", reloaded.Title)
 	if assert.NotNil(t, reloaded.CommentsCount) {
 		assert.Equal(t, int64(0), *reloaded.CommentsCount)
@@ -136,22 +137,22 @@ func TestEloquentMorphMany_UpdateModelWithDefaultWithCount(t *testing.T) {
 }
 
 func TestEloquentMorphMany_SelfReferencingExistenceQuery(t *testing.T) {
-	query := emmSetup(t)
+	tx := emmSetup(t)
 
 	post := emmPost{Title: "foo"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emmPost]().Create(&post))
 
 	comment := emmComment{Name: "foo"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&comment, "Commentable").(contractsorm.MorphToRelation).Associate(&post))
+	require.NoError(t, tx.MorphTo[emmPost](&comment, "Commentable").Associate(&post))
 
 	reply := emmComment{Name: "bar"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&reply, "Commentable").(contractsorm.MorphToRelation).Associate(&comment))
+	require.NoError(t, tx.MorphTo[emmComment](&reply, "Commentable").Associate(&comment))
 
-	var comments []emmComment
-	require.NoError(t, cloneRelationQuery(t, query).Model(&emmComment{}).
+	comments, err := tx.Query[emmComment]().
 		Has("Replies").
 		OrderBy("id").
-		Get(&comments))
+		Get()
+	require.NoError(t, err)
 
 	ids := make([]uint64, len(comments))
 	for i, c := range comments {
@@ -161,32 +162,33 @@ func TestEloquentMorphMany_SelfReferencingExistenceQuery(t *testing.T) {
 }
 
 func TestEloquentMorphMany_CanMorphOne(t *testing.T) {
-	query := emmSetup(t)
+	tx := emmSetup(t)
 	t.Cleanup(carbon.ClearTestNow)
 
 	post := emmPost{Title: "Your favorite book by C.S. Lewis"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, tx.Query[emmPost]().Create(&post))
 
 	carbon.SetTestNow(carbon.Parse("1990-02-02 12:00:00"))
 	oldestComment := emmComment{Name: "The Allegory Of Love"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&oldestComment, "Commentable").(contractsorm.MorphToRelation).Associate(&post))
+	require.NoError(t, tx.MorphTo[emmPost](&oldestComment, "Commentable").Associate(&post))
 
 	carbon.SetTestNow(carbon.Parse("2000-07-02 09:00:00"))
 	middleComment := emmComment{Name: "The Screwtape Letters"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&middleComment, "Commentable").(contractsorm.MorphToRelation).Associate(&post))
+	require.NoError(t, tx.MorphTo[emmPost](&middleComment, "Commentable").Associate(&post))
 
 	carbon.SetTestNow(carbon.Parse("2022-01-01 00:00:00"))
 	latestComment := emmComment{Name: "The Silver Chair"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&latestComment, "Commentable").(contractsorm.MorphToRelation).Associate(&post))
+	require.NoError(t, tx.MorphTo[emmPost](&latestComment, "Commentable").Associate(&post))
 
-	morphMany, ok := cloneRelationQuery(t, query).Related(&post, "Comments").(contractsorm.MorphManyRelation)
-	require.True(t, ok, "Related(&post, \"Comments\") must implement MorphManyRelation")
+	morphMany := tx.MorphMany[emmComment](&post, "Comments")
+	_, ok := morphMany.Unwrap().(contractsorm.MorphManyRelation)
+	require.True(t, ok, "MorphMany(&post, \"Comments\") must wrap MorphManyRelation")
 
 	one := morphMany.One()
-	_, isMorphOne := any(one).(contractsorm.MorphOneRelation)
-	assert.True(t, isMorphOne, "MorphManyRelation.One() must implement MorphOneRelation (Laravel's MorphOne::class)")
+	_, isMorphOne := one.Unwrap().(contractsorm.MorphOneRelation)
+	assert.True(t, isMorphOne, "MorphMany.One() must wrap MorphOneRelation (Laravel's MorphOne::class)")
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&post, "LatestComment", "OldestComment"))
+	require.NoError(t, tx.Query[emmPost]().Load(&post, "LatestComment", "OldestComment"))
 	if assert.NotNil(t, post.LatestComment) {
 		assert.Equal(t, latestComment.ID, post.LatestComment.ID)
 	}

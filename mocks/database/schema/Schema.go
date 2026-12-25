@@ -2085,19 +2085,19 @@ func (_c *Schema_Migrations_Call) RunAndReturn(run func() []schema.Migration) *S
 }
 
 // Orm provides a mock function with no fields
-func (_m *Schema) Orm() orm.Orm {
+func (_m *Schema) Orm() *orm.Orm {
 	ret := _m.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for Orm")
 	}
 
-	var r0 orm.Orm
-	if rf, ok := ret.Get(0).(func() orm.Orm); ok {
+	var r0 *orm.Orm
+	if rf, ok := ret.Get(0).(func() *orm.Orm); ok {
 		r0 = rf()
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(orm.Orm)
+			r0 = ret.Get(0).(*orm.Orm)
 		}
 	}
 
@@ -2121,12 +2121,12 @@ func (_c *Schema_Orm_Call) Run(run func()) *Schema_Orm_Call {
 	return _c
 }
 
-func (_c *Schema_Orm_Call) Return(_a0 orm.Orm) *Schema_Orm_Call {
+func (_c *Schema_Orm_Call) Return(_a0 *orm.Orm) *Schema_Orm_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *Schema_Orm_Call) RunAndReturn(run func() orm.Orm) *Schema_Orm_Call {
+func (_c *Schema_Orm_Call) RunAndReturn(run func() *orm.Orm) *Schema_Orm_Call {
 	_c.Call.Return(run)
 	return _c
 }

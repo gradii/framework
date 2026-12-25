@@ -9,9 +9,12 @@ import (
 
 	"github.com/gradii/framework/contracts/database"
 	"github.com/gradii/framework/contracts/database/driver"
+	"github.com/gradii/framework/contracts/database/orm"
 	querybuilder "github.com/gradii/framework/database/query"
+	"github.com/gradii/framework/errors"
 	mocksconfig "github.com/gradii/framework/mocks/config"
 	mocksconsole "github.com/gradii/framework/mocks/console"
+	mocksdb "github.com/gradii/framework/mocks/database/db"
 	mocksorm "github.com/gradii/framework/mocks/database/orm"
 	mocksschema "github.com/gradii/framework/mocks/database/schema"
 )
@@ -21,16 +24,18 @@ func TestShowCommand(t *testing.T) {
 		mockContext *mocksconsole.Context
 		mockConfig  *mocksconfig.Config
 		mockSchema  *mocksschema.Schema
-		mockOrm     *mocksorm.Orm
-		mockQuery   *mocksorm.Query
+		mockOrm     *mocksorm.Engine
+		mockDB      *mocksdb.Tx
+		mockDBQuery *mocksdb.Query
 	)
 
 	beforeEach := func() {
 		mockContext = mocksconsole.NewContext(t)
 		mockConfig = mocksconfig.NewConfig(t)
 		mockSchema = mocksschema.NewSchema(t)
-		mockOrm = mocksorm.NewOrm(t)
-		mockQuery = mocksorm.NewQuery(t)
+		mockOrm = mocksorm.NewEngine(t)
+		mockDB = mocksdb.NewTx(t)
+		mockDBQuery = mocksdb.NewQuery(t)
 	}
 	successCaseExpected := [][2]string{
 		{"<fg=green;op=bold>test</>", ""},
@@ -69,7 +74,7 @@ func TestShowCommand(t *testing.T) {
 				mockContext.EXPECT().Argument(0).Return("").Once()
 				mockContext.EXPECT().Option("database").Return("test").Once()
 				mockSchema.EXPECT().Connection("test").Return(mockSchema).Once()
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().Config().Return(database.Config{
 					Database: "db",
 					Driver:   "test",
@@ -79,7 +84,7 @@ func TestShowCommand(t *testing.T) {
 				}).Once()
 
 				// getDataBaseInfo
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().DB().Return(&sql.DB{}, nil).Once()
 
 				// Handle
@@ -93,7 +98,7 @@ func TestShowCommand(t *testing.T) {
 				mockContext.EXPECT().Argument(0).Return("").Once()
 				mockContext.EXPECT().Option("database").Return("test").Once()
 				mockSchema.EXPECT().Connection("test").Return(mockSchema).Once()
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().Config().Return(database.Config{
 					Database: "db",
 					Driver:   "test",
@@ -103,7 +108,7 @@ func TestShowCommand(t *testing.T) {
 				}).Once()
 
 				// getDataBaseInfo
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().DB().Return(&sql.DB{}, nil).Once()
 
 				// Handle
@@ -119,7 +124,7 @@ func TestShowCommand(t *testing.T) {
 				mockContext.EXPECT().Argument(0).Return("").Once()
 				mockContext.EXPECT().Option("database").Return("test").Once()
 				mockSchema.EXPECT().Connection("test").Return(mockSchema).Once()
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().Config().Return(database.Config{
 					Database: "db",
 					Driver:   "test",
@@ -129,7 +134,7 @@ func TestShowCommand(t *testing.T) {
 				}).Once()
 
 				// getDataBaseInfo
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().DB().Return(&sql.DB{}, nil).Once()
 
 				// Handle
@@ -140,11 +145,11 @@ func TestShowCommand(t *testing.T) {
 				mockSchema.EXPECT().GetViews().Return([]driver.View{
 					{Name: "test"},
 				}, nil).Once()
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
-				mockOrm.EXPECT().Query().Return(mockQuery).Once()
-				mockQuery.EXPECT().Table(querybuilder.Raw("test")).Return(mockQuery).Once()
+				mockSchema.EXPECT().DB().Return(mockDB).Once()
+				mockDB.EXPECT().Query().Return(mockDBQuery).Once()
+				mockDBQuery.EXPECT().From(querybuilder.Raw("test")).Return(mockDBQuery).Once()
 
-				mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
+				mockDBQuery.EXPECT().Count().Return(int64(0), nil).Once()
 				mockContext.EXPECT().NewLine().Times(4)
 				for i := range successCaseExpected {
 					mockContext.EXPECT().TwoColumnDetail(successCaseExpected[i][0], successCaseExpected[i][1]).Once()
@@ -157,7 +162,7 @@ func TestShowCommand(t *testing.T) {
 				mockContext.EXPECT().Argument(0).Return("").Once()
 				mockContext.EXPECT().Option("database").Return("test").Once()
 				mockSchema.EXPECT().Connection("test").Return(mockSchema).Once()
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().Config().Return(database.Config{
 					Database: "db",
 					Driver:   "test",
@@ -168,7 +173,7 @@ func TestShowCommand(t *testing.T) {
 				}).Once()
 
 				// getDataBaseInfo
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 				mockOrm.EXPECT().DB().Return(&sql.DB{}, nil).Once()
 
 				// Handle
@@ -181,13 +186,13 @@ func TestShowCommand(t *testing.T) {
 				mockSchema.EXPECT().GetViews().Return([]driver.View{
 					{Name: "goravel_view"},
 				}, nil).Once()
-				mockSchema.EXPECT().Orm().Return(mockOrm).Once()
-				mockOrm.EXPECT().Query().Return(mockQuery).Once()
+				mockSchema.EXPECT().DB().Return(mockDB).Once()
+				mockDB.EXPECT().Query().Return(mockDBQuery).Once()
 				// The catalog name goes in as an already-qualified expression, so it is rendered
 				// verbatim: the connection prefix is neither stripped nor applied a second time.
-				mockQuery.EXPECT().Table(querybuilder.Raw("goravel_view")).Return(mockQuery).Once()
+				mockDBQuery.EXPECT().From(querybuilder.Raw("goravel_view")).Return(mockDBQuery).Once()
 
-				mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
+				mockDBQuery.EXPECT().Count().Return(int64(0), nil).Once()
 				mockContext.EXPECT().NewLine().Times(4)
 				for i := range prefixedViewCaseExpected {
 					mockContext.EXPECT().TwoColumnDetail(prefixedViewCaseExpected[i][0], prefixedViewCaseExpected[i][1]).Once()
@@ -210,7 +215,7 @@ func TestShowCommand(t *testing.T) {
 			mockContext.EXPECT().Argument(0).Return("").Once()
 			mockContext.EXPECT().Option("database").Return("test").Once()
 			mockSchema.EXPECT().Connection("test").Return(mockSchema).Once()
-			mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+			mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 			mockOrm.EXPECT().Config().Return(database.Config{
 				Database: "db",
 				Driver:   "test",
@@ -220,7 +225,7 @@ func TestShowCommand(t *testing.T) {
 				Prefix:   "goravel_",
 			}).Once()
 
-			mockSchema.EXPECT().Orm().Return(mockOrm).Once()
+			mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
 			mockOrm.EXPECT().DB().Return(&sql.DB{}, nil).Once()
 
 			mockSchema.EXPECT().GetTables().Return([]driver.Table{
@@ -230,17 +235,90 @@ func TestShowCommand(t *testing.T) {
 			mockSchema.EXPECT().GetViews().Return([]driver.View{
 				{Name: "external_view"},
 			}, nil).Once()
-			mockSchema.EXPECT().Orm().Return(mockOrm).Once()
-			mockOrm.EXPECT().Query().Return(mockQuery).Once()
-			mockQuery.EXPECT().Table(querybuilder.Raw("external_view")).Return(mockQuery).Once()
+			mockSchema.EXPECT().DB().Return(mockDB).Once()
+			mockDB.EXPECT().Query().Return(mockDBQuery).Once()
+			mockDBQuery.EXPECT().From(querybuilder.Raw("external_view")).Return(mockDBQuery).Once()
 
-			mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
+			mockDBQuery.EXPECT().Count().Return(int64(0), nil).Once()
 			mockContext.EXPECT().NewLine().Times(4)
 			for i := range unprefixedViewCaseExpected {
 				mockContext.EXPECT().TwoColumnDetail(unprefixedViewCaseExpected[i][0], unprefixedViewCaseExpected[i][1]).Once()
 			}
 		},
 	})
+
+	viewDetailBeforeQuery := successCaseExpected[:len(successCaseExpected)-1]
+	tests = append(tests,
+		struct {
+			name  string
+			setup func()
+		}{
+			name: "views with nil schema.DB()",
+			setup: func() {
+				mockContext.EXPECT().Argument(0).Return("").Once()
+				mockContext.EXPECT().Option("database").Return("test").Once()
+				mockSchema.EXPECT().Connection("test").Return(mockSchema).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
+				mockOrm.EXPECT().Config().Return(database.Config{
+					Database: "db",
+					Driver:   "test",
+					Host:     "host",
+					Port:     1234,
+					Username: "username",
+				}).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
+				mockOrm.EXPECT().DB().Return(&sql.DB{}, nil).Once()
+				mockSchema.EXPECT().GetTables().Return([]driver.Table{
+					{Name: "test", Size: 1024},
+				}, nil).Once()
+				mockContext.EXPECT().OptionBool("views").Return(true).Once()
+				mockSchema.EXPECT().GetViews().Return([]driver.View{
+					{Name: "test"},
+				}, nil).Once()
+				mockContext.EXPECT().NewLine().Times(3)
+				for i := range viewDetailBeforeQuery {
+					mockContext.EXPECT().TwoColumnDetail(viewDetailBeforeQuery[i][0], viewDetailBeforeQuery[i][1]).Once()
+				}
+				mockSchema.EXPECT().DB().Return(nil).Once()
+				mockContext.EXPECT().Error(errors.DatabaseConnectionIsNil.Error()).Once()
+			},
+		},
+		struct {
+			name  string
+			setup func()
+		}{
+			name: "views with nil dbConn.Query()",
+			setup: func() {
+				mockContext.EXPECT().Argument(0).Return("").Once()
+				mockContext.EXPECT().Option("database").Return("test").Once()
+				mockSchema.EXPECT().Connection("test").Return(mockSchema).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
+				mockOrm.EXPECT().Config().Return(database.Config{
+					Database: "db",
+					Driver:   "test",
+					Host:     "host",
+					Port:     1234,
+					Username: "username",
+				}).Once()
+				mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Once()
+				mockOrm.EXPECT().DB().Return(&sql.DB{}, nil).Once()
+				mockSchema.EXPECT().GetTables().Return([]driver.Table{
+					{Name: "test", Size: 1024},
+				}, nil).Once()
+				mockContext.EXPECT().OptionBool("views").Return(true).Once()
+				mockSchema.EXPECT().GetViews().Return([]driver.View{
+					{Name: "test"},
+				}, nil).Once()
+				mockContext.EXPECT().NewLine().Times(3)
+				for i := range viewDetailBeforeQuery {
+					mockContext.EXPECT().TwoColumnDetail(viewDetailBeforeQuery[i][0], viewDetailBeforeQuery[i][1]).Once()
+				}
+				mockSchema.EXPECT().DB().Return(mockDB).Once()
+				mockDB.EXPECT().Query().Return(nil).Once()
+				mockContext.EXPECT().Error(errors.DatabaseConnectionIsNil.Error()).Once()
+			},
+		},
+	)
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

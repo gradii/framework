@@ -160,7 +160,7 @@ func TestLoadMorph_GroupsByTypeAndSupportsDestShapesAndKeyForms(t *testing.T) {
 		single := &lmLike{ID: 1, Likeable: &lmPost{ID: 5, Title: "Solo"}}
 		require.NoError(t, q.LoadMorph(single, "Likeable", map[string]any{
 			"lm_posts": map[string]contractsorm.RelationCallback{ // matched by table name
-				"Tags": func(sub contractsorm.Query) contractsorm.Query {
+				"Tags": func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Where("label", "pinned")
 				},
 			},
@@ -207,7 +207,7 @@ func TestLoadMorphCount_PreservesFieldsSupportsAliasesAndSoftDeletedTargets(t *t
 			contractsorm.RelationCount{
 				Name:  "Likes",
 				Alias: "vip_count",
-				Callback: func(sub contractsorm.Query) contractsorm.Query {
+				Callback: func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Where("author_id", 99)
 				},
 			},

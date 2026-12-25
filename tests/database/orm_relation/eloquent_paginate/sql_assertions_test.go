@@ -12,40 +12,36 @@ import (
 	databasedb "github.com/gradii/framework/database/db"
 )
 
-func enablePaginateQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enablePaginateQueryLog(t *testing.T, tx *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, tx.WithContext(ctx)
 }
 
 func TestEloquentPaginateSQL_TwoQueriesStripsOrderByAndAppliesLimitOffset(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	for i := 1; i <= 20; i++ {
 		post := epPost{Title: epStrPtr(fmt.Sprintf("Title %d", i))}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+		require.NoError(t, tx.Query[epPost]().Create(&post))
 	}
 
-	builder := cloneRelationQuery(t, query).Model(&epPost{}).
+	builder := tx.Query[epPost]().
 		Select("id", "title").
 		Where("id", ">", 2).
 		OrderBy("id", "desc")
-	assert.Equal(t, `select "id", "title" from "posts" where "id" > ? order by "id" desc`, builder.ToSql().Get(&[]epPost{}))
-	assert.Equal(t, `select "id", "title" from "posts" where "id" > 2 order by "id" desc`, builder.ToRawSql().Get(&[]epPost{}))
+	assert.Equal(t, `select "id", "title" from "posts" where "id" > ? order by "id" desc`, builder.ToSql().Get())
+	assert.Equal(t, `select "id", "title" from "posts" where "id" > 2 order by "id" desc`, builder.ToRawSql().Get())
 
-	ctx, logged := enablePaginateQueryLog(t, query)
-	var page2 []epPost
-	var total int64
-	require.NoError(t, logged.Model(&epPost{}).
+	ctx, logged := enablePaginateQueryLog(t, tx)
+	page2, total, err := logged.Query[epPost]().
 		Select("id", "title").
 		Where("id", ">", 2).
 		OrderBy("id", "desc").
-		Paginate(2, 5, &page2, &total))
+		Paginate(2, 5)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(18), total)
 	require.Len(t, page2, 5)
@@ -60,16 +56,15 @@ func TestEloquentPaginateSQL_TwoQueriesStripsOrderByAndAppliesLimitOffset(t *tes
 }
 
 func TestEloquentPaginateSQL_ZeroCountExecutesSingleCountQueryOnly(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	// 1. Empty table: count == 0 short-circuits page SELECT.
-	ctxEmpty, loggedEmpty := enablePaginateQueryLog(t, query)
-	var emptyPage []epPost
-	var emptyTotal int64
-	require.NoError(t, loggedEmpty.Model(&epPost{}).
+	ctxEmpty, loggedEmpty := enablePaginateQueryLog(t, tx)
+	emptyPage, emptyTotal, err := loggedEmpty.Query[epPost]().
 		OrderBy("id").
-		Paginate(1, 15, &emptyPage, &emptyTotal))
+		Paginate(1, 15)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(0), emptyTotal)
 	assert.Empty(t, emptyPage)
@@ -78,37 +73,36 @@ func TestEloquentPaginateSQL_ZeroCountExecutesSingleCountQueryOnly(t *testing.T)
 	assert.Equal(t, `select count(*) as aggregate from "posts"`, logsEmpty[0].Query)
 
 	// 2. Non-empty table with unmatched WHERE filter: count == 0 still skips page SELECT.
-	require.NoError(t, cloneRelationQuery(t, query).Create(&epPost{Title: epStrPtr("Existing")}))
+	require.NoError(t, tx.Query[epPost]().Create(&epPost{Title: epStrPtr("Existing")}))
 
-	ctxFiltered, loggedFiltered := enablePaginateQueryLog(t, query)
-	page := []epPost{{ID: 99}}
-	var filteredTotal int64
-	require.NoError(t, loggedFiltered.Model(&epPost{}).
+	ctxFiltered, loggedFiltered := enablePaginateQueryLog(t, tx)
+	page, filteredTotal, err := loggedFiltered.Query[epPost]().
 		Where("title", "NonExistent").
 		OrderBy("id", "desc").
-		Paginate(3, 10, &page, &filteredTotal))
+		Paginate(3, 10)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(0), filteredTotal)
-	assert.Empty(t, page, "destination slice must be cleared when count == 0")
+	assert.Empty(t, page, "result slice must be empty when count == 0")
 	logsFiltered := databasedb.GetQueryLog(ctxFiltered)
 	require.Len(t, logsFiltered, 1, "Paginate must skip the page SELECT when filtered count == 0")
 	assert.Equal(t, `select count(*) as aggregate from "posts" where "title" = 'NonExistent'`, logsFiltered[0].Query)
 }
 
 func TestEloquentPaginateSQL_DistinctJoinAndGroupByCountWrapping(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentPaginateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentPaginateSchema(t, tx)
 
 	for i := 1; i <= 3; i++ {
 		user := epUser{}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+		require.NoError(t, tx.Query[epUser]().Create(&user))
 		uid := user.ID
 		for j := 1; j <= 2; j++ {
 			title := "Alpha"
 			if j == 2 {
 				title = "Beta"
 			}
-			require.NoError(t, cloneRelationQuery(t, query).Create(&epPost{
+			require.NoError(t, tx.Query[epPost]().Create(&epPost{
 				Title:  epStrPtr(title),
 				UserID: &uid,
 			}))
@@ -116,14 +110,13 @@ func TestEloquentPaginateSQL_DistinctJoinAndGroupByCountWrapping(t *testing.T) {
 	}
 
 	// 1. Bare Distinct() + Select("title"): getCountForPagination(['*']) counts rows (count(*)), while page SELECT carries distinct "title".
-	ctxBareDistinct, loggedBareDistinct := enablePaginateQueryLog(t, query)
-	var bareDistinctPage []epPost
-	var bareDistinctTotal int64
-	require.NoError(t, loggedBareDistinct.Model(&epPost{}).
+	ctxBareDistinct, loggedBareDistinct := enablePaginateQueryLog(t, tx)
+	bareDistinctPage, bareDistinctTotal, err := loggedBareDistinct.Query[epPost]().
 		Distinct().
 		Select("title").
 		OrderBy("title").
-		Paginate(1, 15, &bareDistinctPage, &bareDistinctTotal))
+		Paginate(1, 15)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(6), bareDistinctTotal)
 	require.Len(t, bareDistinctPage, 2)
@@ -133,14 +126,13 @@ func TestEloquentPaginateSQL_DistinctJoinAndGroupByCountWrapping(t *testing.T) {
 	assert.Equal(t, `select distinct "title" from "posts" order by "title" asc limit 15 offset 0`, logsBareDistinct[1].Query)
 
 	// 2. Distinct("title") + Select("title"): COUNT query compiles count(distinct "title") and strips ORDER BY.
-	ctxColDistinct, loggedColDistinct := enablePaginateQueryLog(t, query)
-	var colDistinctPage []epPost
-	var colDistinctTotal int64
-	require.NoError(t, loggedColDistinct.Model(&epPost{}).
+	ctxColDistinct, loggedColDistinct := enablePaginateQueryLog(t, tx)
+	colDistinctPage, colDistinctTotal, err := loggedColDistinct.Query[epPost]().
 		Distinct("title").
 		Select("title").
 		OrderBy("title").
-		Paginate(1, 15, &colDistinctPage, &colDistinctTotal))
+		Paginate(1, 15)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(2), colDistinctTotal)
 	require.Len(t, colDistinctPage, 2)
@@ -151,15 +143,14 @@ func TestEloquentPaginateSQL_DistinctJoinAndGroupByCountWrapping(t *testing.T) {
 
 	// 3. Join + Distinct("users.id") + Select("users.*") + OrderBy("users.id"):
 	// COUNT preserves JOIN + count(distinct "users"."id") and strips ORDER BY.
-	ctxJoin, loggedJoin := enablePaginateQueryLog(t, query)
-	var joinPage []epUser
-	var joinTotal int64
-	require.NoError(t, loggedJoin.Model(&epUser{}).
+	ctxJoin, loggedJoin := enablePaginateQueryLog(t, tx)
+	joinPage, joinTotal, err := loggedJoin.Query[epUser]().
 		Join("posts", "posts.user_id", "=", "users.id").
 		Distinct("users.id").
 		Select("users.*").
 		OrderBy("users.id", "desc").
-		Paginate(1, 2, &joinPage, &joinTotal))
+		Paginate(1, 2)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(3), joinTotal)
 	require.Len(t, joinPage, 2)
@@ -175,14 +166,13 @@ func TestEloquentPaginateSQL_DistinctJoinAndGroupByCountWrapping(t *testing.T) {
 	)
 
 	// 4. GroupBy("title"): COUNT wraps grouped query in derived table "aggregate_table" without ORDER BY.
-	ctxGroup, loggedGroup := enablePaginateQueryLog(t, query)
-	var groupPage []epPost
-	var groupTotal int64
-	require.NoError(t, loggedGroup.Model(&epPost{}).
+	ctxGroup, loggedGroup := enablePaginateQueryLog(t, tx)
+	groupPage, groupTotal, err := loggedGroup.Query[epPost]().
 		Select("title").
 		GroupBy("title").
 		OrderBy("title").
-		Paginate(1, 15, &groupPage, &groupTotal))
+		Paginate(1, 15)
+	require.NoError(t, err)
 
 	assert.Equal(t, int64(2), groupTotal)
 	require.Len(t, groupPage, 2)

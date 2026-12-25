@@ -28,34 +28,34 @@ func TestExistsRows(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture.CreateTable(TestTableUsers)
 			for _, user := range []string{"exists_rows_a", "exists_rows_b", "exists_rows_c"} {
-				require.NoError(t, fixture.Query().Create(&User{Name: user}))
+				require.NoError(t, fixture.Query[User]().Create(&User{Name: user}))
 			}
 
-			exists, err := fixture.Query().Model(&User{}).Where("name", "like", "exists_rows_%").Exists()
+			exists, err := fixture.Query[User]().Where("name", "like", "exists_rows_%").Exists()
 			require.NoError(t, err)
 			assert.True(t, exists, "plain")
 
 			// The inner select keeps a limit of zero, so nothing matches - except on SQL Server, whose
 			// compileExists replaces the limit with `top 1` (Laravel answers true there too: real
 			// SQL Server 2022, /Users/dog/.claude/jobs/013c27a0/tmp/ofa/exists_sqlsrv_probe.php).
-			exists, err = fixture.Query().Model(&User{}).Where("name", "like", "exists_rows_%").Limit(0).Exists()
+			exists, err = fixture.Query[User]().Where("name", "like", "exists_rows_%").Limit(0).Exists()
 			require.NoError(t, err)
 			assert.Equal(t, name == "SQL Server", exists, "limit 0")
 
-			exists, err = fixture.Query().Model(&User{}).Where("name", "like", "exists_rows_%").OrderBy("name").Limit(2).Exists()
+			exists, err = fixture.Query[User]().Where("name", "like", "exists_rows_%").OrderBy("name").Limit(2).Exists()
 			require.NoError(t, err)
 			assert.True(t, exists, "order and limit")
 
-			exists, err = fixture.Query().Model(&User{}).Where("name", "missing_exists_rows_user").Exists()
+			exists, err = fixture.Query[User]().Where("name", "missing_exists_rows_user").Exists()
 			require.NoError(t, err)
 			assert.False(t, exists, "no match")
 
-			query := fixture.Query().Model(&User{}).Where("name", "like", "exists_rows_%")
+			query := fixture.Query[User]().Where("name", "like", "exists_rows_%")
 			exists, err = query.Exists()
 			require.NoError(t, err)
 			require.True(t, exists)
-			var users []User
-			require.NoError(t, query.Get(&users))
+			users, err := query.Get()
+			require.NoError(t, err)
 			assert.Len(t, users, 3, "exists() must not leave a limit on the query")
 		})
 	}

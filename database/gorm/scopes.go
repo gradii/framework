@@ -25,14 +25,14 @@ var nextScopeCloneToken atomic.Uint64
 // is application order.
 type mountedScope struct {
 	name      string
-	scope     func(contractsorm.Query) contractsorm.Query
+	scope     func(contractsorm.EngineQuery) contractsorm.EngineQuery
 	remounted bool
 }
 
 // Scopes applies one or more query scopes immediately, mirroring Eloquent's Builder::scopes(): each
 // scope runs against this query at call time through callScope, regrouping newly added wheres when
 // an or-connector requires it.
-func (r *OrmBuilder) Scopes(funcs ...func(contractsorm.Query) contractsorm.Query) contractsorm.Query {
+func (r *OrmBuilder) Scopes(funcs ...func(contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.EngineQuery {
 	query := r
 	for _, apply := range funcs {
 		if apply == nil {
@@ -46,7 +46,7 @@ func (r *OrmBuilder) Scopes(funcs ...func(contractsorm.Query) contractsorm.Query
 
 // ApplyScope mounts a named scope on this query — Laravel's withGlobalScope($name, $scope) — and
 // returns the query.
-func (r *OrmBuilder) ApplyScope(name string, scope func(contractsorm.Query) contractsorm.Query) contractsorm.Query {
+func (r *OrmBuilder) ApplyScope(name string, scope func(contractsorm.EngineQuery) contractsorm.EngineQuery) contractsorm.EngineQuery {
 	if scope == nil {
 		return r
 	}
@@ -63,7 +63,7 @@ func (r *OrmBuilder) ApplyScope(name string, scope func(contractsorm.Query) cont
 
 // RemoveScope removes the scope mounted under name from this query and records the removal,
 // mirroring Eloquent's Builder::withoutGlobalScope($name).
-func (r *OrmBuilder) RemoveScope(name string) contractsorm.Query {
+func (r *OrmBuilder) RemoveScope(name string) contractsorm.EngineQuery {
 	r.scopes = removeMountedScope(r.scopes, name)
 	if !slices.Contains(r.removedScopes, name) {
 		r.removedScopes = append(r.removedScopes, name)
@@ -85,7 +85,7 @@ func (r *OrmBuilder) RemovedScopes() []string {
 // RemoveAllScopes removes every scope currently mounted on this builder and suppresses both
 // built-in soft-delete predicates, while keeping explicit where, Scopes(...) and OnQuery clauses
 // intact.
-func (r *OrmBuilder) RemoveAllScopes() contractsorm.Query {
+func (r *OrmBuilder) RemoveAllScopes() contractsorm.EngineQuery {
 	for _, mounted := range r.scopes {
 		if !slices.Contains(r.removedScopes, mounted.name) {
 			r.removedScopes = append(r.removedScopes, mounted.name)
@@ -101,14 +101,14 @@ func (r *OrmBuilder) RemoveAllScopes() contractsorm.Query {
 	return r
 }
 
-func (r *OrmBuilder) WithTrashed() contractsorm.Query {
+func (r *OrmBuilder) WithTrashed() contractsorm.EngineQuery {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
 	r.unscopedDelete = true
 
 	return r
 }
 
-func (r *OrmBuilder) WithoutTrashed() contractsorm.Query {
+func (r *OrmBuilder) WithoutTrashed() contractsorm.EngineQuery {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
 	r.unscopedDelete = false
 	r.deferWhere(core.BooleanAnd, &deferredWhere{withoutTrashed: true})
@@ -116,7 +116,7 @@ func (r *OrmBuilder) WithoutTrashed() contractsorm.Query {
 	return r
 }
 
-func (r *OrmBuilder) OnlyTrashed() contractsorm.Query {
+func (r *OrmBuilder) OnlyTrashed() contractsorm.EngineQuery {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
 	r.unscopedDelete = false
 	r.deferWhere(core.BooleanAnd, &deferredWhere{onlyTrashed: true})
@@ -142,7 +142,7 @@ func mountsScopeName(scopes []mountedScope, name string) bool {
 
 // setMountedScope mounts scope under name, replacing the callback of an existing entry in place so
 // mount order stays stable.
-func setMountedScope(scopes []mountedScope, name string, scope func(contractsorm.Query) contractsorm.Query, remounted ...bool) []mountedScope {
+func setMountedScope(scopes []mountedScope, name string, scope func(contractsorm.EngineQuery) contractsorm.EngineQuery, remounted ...bool) []mountedScope {
 	isRemount := len(remounted) > 0 && remounted[0]
 	mounted := make([]mountedScope, len(scopes))
 	copy(mounted, scopes)
@@ -262,7 +262,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 		!query.scopeRemoved(contractsorm.SoftDeletingScope) &&
 		query.usesFrameworkSoftDelete() {
 		var sdErr error
-		query = query.callScope(func(q contractsorm.Query) contractsorm.Query {
+		query = query.callScope(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			b := q.(*OrmBuilder)
 			sdErr = b.appendSoftDeletePredicate(b.query)
 			return b
@@ -300,7 +300,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 		!query.scopeRemoved(contractsorm.SoftDeletableHasManyThrough) &&
 		!mountsScopeName(query.scopes, contractsorm.SoftDeletableHasManyThrough) {
 		col := th.throughTable + "." + th.softDeleteColumn
-		query = query.callScope(func(q contractsorm.Query) contractsorm.Query {
+		query = query.callScope(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			b := q.(*OrmBuilder)
 			b.query.WhereNull(col, core.BooleanAnd, false)
 			return b
@@ -315,7 +315,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 // before the scope ran and the wheres the scope added are each rebuilt as their own slice
 // (Builder::addNewWheresWithinGroup), so an or-chain in either slice cannot leak into the other.
 // This is the single place in the ORM where originalWhereCount is tracked.
-func (r *OrmBuilder) callScope(apply func(contractsorm.Query) contractsorm.Query) *OrmBuilder {
+func (r *OrmBuilder) callScope(apply func(contractsorm.EngineQuery) contractsorm.EngineQuery) *OrmBuilder {
 	originalWhereCount := len(r.query.State().Wheres)
 
 	token := nextScopeCloneToken.Add(1)
@@ -338,6 +338,9 @@ func (r *OrmBuilder) callScope(apply func(contractsorm.Query) contractsorm.Query
 
 	scoped, ok := ormBuilderOf(raw)
 	if !ok || scoped == nil || scoped.query == nil {
+		if err := builderErrOf(raw); err != nil {
+			r.withError(err)
+		}
 		return r
 	}
 

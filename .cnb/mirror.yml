@@ -8,7 +8,7 @@ main:
   push:
     - name: mirror-to-github
       docker:
-        image: golang:1.26
+        image: golang:1.27
       imports:
         - https://cnb.cool/gradii/secret/-/blob/main/deploy-github/gradii.yml
       stages:
@@ -18,7 +18,7 @@ main:
   tag_push:
     - name: mirror-tag-to-github
       docker:
-        image: golang:1.26
+        image: golang:1.27
       imports:
         - https://cnb.cool/gradii/secret/-/blob/main/deploy-github/gradii.yml
       stages:

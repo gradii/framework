@@ -287,7 +287,7 @@ func (r *Migrator) runPending(migrations []contractsschema.Migration) error {
 
 func (r *Migrator) runDown(migration contractsschema.Migration) error {
 	defaultConnection := r.schema.GetConnection()
-	defaultQuery := r.schema.Orm().Query()
+	defaultQuery := r.schema.Orm().Engine().NewQuery()
 	if connectionMigration, ok := migration.(contractsschema.Connection); ok {
 		r.schema.SetConnection(connectionMigration.Connection())
 	}
@@ -298,7 +298,7 @@ func (r *Migrator) runDown(migration contractsschema.Migration) error {
 		r.schema.SetConnection(defaultConnection)
 	}()
 
-	if err := r.schema.Orm().Transaction(func(tx orm.Query) error {
+	if err := r.schema.Orm().Engine().Transaction(func(tx orm.EngineQuery) error {
 		r.schema.Orm().SetQuery(tx)
 
 		return migration.Down()
@@ -316,7 +316,7 @@ func (r *Migrator) runDown(migration contractsschema.Migration) error {
 
 func (r *Migrator) runUp(migration contractsschema.Migration, batch int) error {
 	defaultConnection := r.schema.GetConnection()
-	defaultQuery := r.schema.Orm().Query()
+	defaultQuery := r.schema.Orm().Engine().NewQuery()
 	if connectionMigration, ok := migration.(contractsschema.Connection); ok {
 		r.schema.SetConnection(connectionMigration.Connection())
 	}
@@ -327,7 +327,7 @@ func (r *Migrator) runUp(migration contractsschema.Migration, batch int) error {
 		r.schema.SetConnection(defaultConnection)
 	}()
 
-	if err := r.schema.Orm().Transaction(func(tx orm.Query) error {
+	if err := r.schema.Orm().Engine().Transaction(func(tx orm.EngineQuery) error {
 		r.schema.Orm().SetQuery(tx)
 
 		return migration.Up()

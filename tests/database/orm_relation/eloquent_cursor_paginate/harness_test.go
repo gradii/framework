@@ -5,7 +5,7 @@
 // # Harness
 //
 // Every call to newRelationQuery or newRelationQueryAndDB opens a fresh sqlite database and returns
-// an ORM query (and, when needed for toBase()/union queries, the matching DB handle) bound to the
+// an ORM handle (and, when needed for toBase()/union queries, the matching DB handle) bound to the
 // same pooled connection, so tests never share rows or schema.
 package eloquent_cursor_paginate
 
@@ -27,18 +27,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newRelationQuery opens a fresh sqlite database for one test and returns an ORM query bound to it.
-func newRelationQuery(t *testing.T) contractsorm.Query {
+// newRelationQuery opens a fresh sqlite database for one test and returns a Go 1.27 generic ORM
+// session handle bound to it.
+func newRelationQuery(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
-	query, _ := newRelationQueryAndDB(t)
-	return query
+	tx, _ := newRelationQueryAndDB(t)
+	return tx
 }
 
-// newRelationQueryAndDB returns both the ORM query and the DB query facade bound to the same pooled
+// newRelationQueryAndDB returns both the ORM handle and the DB query facade bound to the same pooled
 // sqlite database so tests porting Laravel's `->toBase()->union(...)` chains can run against the
 // rows seeded through the ORM.
-func newRelationQueryAndDB(t *testing.T) (contractsorm.Query, contractsdb.DB) {
+func newRelationQueryAndDB(t *testing.T) (*contractsorm.Tx, contractsdb.DB) {
 	t.Helper()
 
 	connection := "orm_relation_" + str.Random(6)
@@ -65,25 +66,15 @@ func newRelationQueryAndDB(t *testing.T) (contractsorm.Query, contractsdb.DB) {
 	query, _, err := databasegorm.BuildQuery(ctx, config, connection, log, nil, nil)
 	require.NoError(t, err)
 
-	return query, db
-}
-
-// cloneRelationQuery returns an independent copy of the test's query handle.
-func cloneRelationQuery(t *testing.T, query contractsorm.Query) contractsorm.Query {
-	t.Helper()
-
-	cloner, ok := query.(contractsorm.QueryWithClone)
-	require.True(t, ok, "the ORM query must support Clone so one chain cannot leak into the next")
-
-	return cloner.Clone()
+	return contractsorm.NewTx(query), db
 }
 
 // runRelationSchema executes DDL statements, one statement per string, against the test's database.
-func runRelationSchema(t *testing.T, query contractsorm.Query, statements ...string) {
+func runRelationSchema(t *testing.T, tx *contractsorm.Tx, statements ...string) {
 	t.Helper()
 
 	for _, statement := range statements {
-		_, err := query.Exec(statement)
+		_, err := tx.Exec(statement)
 		require.NoError(t, err, statement)
 	}
 }
@@ -96,15 +87,16 @@ type relationSmokeUser struct {
 func (relationSmokeUser) TableName() string { return "users" }
 
 func TestRelationHarnessSmoke(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table users (id integer primary key autoincrement, name text)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table users (id integer primary key autoincrement, name text)`)
 
 	user := relationSmokeUser{Name: "Taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[relationSmokeUser]().Create(&user))
 	require.NotZero(t, user.ID, "Create must read the generated key back")
 
-	var reloaded relationSmokeUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", user.ID).First(&reloaded))
+	reloaded, err := tx.Query[relationSmokeUser]().Where("id", user.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.Equal(t, user.ID, reloaded.ID)
 	require.Equal(t, "Taylor", reloaded.Name)
 }

@@ -27,26 +27,26 @@ import (
 // WhereKey constrains the query to the row(s) with the given primary key. Mirrors Builder::whereKey:
 // a model stands for its own key, a slice for several keys, and the column is qualified by the
 // model's table so a joined statement still compares the model's own id.
-func (r *OrmBuilder) WhereKey(id any) contractsorm.Query {
+func (r *OrmBuilder) WhereKey(id any) contractsorm.EngineQuery {
 	return r.whereKey(id, false)
 }
 
 // WhereKeyNot excludes the row(s) with the given primary key. Mirrors Builder::whereKeyNot.
-func (r *OrmBuilder) WhereKeyNot(id any) contractsorm.Query {
+func (r *OrmBuilder) WhereKeyNot(id any) contractsorm.EngineQuery {
 	return r.whereKey(id, true)
 }
 
 // Except excludes the given models by primary key. Mirrors Builder::except, which is whereKeyNot
 // over the models' keys.
-func (r *OrmBuilder) Except(models any) contractsorm.Query {
+func (r *OrmBuilder) Except(models any) contractsorm.EngineQuery {
 	return r.whereKey(models, true)
 }
 
-func (r *OrmBuilder) whereKey(id any, not bool) contractsorm.Query {
+func (r *OrmBuilder) whereKey(id any, not bool) contractsorm.EngineQuery {
 	return r.whereKeyFor(nil, id, not)
 }
 
-func (r *OrmBuilder) whereKeyFor(dest any, id any, not bool) contractsorm.Query {
+func (r *OrmBuilder) whereKeyFor(dest any, id any, not bool) contractsorm.EngineQuery {
 	column := r.qualifiedPrimaryKeyColumnFor(dest)
 	if column == "" {
 		return r.withError(errors.OrmQueryPrimaryKeyNotFound.Args(modelName(r.resolveModel(dest))))
@@ -96,12 +96,17 @@ func (r *OrmBuilder) qualifiedPrimaryKeyColumnFor(dest any) string {
 		return ""
 	}
 
-	schema, err := parseSchema(model)
+	schema, err := parseSchemaWithTable(model, r.declaredTable())
 	if err != nil || len(schema.PrimaryFields) == 0 {
 		return ""
 	}
 
-	return r.tableQualifier(schema.Table) + "." + schema.PrimaryFields[0].DBName
+	qualifier, err := r.effectiveTableQualifier(model)
+	if err != nil || qualifier == "" {
+		qualifier = schema.Table
+	}
+
+	return qualifier + "." + schema.PrimaryFields[0].DBName
 }
 
 // keyValues reads the key(s) an argument stands for. A model yields its primary key, read through
@@ -112,21 +117,38 @@ func (r *OrmBuilder) keyValues(id any) ([]any, bool) {
 	if id == nil {
 		return []any{nil}, false
 	}
+	if isBinaryKey(id) {
+		return []any{normalizeBinaryKeyValue(id)}, false
+	}
 
 	reflected := reflect.Indirect(reflect.ValueOf(id))
+	if !reflected.IsValid() {
+		return []any{nil}, false
+	}
+	if isColumnType(reflected.Type()) {
+		return []any{id}, false
+	}
+
 	switch reflected.Kind() {
 	case reflect.Slice, reflect.Array:
 		keys := make([]any, 0, reflected.Len())
 		for index := 0; index < reflected.Len(); index++ {
-			element := reflect.Indirect(reflected.Index(index))
-			if element.Kind() == reflect.Struct {
+			elem := reflected.Index(index)
+			if elem.Kind() == reflect.Interface && !elem.IsNil() {
+				elem = elem.Elem()
+			}
+			element := reflect.Indirect(elem)
+			if !element.IsValid() {
+				continue
+			}
+			if element.Kind() == reflect.Struct && !isColumnType(element.Type()) {
 				if _, key := r.valueKey(element); len(key) > 0 {
 					keys = append(keys, key...)
 				}
 
 				continue
 			}
-			keys = append(keys, element.Interface())
+			keys = append(keys, normalizeBinaryKeyValue(elem.Interface()))
 		}
 
 		return keys, true
@@ -146,17 +168,17 @@ func (r *OrmBuilder) keyValues(id any) ([]any, bool) {
 
 // Latest orders by the column descending, defaulting to the model's created-at column. Mirrors
 // Builder::latest.
-func (r *OrmBuilder) Latest(column ...string) contractsorm.Query {
+func (r *OrmBuilder) Latest(column ...string) contractsorm.EngineQuery {
 	return r.orderByTimestamp(column, "desc")
 }
 
 // Oldest orders by the column ascending, defaulting to the model's created-at column. Mirrors
 // Builder::oldest.
-func (r *OrmBuilder) Oldest(column ...string) contractsorm.Query {
+func (r *OrmBuilder) Oldest(column ...string) contractsorm.EngineQuery {
 	return r.orderByTimestamp(column, "asc")
 }
 
-func (r *OrmBuilder) orderByTimestamp(column []string, direction string) contractsorm.Query {
+func (r *OrmBuilder) orderByTimestamp(column []string, direction string) contractsorm.EngineQuery {
 	name := ""
 	if len(column) > 0 {
 		name = column[0]
@@ -252,26 +274,31 @@ func modelUpdatedAtColumn(model any) (string, error) {
 // survives and the single column is installed only when the scoped query carries none (oracle
 // pins in compileSingleColumnFirst).
 func (r *OrmBuilder) Value(column string, dest any) error {
+	_, err := r.ValueFound(column, dest)
+
+	return err
+}
+
+func (r *OrmBuilder) ValueFound(column string, dest any) (bool, error) {
 	destValue := reflect.ValueOf(dest)
 	if destValue.Kind() != reflect.Pointer || destValue.IsNil() {
-		return errors.DatabaseUnsupportedType.Args(reflect.TypeOf(dest).String(), "pointer")
+		return false, errors.DatabaseUnsupportedType.Args(reflect.TypeOf(dest).String(), "pointer")
 	}
 
 	scoped, statement, bindings, err := r.compileSingleColumnFirst(column)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	// value() is first([$column]) read back, and first() answers a missing row with null rather than
-	// an exception, so a read that matches nothing leaves dest as it was and reports no error. A
-	// kept select list that no longer carries the column answers null the same way: the read is
-	// keyed by the result columns' bare names, so a missing one leaves dest as it was. That is also
-	// what First does here.
-	if err := scoped.queryColumnValue(dest, column, statement, bindings); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	if err := scoped.queryColumnValue(dest, column, statement, bindings); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+
+		return false, err
 	}
 
-	return nil
+	return true, nil
 }
 
 // compileOnceWithColumns compiles a select with columns installed only when r carries no explicit
@@ -632,7 +659,7 @@ func (r *OrmBuilder) FindMany(dest any, ids []any, columns ...any) error {
 // WithAttributes records attributes for every model the query creates and, unless asConditions is
 // false, adds each as a where equality. Mirrors Builder::withAttributes. The attributes may be a map
 // or a single column followed by its value; a trailing bool is asConditions.
-func (r *OrmBuilder) WithAttributes(attributes any, args ...any) contractsorm.Query {
+func (r *OrmBuilder) WithAttributes(attributes any, args ...any) contractsorm.EngineQuery {
 	asConditions := true
 	mapping, ok := asColumnMap(attributes)
 	if !ok {
@@ -691,16 +718,21 @@ func (r *OrmBuilder) qualifyColumn(column string) string {
 		return column
 	}
 
+	declared := r.declaredTable()
 	schema := r.insertSchema()
-	if schema == nil || schema.Table == "" {
-		if table := r.declaredTable(); table != "" {
-			return r.tableQualifier(table) + "." + column
-		}
+	resolved := resolveColumn(schema, column)
 
-		return column
+	if r.existenceAlias != "" {
+		return r.existenceAlias + "." + resolved
+	}
+	if q := declaredTableQualifier(declared); q != "" {
+		return q + "." + resolved
+	}
+	if schema != nil && schema.Table != "" && declared == "" {
+		return schema.Table + "." + resolved
 	}
 
-	return r.tableQualifier(schema.Table) + "." + resolveColumn(schema, column)
+	return resolved
 }
 
 // applyPendingAttributes writes the recorded attributes onto a model about to be created, as
@@ -863,7 +895,11 @@ func (r *OrmBuilder) step(column, operator string, args []any) (*contractsdb.Res
 	// The step runs on a shallow handle carrying withoutTouch: neither Builder::increment nor
 	// Model::increment propagates touches (they never reach finishSave), while the model-update
 	// branch the step shares with Update does; the shallow copy keeps the caller's query as it was.
-	stepped := *r
+	bound := r
+	if !r.InTransaction() {
+		bound = r.bindConnection()
+	}
+	stepped := *bound
 	stepped.withoutTouch = true
 
 	return stepped.Update(stepped.stepValues(column, operator, args))

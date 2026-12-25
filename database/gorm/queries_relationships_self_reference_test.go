@@ -68,7 +68,7 @@ func (selfRefPost) Relations() map[string]contractsorm.Relation {
 // counter is reset first: Laravel's Relation::$selfJoinCount is process-wide, so the oracle pins
 // read with the index normalised (its first allocation per statement), which resetting here
 // reproduces exactly.
-func compileSelfRefExistence(t *testing.T, model any, build func(contractsorm.Query) contractsorm.Query) (string, []any) {
+func compileSelfRefExistence(t *testing.T, model any, build func(contractsorm.EngineQuery) contractsorm.EngineQuery) (string, []any) {
 	t.Helper()
 
 	query := build(compiledQuery(t, model))
@@ -81,7 +81,7 @@ func compileSelfRefExistence(t *testing.T, model any, build func(contractsorm.Qu
 }
 
 func TestSelfReferencingExistence_BelongsToMany(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("Friends")
 	})
 
@@ -90,8 +90,10 @@ func TestSelfReferencingExistence_BelongsToMany(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_BelongsToManyWhereHasCallback(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.Query) contractsorm.Query {
-		return q.WhereHas("Friends", func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "abigailotwell@gmail.com") })
+	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereHas("Friends", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.Where("email", "abigailotwell@gmail.com")
+		})
 	})
 
 	assert.Equal(t, `select * from "users" where exists (select * from "users" as "laravel_reserved_0" inner join "friends" on "laravel_reserved_0"."id" = "friends"."friend_id" where "users"."id" = "friends"."user_id" and "email" = ?)`, statement)
@@ -99,7 +101,7 @@ func TestSelfReferencingExistence_BelongsToManyWhereHasCallback(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_BelongsToManyNested(t *testing.T) {
-	statement, _ := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, _ := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("Friends.Friends")
 	})
 
@@ -107,8 +109,8 @@ func TestSelfReferencingExistence_BelongsToManyNested(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_BelongsToManyNestedCallback(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.Query) contractsorm.Query {
-		return q.WhereHas("Friends.Friends", func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "foo@gmail.com") })
+	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereHas("Friends.Friends", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("email", "foo@gmail.com") })
 	})
 
 	assert.Equal(t, `select * from "users" where exists (select * from "users" as "laravel_reserved_0" inner join "friends" on "laravel_reserved_0"."id" = "friends"."friend_id" where "users"."id" = "friends"."user_id" and exists (select * from "users" inner join "friends" on "users"."id" = "friends"."friend_id" where "laravel_reserved_0"."id" = "friends"."user_id" and "email" = ?))`, statement)
@@ -116,7 +118,7 @@ func TestSelfReferencingExistence_BelongsToManyNestedCallback(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_BelongsToManyWithWherePivotScope(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("FriendsOne")
 	})
 
@@ -125,7 +127,7 @@ func TestSelfReferencingExistence_BelongsToManyWithWherePivotScope(t *testing.T)
 }
 
 func TestSelfReferencingExistence_BelongsToManyNestedWithWherePivotScopes(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("FriendsOne.FriendsTwo")
 	})
 
@@ -134,7 +136,7 @@ func TestSelfReferencingExistence_BelongsToManyNestedWithWherePivotScopes(t *tes
 }
 
 func TestSelfReferencingExistence_BelongsToManyWithWherePivotScopeOnOtherTable(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, bindings := compileSelfRefExistence(t, &selfRefUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("RolesScoped")
 	})
 
@@ -143,7 +145,7 @@ func TestSelfReferencingExistence_BelongsToManyWithWherePivotScopeOnOtherTable(t
 }
 
 func TestSelfReferencingExistence_BelongsTo(t *testing.T) {
-	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("ParentPost")
 	})
 
@@ -151,8 +153,8 @@ func TestSelfReferencingExistence_BelongsTo(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_BelongsToWhereHasCallback(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.Query) contractsorm.Query {
-		return q.WhereHas("ParentPost", func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "Parent Post") })
+	statement, bindings := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereHas("ParentPost", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("name", "Parent Post") })
 	})
 
 	assert.Equal(t, `select * from "posts" where exists (select * from "posts" as "laravel_reserved_0" where "laravel_reserved_0"."id" = "posts"."parent_id" and "name" = ?)`, statement)
@@ -160,7 +162,7 @@ func TestSelfReferencingExistence_BelongsToWhereHasCallback(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_BelongsToNested(t *testing.T) {
-	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("ParentPost.ParentPost")
 	})
 
@@ -168,7 +170,7 @@ func TestSelfReferencingExistence_BelongsToNested(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_HasMany(t *testing.T) {
-	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("ChildPosts")
 	})
 
@@ -176,8 +178,8 @@ func TestSelfReferencingExistence_HasMany(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_HasManyNestedCallback(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.Query) contractsorm.Query {
-		return q.WhereHas("ChildPosts.ChildPosts", func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "Child Post") })
+	statement, bindings := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereHas("ChildPosts.ChildPosts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("name", "Child Post") })
 	})
 
 	assert.Equal(t, `select * from "posts" where exists (select * from "posts" as "laravel_reserved_0" where "posts"."id" = "laravel_reserved_0"."parent_id" and exists (select * from "posts" where "laravel_reserved_0"."id" = "posts"."parent_id" and "name" = ?))`, statement)
@@ -185,7 +187,7 @@ func TestSelfReferencingExistence_HasManyNestedCallback(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_ThreeLevelChainAliasesEveryOtherLevel(t *testing.T) {
-	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, _ := compileSelfRefExistence(t, &selfRefPost{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("ChildPosts.ChildPosts.ChildPosts")
 	})
 
@@ -193,7 +195,9 @@ func TestSelfReferencingExistence_ThreeLevelChainAliasesEveryOtherLevel(t *testi
 }
 
 func TestSelfReferencingExistence_WithWhereHasKeepsTheConstraint(t *testing.T) {
-	callback := func(q contractsorm.Query) contractsorm.Query { return q.Where("email", "abigailotwell@gmail.com") }
+	callback := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.Where("email", "abigailotwell@gmail.com")
+	}
 	query := compiledQuery(t, &selfRefUser{}).WithWhereHas("Friends", callback).(*OrmBuilder)
 
 	selfJoinAliasCount.Store(0)
@@ -262,7 +266,7 @@ func (selfThroughCategory) Relations() map[string]contractsorm.Relation {
 }
 
 func TestSelfReferencingExistence_HasManyThroughSelf(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfThroughUser{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, bindings := compileSelfRefExistence(t, &selfThroughUser{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("Mates")
 	})
 
@@ -271,7 +275,7 @@ func TestSelfReferencingExistence_HasManyThroughSelf(t *testing.T) {
 }
 
 func TestSelfReferencingExistence_HasManyThroughSameParentAndThroughTable(t *testing.T) {
-	statement, bindings := compileSelfRefExistence(t, &selfThroughCategory{}, func(q contractsorm.Query) contractsorm.Query {
+	statement, bindings := compileSelfRefExistence(t, &selfThroughCategory{}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("SubProducts")
 	})
 

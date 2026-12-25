@@ -29,7 +29,7 @@ func (s *relationState) clone() *relationState {
 	if s.oneOfMany != nil {
 		om := *s.oneOfMany
 		om.columns = append([]oneOfManyColumn(nil), s.oneOfMany.columns...)
-		om.constraints = append([]func(contractsorm.Query) contractsorm.Query(nil), s.oneOfMany.constraints...)
+		om.constraints = append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), s.oneOfMany.constraints...)
 		om.scopes = append([]mountedScope(nil), s.oneOfMany.scopes...)
 		om.removals.names = append([]string(nil), s.oneOfMany.removals.names...)
 		out.oneOfMany = &om
@@ -71,7 +71,7 @@ type oneOfManyColumn struct {
 type oneOfManyConfig struct {
 	columns      []oneOfManyColumn
 	keyAggregate string
-	constraints  []func(contractsorm.Query) contractsorm.Query
+	constraints  []func(contractsorm.EngineQuery) contractsorm.EngineQuery
 	scopes       []mountedScope
 	removals     subqueryScopeRemovals
 }

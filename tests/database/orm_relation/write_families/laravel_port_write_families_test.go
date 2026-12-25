@@ -106,7 +106,7 @@ func (wfPivotRow) TableName() string { return "wf_post_tag" }
 
 // --- schema and seeding ------------------------------------------------------
 
-func wfSchema(t *testing.T, query contractsorm.Query) {
+func wfSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	// wf_post_strict carries note NOT NULL with no default: an attach that omits it fails, the
@@ -130,42 +130,42 @@ func wfSchema(t *testing.T, query contractsorm.Query) {
 	)
 }
 
-func wfSeedUser(t *testing.T, query contractsorm.Query, id uint64) wfUser {
+func wfSeedUser(t *testing.T, query *contractsorm.Tx, id uint64) wfUser {
 	t.Helper()
 
 	user := wfUser{ID: id, Name: "taylor"}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfUser{}).Create(&user))
+	require.NoError(t, query.Query[wfUser]().Create(&user))
 
 	return user
 }
 
-func wfSeedPost(t *testing.T, query contractsorm.Query, userID uint64) wfPost {
+func wfSeedPost(t *testing.T, query *contractsorm.Tx, userID uint64) wfPost {
 	t.Helper()
 
 	post := wfPost{UserID: userID, Title: "post"}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPost{}).Create(&post))
+	require.NoError(t, query.Query[wfPost]().Create(&post))
 
 	return post
 }
 
-func wfSeedTags(t *testing.T, query contractsorm.Query, names ...string) []wfTag {
+func wfSeedTags(t *testing.T, query *contractsorm.Tx, names ...string) []wfTag {
 	t.Helper()
 
 	tags := make([]wfTag, 0, len(names))
 	for _, name := range names {
 		tag := wfTag{Name: name}
-		require.NoError(t, cloneRelationQuery(t, query).Model(&wfTag{}).Create(&tag))
+		require.NoError(t, query.Query[wfTag]().Create(&tag))
 		tags = append(tags, tag)
 	}
 
 	return tags
 }
 
-func wfAttachedTagIDs(t *testing.T, query contractsorm.Query, parent *wfPost, relation string) []uint64 {
+func wfAttachedTagIDs(t *testing.T, query *contractsorm.Tx, parent *wfPost, relation string) []uint64 {
 	t.Helper()
 
-	tags := []*wfTag{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(parent, relation).Get(&tags))
+	tags, err := query.BelongsToMany[wfTag](parent, relation).GetResults()
+	require.NoError(t, err)
 
 	ids := make([]uint64, 0, len(tags))
 	for _, tag := range tags {
@@ -193,10 +193,10 @@ func (o *wfEvents) quietTotal() int {
 	return o.creating + o.saving + o.created + o.saved
 }
 
-func wfObserve(t *testing.T, query contractsorm.Query, model any, observer *wfEvents) {
+func wfObserve(t *testing.T, query *contractsorm.Tx, model any, observer *wfEvents) {
 	t.Helper()
 
-	observable, ok := query.(contractsorm.QueryWithObserver)
+	observable, ok := query.EngineQuery().(contractsorm.QueryWithObserver)
 	require.True(t, ok, "the ORM query must support observers")
 
 	observable.Observe(model, observer)
@@ -214,8 +214,7 @@ func TestWriteFamilies_SaveQuietlySuppressesEvents(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfPost{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	relationship := query.HasMany[wfPost](&user, "Posts")
 
 	post := wfPost{Title: "quiet"}
 	require.NoError(t, relationship.SaveQuietly(&post))
@@ -233,11 +232,11 @@ func TestWriteFamilies_SaveQuietlySuppressesEvents(t *testing.T) {
 	assert.Equal(t, []uint64{post.ID, loud.ID}, wfAllPostIDs(t, query))
 }
 
-func wfAllPostIDs(t *testing.T, query contractsorm.Query) []uint64 {
+func wfAllPostIDs(t *testing.T, query *contractsorm.Tx) []uint64 {
 	t.Helper()
 
-	posts := []*wfPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPost{}).OrderBy("id").Get(&posts))
+	posts, err := query.Query[wfPost]().OrderBy("id").Get()
+	require.NoError(t, err)
 
 	ids := make([]uint64, 0, len(posts))
 	for _, post := range posts {
@@ -256,10 +255,9 @@ func TestWriteFamilies_SaveManyQuietlySuppressesEvents(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfPost{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	relationship := query.HasMany[wfPost](&user, "Posts")
 
-	posts := []*wfPost{{Title: "a"}, {Title: "b"}}
+	posts := []wfPost{{Title: "a"}, {Title: "b"}}
 	require.NoError(t, relationship.SaveManyQuietly(posts))
 
 	assert.Zero(t, events.quietTotal())
@@ -279,8 +277,7 @@ func TestWriteFamilies_CreateQuietlySuppressesEvents(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfPost{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	relationship := query.HasMany[wfPost](&user, "Posts")
 
 	created := wfPost{Title: "cq"}
 	require.NoError(t, relationship.CreateQuietly(&created))
@@ -305,10 +302,9 @@ func TestWriteFamilies_CreateManyQuietlySuppressesEvents(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfPost{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	relationship := query.HasMany[wfPost](&user, "Posts")
 
-	posts := []*wfPost{{Title: "m1"}, {Title: "m2"}}
+	posts := []wfPost{{Title: "m1"}, {Title: "m2"}}
 	require.NoError(t, relationship.CreateManyQuietly(posts))
 
 	assert.Zero(t, events.quietTotal())
@@ -334,8 +330,7 @@ func TestWriteFamilies_ForceCreateFiresEventsAndStampsForeignKey(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfPost{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	relationship := query.HasMany[wfPost](&user, "Posts")
 
 	forced := wfPost{Title: "f"}
 	require.NoError(t, relationship.ForceCreate(&forced))
@@ -356,8 +351,7 @@ func TestWriteFamilies_ForceCreateQuietlySuppressesEvents(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfPost{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	relationship := query.HasMany[wfPost](&user, "Posts")
 
 	forced := wfPost{Title: "fq"}
 	require.NoError(t, relationship.ForceCreateQuietly(&forced))
@@ -376,16 +370,15 @@ func TestWriteFamilies_ForceCreateManyAndQuietlyStampForeignKeys(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfPost{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	relationship := query.HasMany[wfPost](&user, "Posts")
 
-	loud := []*wfPost{{Title: "fm1"}, {Title: "fm2"}}
+	loud := []wfPost{{Title: "fm1"}, {Title: "fm2"}}
 	require.NoError(t, relationship.ForceCreateMany(loud))
 	assert.Equal(t, 2, events.saving)
 	assert.Equal(t, 2, events.created)
 
 	before := events.quietTotal()
-	quiet := []*wfPost{{Title: "fmq1"}}
+	quiet := []wfPost{{Title: "fmq1"}}
 	require.NoError(t, relationship.ForceCreateManyQuietly(quiet))
 	assert.Equal(t, before, events.quietTotal(), "forceCreateManyQuietly adds no events")
 
@@ -405,8 +398,7 @@ func TestWriteFamilies_MorphForceCreateStampsMorphType(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfImage{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&user, "Image").(contractsorm.MorphOneRelation)
-	require.True(t, ok)
+	relationship := query.MorphOne[wfImage](&user, "Image")
 
 	image := wfImage{URL: "u"}
 	require.NoError(t, relationship.ForceCreate(&image))
@@ -435,8 +427,7 @@ func TestWriteFamilies_BelongsToManySaveQuietlySuppressesEvents(t *testing.T) {
 	events := &wfEvents{}
 	wfObserve(t, query, &wfTag{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&post, "Tags").(contractsorm.Many2ManyRelation)
-	require.True(t, ok)
+	relationship := query.Many2Many[wfTag](&post, "Tags")
 
 	tag := wfTag{Name: "t"}
 	require.NoError(t, relationship.SaveQuietly(&tag))
@@ -461,12 +452,11 @@ func TestWriteFamilies_BelongsToManySaveManyQuietlySuppressesEvents(t *testing.T
 	events := &wfEvents{}
 	wfObserve(t, query, &wfTag{}, events)
 
-	relationship, ok := cloneRelationQuery(t, query).Related(&post, "Tags").(contractsorm.Many2ManyRelation)
-	require.True(t, ok)
+	relationship := query.Many2Many[wfTag](&post, "Tags")
 
 	// The oracle saves two brand-new models; the seed helper would fire loud creates before the
 	// observer is meaningful, so the tags stay unsaved and the quiet write persists both.
-	tags := []*wfTag{{Name: "t2"}, {Name: "t3"}}
+	tags := []wfTag{{Name: "t2"}, {Name: "t3"}}
 	require.NoError(t, relationship.SaveManyQuietly(tags))
 
 	assert.Zero(t, events.quietTotal())
@@ -484,7 +474,7 @@ type wfPendingUser struct {
 func (wfPendingUser) TableName() string { return "wf_pend_users" }
 
 func (wfPendingUser) Relations() map[string]contractsorm.Relation {
-	pending := func(query contractsorm.Query) contractsorm.Query {
+	pending := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.WithAttributes("flag", true)
 	}
 
@@ -524,11 +514,11 @@ type wfPendingImage struct {
 func (wfPendingImage) TableName() string { return "wf_pend_images" }
 
 // wfSeedPendingUser inserts the fixture user.
-func wfSeedPendingUser(t *testing.T, query contractsorm.Query, id uint64) wfPendingUser {
+func wfSeedPendingUser(t *testing.T, query *contractsorm.Tx, id uint64) wfPendingUser {
 	t.Helper()
 
 	user := wfPendingUser{ID: id}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&wfPendingUser{}).Create(&user))
+	require.NoError(t, query.Query[wfPendingUser]().Create(&user))
 
 	return user
 }
@@ -560,11 +550,9 @@ func TestWriteFamilies_ForceCreateDropsPendingPair(t *testing.T) {
 	user := wfSeedPendingUser(t, query, 1)
 
 	ctx := frameworkdb.EnableQueryLog(context.Background())
-	wc, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
+	logged := query.WithContext(ctx)
 
-	posts, ok := wc.WithContext(ctx).Related(&user, "Posts").(contractsorm.HasManyRelation)
-	require.True(t, ok)
+	posts := logged.HasMany[wfPendingPost](&user, "Posts")
 
 	created := wfPendingPost{Title: "c"}
 	require.NoError(t, posts.Create(&created))
@@ -578,14 +566,13 @@ func TestWriteFamilies_ForceCreateDropsPendingPair(t *testing.T) {
 	require.NoError(t, posts.ForceCreateQuietly(&quiet))
 	assert.NotContains(t, wfLastInsertSQL(t, ctx), `"flag"`, "forceCreateQuietly drops the pending pair")
 
-	require.NoError(t, posts.ForceCreateMany([]*wfPendingPost{{Title: "m"}}))
+	require.NoError(t, posts.ForceCreateMany([]wfPendingPost{{Title: "m"}}))
 	assert.NotContains(t, wfLastInsertSQL(t, ctx), `"flag"`, "forceCreateMany drops the pending pair")
 
-	require.NoError(t, posts.ForceCreateManyQuietly([]*wfPendingPost{{Title: "mq"}}))
+	require.NoError(t, posts.ForceCreateManyQuietly([]wfPendingPost{{Title: "mq"}}))
 	assert.NotContains(t, wfLastInsertSQL(t, ctx), `"flag"`, "forceCreateManyQuietly drops the pending pair")
 
-	images, ok := wc.WithContext(ctx).Related(&user, "Image").(contractsorm.MorphOneRelation)
-	require.True(t, ok)
+	images := logged.MorphOne[wfPendingImage](&user, "Image")
 
 	image := wfPendingImage{URL: "u"}
 	require.NoError(t, images.ForceCreate(&image))
@@ -593,8 +580,7 @@ func TestWriteFamilies_ForceCreateDropsPendingPair(t *testing.T) {
 	assert.Contains(t, imageSQL, `"imageable_type"`, "the forced morph INSERT still stamps the morph type")
 	assert.NotContains(t, imageSQL, `"flag"`, "the forced morph INSERT drops the pending pair")
 
-	phone, ok := wc.WithContext(ctx).Related(&user, "Phone").(contractsorm.HasOneRelation)
-	require.True(t, ok)
+	phone := logged.HasOne[wfPendingPhone](&user, "Phone")
 
 	handset := wfPendingPhone{Name: "n"}
 	require.NoError(t, phone.ForceCreate(&handset))

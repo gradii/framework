@@ -124,7 +124,7 @@ func TestEagerOfManyJoin_HasOne_InListInsideSubQuery(t *testing.T) {
 			ForeignTable:  "rel_books",
 			ForeignColumn: "user_id",
 		}},
-		OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+		OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 	}
 
 	statement, bindings := renderEagerOfManySQL(t, desc, []any{uint(1), uint(2)})
@@ -152,7 +152,7 @@ func TestEagerOfManyJoin_MorphOne_InListInsideSubQuery(t *testing.T) {
 			ForeignTable:  "rel_logos",
 			ForeignColumn: "logoable_id",
 		}},
-		OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+		OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 	}
 
 	statement, bindings := renderEagerOfManySQL(t, desc, []any{uint(1), uint(2)})
@@ -177,8 +177,8 @@ func TestEagerOfManyJoin_ClosureConstraintLeadsInList(t *testing.T) {
 			ForeignTable:  "rel_states",
 			ForeignColumn: "user_id",
 		}},
-		OnQuery: func(q contractsorm.Query) contractsorm.Query {
-			return q.OfMany("", "", func(sub contractsorm.Query) contractsorm.Query { return sub.Where("type", "foo") })
+		OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.OfMany("", "", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery { return sub.Where("type", "foo") })
 		},
 	}
 
@@ -204,7 +204,7 @@ func TestEagerOfManyJoin_StringKeysStayParameterized(t *testing.T) {
 			ForeignTable:  "rel_books",
 			ForeignColumn: "user_id",
 		}},
-		OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+		OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 	}
 
 	statement, bindings := renderEagerOfManySQL(t, desc, []any{"a", "b"})
@@ -364,16 +364,16 @@ func (oomUser) Relations() map[string]contractsorm.Relation {
 		"Logins": contractsorm.HasMany{Related: &oomLogin{}, ForeignKey: "user_id"},
 		"LatestLogin": contractsorm.HasOne{
 			Related: &oomLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 		},
 		"FirstLogin": contractsorm.HasOne{
 			Related: &oomLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "MIN") },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("id", "MIN") },
 		},
 		"FooState": contractsorm.HasOne{
 			Related: &oomState{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfMany("", "", func(sub contractsorm.Query) contractsorm.Query { return sub.Where("type", "foo") })
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.OfMany("", "", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery { return sub.Where("type", "foo") })
 			},
 		},
 	}
@@ -441,7 +441,7 @@ func (loginsUser) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Logins": contractsorm.HasOne{
 			Related: &loginsLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 		},
 	}
 }
@@ -555,7 +555,7 @@ func oomStateDescriptor(name string) *relationDescriptor {
 // renderOneOfManyColumnsSQL runs the same steps renderOfManySQL takes, with the configuration
 // supplied by the caller — OfMany / OfManyColumns / LatestOfMany / OldestOfMany plus any follow-on
 // constraints — so each multi-aggregate shape can be pinned on its own.
-func renderOneOfManyColumnsSQL(t *testing.T, desc *relationDescriptor, configure func(q contractsorm.Query) contractsorm.Query) string {
+func renderOneOfManyColumnsSQL(t *testing.T, desc *relationDescriptor, configure func(q contractsorm.EngineQuery) contractsorm.EngineQuery) string {
 	t.Helper()
 
 	q := newRelQueryWith(t, &relUser{})
@@ -591,8 +591,8 @@ func renderOneOfManyColumnsSQL(t *testing.T, desc *relationDescriptor, configure
 func TestOneOfManyJoin_HasOne_MultipleAggregates_SQL(t *testing.T) {
 	desc := oomPriceDescriptor("Price")
 
-	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.Query) contractsorm.Query {
-		return q.OfMany("published_at", "max", func(sub contractsorm.Query) contractsorm.Query {
+	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.OfMany("published_at", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sub.Where("published_at", "<", "2026-10-31 00:00:00")
 		})
 	})
@@ -606,7 +606,7 @@ func TestOneOfManyJoin_HasOne_MultipleAggregates_SQL(t *testing.T) {
 func TestOneOfManyJoin_HasOne_KeyAddedWhenMissing_SQL(t *testing.T) {
 	desc := oomPriceDescriptor("PriceWithoutKeyInAggregates")
 
-	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.Query) contractsorm.Query {
+	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OfMany("published_at", "MAX")
 	})
 
@@ -619,7 +619,7 @@ func TestOneOfManyJoin_HasOne_KeyAddedWhenMissing_SQL(t *testing.T) {
 func TestOneOfManyJoin_HasOne_ThreeLevels_SQL(t *testing.T) {
 	desc := oomStateDescriptor("LatestUpdatedLatestCreatedState")
 
-	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.Query) contractsorm.Query {
+	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OfManyColumns([]contractsorm.OfManyColumn{
 			{Column: "updated_at", Aggregate: "max"},
 			{Column: "created_at", Aggregate: "max"},
@@ -635,7 +635,7 @@ func TestOneOfManyJoin_HasOne_ThreeLevels_SQL(t *testing.T) {
 func TestOneOfManyJoin_HasOne_OldestOfManyMultiColumn_SQL(t *testing.T) {
 	desc := oomStateDescriptor("OldestTwo")
 
-	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.Query) contractsorm.Query {
+	sql := renderOneOfManyColumnsSQL(t, desc, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OldestOfMany("updated_at", "created_at")
 	})
 
@@ -648,7 +648,7 @@ func TestOneOfManyJoin_HasOne_OldestOfManyMultiColumn_SQL(t *testing.T) {
 // statement for the eager read of a latestOfMany-style two-column relation with keys 1, 2.
 func TestEagerOfManyJoin_HasOne_MultipleAggregates_InListInsideSubQuery(t *testing.T) {
 	desc := oomPriceDescriptor("LatestTwo")
-	desc.OnQuery = func(q contractsorm.Query) contractsorm.Query {
+	desc.OnQuery = func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OfManyColumns([]contractsorm.OfManyColumn{
 			{Column: "published_at", Aggregate: "MAX"},
 			{Column: "id", Aggregate: "MAX"},
@@ -675,12 +675,12 @@ func (oomThroughUser) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"LatestLogin": contractsorm.HasOneThrough{
 			Related: &oomThroughLogin{}, Through: &oomThroughIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 		},
 		"Price": contractsorm.HasOneThrough{
 			Related: &oomThroughPrice{}, Through: &oomThroughIntermediate{},
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfMany("published_at", "max", func(sub contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.OfMany("published_at", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Where("published_at", "<", "2026-10-31 00:00:00")
 				})
 			},
@@ -780,7 +780,7 @@ func TestEagerThroughOfMany_SQL(t *testing.T) {
 		SecondKey:      "intermediate_id",
 		LocalKey:       "id",
 		SecondLocalKey: "id",
-		OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+		OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 	}
 
 	statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1), uint(2)})
@@ -811,8 +811,8 @@ func TestEagerThroughOfMany_MultiAggregate_SQL(t *testing.T) {
 		SecondKey:      "intermediate_id",
 		LocalKey:       "id",
 		SecondLocalKey: "id",
-		OnQuery: func(q contractsorm.Query) contractsorm.Query {
-			return q.OfMany("published_at", "max", func(sub contractsorm.Query) contractsorm.Query {
+		OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.OfMany("published_at", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return sub.Where("published_at", "<", "2026-10-31 00:00:00")
 			})
 		},
@@ -948,7 +948,7 @@ func TestEagerThroughOfMany_ThroughTableCollisionAlias_SQL(t *testing.T) {
 		SecondKey:      "intermediate_id",
 		LocalKey:       "id",
 		SecondLocalKey: "id",
-		OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+		OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 	}
 
 	statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
@@ -969,7 +969,7 @@ func TestEagerThroughOfMany_AliasCollisionEdgeCases_SQL(t *testing.T) {
 			SecondKey:      "intermediate_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		}
 
 		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
@@ -989,7 +989,7 @@ func TestEagerThroughOfMany_AliasCollisionEdgeCases_SQL(t *testing.T) {
 			SecondKey:      "intermediate_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		}
 
 		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
@@ -1009,7 +1009,7 @@ func TestEagerThroughOfMany_AliasCollisionEdgeCases_SQL(t *testing.T) {
 			SecondKey:      "mid_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		}
 
 		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
@@ -1029,7 +1029,7 @@ func TestEagerThroughOfMany_AliasCollisionEdgeCases_SQL(t *testing.T) {
 			SecondKey:      "intermediate_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		}
 
 		statement, bindings := renderEagerThroughOfManySQL(t, desc, []any{uint(1)})
@@ -1078,7 +1078,7 @@ func (oomParentCollisionThroughUser) Relations() map[string]contractsorm.Relatio
 			SecondKey:      "mid_id",
 			LocalKey:       "user_id",
 			SecondLocalKey: "id",
-			OnQuery:        func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:        func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 	}
 }
@@ -1096,7 +1096,7 @@ func (oomParentCollisionHasOneUser) Relations() map[string]contractsorm.Relation
 			Related:    &oomParentCollisionLogin{},
 			ForeignKey: "user_id",
 			LocalKey:   "user_id",
-			OnQuery:    func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery:    func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 	}
 }
@@ -1113,7 +1113,7 @@ func (oomParentCollisionMorphUser) Relations() map[string]contractsorm.Relation 
 		"Users": contractsorm.MorphOne{
 			Related: &oomParentCollisionMorphLogo{},
 			Name:    "logoable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.LatestOfMany() },
 		},
 	}
 }

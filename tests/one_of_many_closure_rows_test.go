@@ -45,39 +45,45 @@ type ofmRowsUser struct {
 func (ofmRowsUser) TableName() string { return "users" }
 
 func (ofmRowsUser) Relations() map[string]contractsorm.Relation {
-	byID := func(constraint func(contractsorm.Query) contractsorm.Query) contractsorm.HasOne {
+	byID := func(constraint func(contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook]) contractsorm.HasOne {
 		return contractsorm.HasOne{Related: &ofmRowsBook{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ofmRowsBook](func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, constraint)
-			}}
+			})}
 	}
 
 	return map[string]contractsorm.Relation{
 		// ofMany(['id' => 'max'], fn ($q) => $q->where('name', 'like', 'ofm_x%'))
-		"ClosureX": byID(func(q contractsorm.Query) contractsorm.Query { return q.Where("name", "like", "ofm_x%") }),
+		"ClosureX": byID(func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] {
+			return q.Where("name", "like", "ofm_x%")
+		}),
 		// ofMany(['id' => 'max'])->where('name', 'like', 'ofm_x%'): the latest row, kept only if it matches.
 		"ChainX": contractsorm.HasOne{Related: &ofmRowsBook{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ofmRowsBook](func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}).Where("name", "like", "ofm_x%")
-			}},
+			})},
 		// ofMany(['id' => 'max'], fn ($q) => $q->where('name', 'ofm_y2')->orWhere('name', 'ofm_x1')): the
 		// or-chain is grouped before the soft-delete scope, so the trashed ofm_y2 cannot win the aggregate.
-		"OrGroup": byID(func(q contractsorm.Query) contractsorm.Query {
+		"OrGroup": byID(func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] {
 			return q.Where("name", "ofm_y2").OrWhere("name", "ofm_x1")
 		}),
 		// ofMany(['name' => 'max', 'id' => 'max'], fn ($q) => $q->where('name', 'like', 'ofm_x%'))
 		"Multi": contractsorm.HasOne{Related: &ofmRowsBook{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ofmRowsBook](func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "name", Aggregate: "max"}, {Column: "id", Aggregate: "max"}},
-					func(sub contractsorm.Query) contractsorm.Query { return sub.Where("name", "like", "ofm_x%") })
-			}},
+					func(sub contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] {
+						return sub.Where("name", "like", "ofm_x%")
+					})
+			})},
 		// ofMany(['id' => 'max'], fn ($q) => $q->withTrashed()): a trashed latest row wins the aggregate
 		// and the outer soft-delete filter then drops it.
-		"TrashedIn": byID(func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() }),
+		"TrashedIn": byID(func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] { return q.WithTrashed() }),
 		// ofMany(['id' => 'max'], fn ($q) => $q->whereHas('author'))
-		"WhereHasIn": byID(func(q contractsorm.Query) contractsorm.Query { return q.WhereHas("Author") }),
+		"WhereHasIn": byID(func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] { return q.WhereHas("Author") }),
 		// ofMany(['id' => 'max'], fn ($q) => $q->havingRaw('count(*) > ?', [1]))
-		"HavingCount": byID(func(q contractsorm.Query) contractsorm.Query { return q.Having("count(*) > ?", 1) }),
+		"HavingCount": byID(func(q contractsorm.Query[ofmRowsBook]) contractsorm.Query[ofmRowsBook] {
+			return q.Having("count(*) > ?", 1)
+		}),
 	}
 }
 
@@ -88,20 +94,20 @@ func (s *QueriesRelationshipsTestSuite) TestOfManyClosure_Rows() {
 			users := make(map[string]*User, len(names))
 			for _, name := range names {
 				user := &User{Name: "ofm_" + name}
-				s.Require().NoError(query.Query().Create(user))
+				s.Require().NoError(query.Query[User]().Create(user))
 				users[name] = user
 			}
 
 			labels := map[uint]string{}
 			book := func(label, owner, name string, trashed, authored bool) {
 				row := &ofmRowsBook{UserID: users[owner].ID, Name: name}
-				s.Require().NoError(query.Query().Create(row))
+				s.Require().NoError(query.Query[ofmRowsBook]().Create(row))
 				labels[row.ID] = label
 				if authored {
-					s.Require().NoError(query.Query().Create(&Author{BookID: row.ID, Name: "ofm_author"}))
+					s.Require().NoError(query.Query[Author]().Create(&Author{BookID: row.ID, Name: "ofm_author"}))
 				}
 				if trashed {
-					_, err := query.Query().Delete(row)
+					_, err := query.Query[ofmRowsBook]().Delete(row)
 					s.Require().NoError(err)
 				}
 			}
@@ -146,48 +152,48 @@ func (s *QueriesRelationshipsTestSuite) TestOfManyClosure_Rows() {
 						wantCounts = append(wantCounts, map[bool]int64{true: 1, false: 0}[matched])
 						wantExists = append(wantExists, matched)
 					}
-					parents := func() contractsorm.Query {
-						return query.Query().Model(&ofmRowsUser{}).Where("name", "like", "ofm_%").OrderBy("id")
+					parents := func() contractsorm.Query[ofmRowsUser] {
+						return query.Query[ofmRowsUser]().Where("name", "like", "ofm_%").OrderBy("id")
 					}
 
 					// Related: the relation read per parent.
 					for i, name := range names {
-						var rows []*ofmRowsBook
-						s.Require().NoError(query.Query().Related(&ofmRowsUser{Model: Model{ID: users[name].ID}}, tt.relation).Get(&rows))
+						rows, err := query.Tx().Related[ofmRowsBook](&ofmRowsUser{Model: Model{ID: users[name].ID}}, tt.relation).Get()
+						s.Require().NoError(err)
 						got := "-"
 						if len(rows) > 0 {
 							s.Require().Len(rows, 1, name)
-							got = label(rows[0])
+							got = label(&rows[0])
 						}
 						s.Equal(tt.picked[i], got, "Related %s", name)
 					}
 
 					// With: the eager read for every parent at once.
-					var loaded []ofmRowsUser
-					s.Require().NoError(parents().With(tt.relation).Get(&loaded))
+					loaded, err := parents().With(tt.relation).Get()
+					s.Require().NoError(err)
 					s.Require().Len(loaded, len(names))
 					for i := range names {
 						s.Equal(tt.picked[i], label(tt.loaded(loaded[i])), "With %s", names[i])
 					}
 
-					var matched []ofmRowsUser
-					s.Require().NoError(parents().WhereHas(tt.relation).Get(&matched))
+					matched, err := parents().WhereHas(tt.relation).Get()
+					s.Require().NoError(err)
 					var gotParents []string
 					for _, user := range matched {
 						gotParents = append(gotParents, user.Name)
 					}
 					s.Equal(wantParents, gotParents, "WhereHas")
 
-					var counted []ofmRowsUser
-					s.Require().NoError(parents().WithCount(tt.relation + " as matched_count").Get(&counted))
+					counted, err := parents().WithCount(tt.relation + " as matched_count").Get()
+					s.Require().NoError(err)
 					var gotCounts []int64
 					for _, user := range counted {
 						gotCounts = append(gotCounts, user.MatchedCount)
 					}
 					s.Equal(wantCounts, gotCounts, "WithCount")
 
-					var existing []ofmRowsUser
-					s.Require().NoError(parents().WithExists(tt.relation + " as matched_exists").Get(&existing))
+					existing, err := parents().WithExists(tt.relation + " as matched_exists").Get()
+					s.Require().NoError(err)
 					var gotExists []bool
 					for _, user := range existing {
 						gotExists = append(gotExists, user.MatchedExists)

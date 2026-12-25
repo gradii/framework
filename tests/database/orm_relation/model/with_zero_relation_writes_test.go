@@ -83,10 +83,10 @@ type withZeroCounter struct {
 
 func (withZeroCounter) TableName() string { return "wz_counters" }
 
-func withZeroSchema(t *testing.T, query contractsorm.Query) withZeroOwner {
+func withZeroSchema(t *testing.T, tx *contractsorm.Tx) withZeroOwner {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table wz_owners (id integer primary key autoincrement, name text)`,
 		`create table wz_notes (id integer primary key autoincrement, owner_id integer, body text default 'unset', votes integer not null default 9)`,
 		`create table wz_comments (id integer primary key autoincrement, commentable_id integer, commentable_type text, body text default 'unset', votes integer not null default 9)`,
@@ -94,195 +94,193 @@ func withZeroSchema(t *testing.T, query contractsorm.Query) withZeroOwner {
 	)
 
 	owner := withZeroOwner{Name: "owner"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&owner))
+	require.NoError(t, tx.Query[withZeroOwner]().Create(&owner))
 
 	return owner
 }
 
-func withZeroNoteRow(t *testing.T, query contractsorm.Query, id uint64) withZeroNote {
+func withZeroNoteRow(t *testing.T, tx *contractsorm.Tx, id uint64) withZeroNote {
 	t.Helper()
 
-	var row withZeroNote
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", id).First(&row))
+	row, err := tx.Query[withZeroNote]().Where("id", id).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 
-	return row
+	return *row
 }
 
-func withZeroCommentRow(t *testing.T, query contractsorm.Query, id uint64) withZeroComment {
+func withZeroCommentRow(t *testing.T, tx *contractsorm.Tx, id uint64) withZeroComment {
 	t.Helper()
 
-	var row withZeroComment
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", id).First(&row))
+	row, err := tx.Query[withZeroComment]().Where("id", id).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 
-	return row
+	return *row
 }
 
-func withZeroCounterRow(t *testing.T, query contractsorm.Query, name string) withZeroCounter {
+func withZeroCounterRow(t *testing.T, tx *contractsorm.Tx, name string) withZeroCounter {
 	t.Helper()
 
-	var row withZeroCounter
-	require.NoError(t, cloneRelationQuery(t, query).Where("name", name).First(&row))
+	row, err := tx.Query[withZeroCounter]().Where("name", name).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 
-	return row
+	return *row
 }
 
 // HasMany Save of a hand-built child: the zero field is left out (the table default 9 applies), and
 // WithZero named on the relation object reaches the child's insert and its keyed update.
 func TestWithZero_HasManySaveOfAHandBuiltChild(t *testing.T) {
-	query := newRelationQuery(t)
-	owner := withZeroSchema(t, query)
+	tx := newRelationQuery(t)
+	owner := withZeroSchema(t, tx)
 
 	plain := withZeroNote{Body: "plain"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&owner, "Notes").(contractsorm.HasManyRelation).Save(&plain))
-	stored := withZeroNoteRow(t, query, plain.ID)
+	require.NoError(t, tx.HasMany[withZeroNote](&owner, "Notes").Save(&plain))
+	stored := withZeroNoteRow(t, tx, plain.ID)
 	assert.Equal(t, owner.ID, stored.OwnerID)
 	assert.Equal(t, 9, stored.Votes, "a zero field is not written")
 
-	relation := cloneRelationQuery(t, query).Related(&owner, "Notes")
-	relation.WithZero("votes")
+	relation := tx.HasMany[withZeroNote](&owner, "Notes").WithZero("votes")
 	named := withZeroNote{Body: "named"}
-	require.NoError(t, relation.(contractsorm.HasManyRelation).Save(&named))
-	assert.Equal(t, 0, withZeroNoteRow(t, query, named.ID).Votes, "WithZero on the relation reaches the child's insert")
+	require.NoError(t, relation.Save(&named))
+	assert.Equal(t, 0, withZeroNoteRow(t, tx, named.ID).Votes, "WithZero on the relation reaches the child's insert")
 
 	// A keyed child: the update leaves the zero votes and body alone, unless WithZero names them.
-	_, err := cloneRelationQuery(t, query).Model(&withZeroNote{}).Where("id", plain.ID).Update("votes", 5)
+	_, err := tx.Query[withZeroNote]().Where("id", plain.ID).Update("votes", 5)
 	require.NoError(t, err)
-	require.NoError(t, cloneRelationQuery(t, query).Related(&owner, "Notes").(contractsorm.HasManyRelation).Save(&withZeroNote{ID: plain.ID}))
-	kept := withZeroNoteRow(t, query, plain.ID)
+	require.NoError(t, tx.HasMany[withZeroNote](&owner, "Notes").Save(&withZeroNote{ID: plain.ID}))
+	kept := withZeroNoteRow(t, tx, plain.ID)
 	assert.Equal(t, 5, kept.Votes)
 	assert.Equal(t, "plain", kept.Body)
 
-	keyed := cloneRelationQuery(t, query).Related(&owner, "Notes")
-	keyed.WithZero("votes")
-	require.NoError(t, keyed.(contractsorm.HasManyRelation).Save(&withZeroNote{ID: plain.ID}))
-	cleared := withZeroNoteRow(t, query, plain.ID)
+	keyed := tx.HasMany[withZeroNote](&owner, "Notes").WithZero("votes")
+	require.NoError(t, keyed.Save(&withZeroNote{ID: plain.ID}))
+	cleared := withZeroNoteRow(t, tx, plain.ID)
 	assert.Equal(t, 0, cleared.Votes, "WithZero on the relation reaches the child's update")
 	assert.Equal(t, "plain", cleared.Body, "WithZero does not narrow or widen beyond the named column")
 }
 
 // MorphMany Save: the morph form of the HasMany case.
 func TestWithZero_MorphManySaveOfAHandBuiltChild(t *testing.T) {
-	query := newRelationQuery(t)
-	owner := withZeroSchema(t, query)
+	tx := newRelationQuery(t)
+	owner := withZeroSchema(t, tx)
 
 	plain := withZeroComment{Body: "plain"}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&owner, "Comments").(contractsorm.MorphManyRelation).Save(&plain))
-	stored := withZeroCommentRow(t, query, plain.ID)
+	require.NoError(t, tx.MorphMany[withZeroComment](&owner, "Comments").Save(&plain))
+	stored := withZeroCommentRow(t, tx, plain.ID)
 	assert.Equal(t, owner.ID, stored.CommentableID)
 	assert.Equal(t, "wz_owner", stored.CommentableType)
 	assert.Equal(t, 9, stored.Votes, "a zero field is not written")
 
-	relation := cloneRelationQuery(t, query).Related(&owner, "Comments")
-	relation.WithZero("votes")
+	relation := tx.MorphMany[withZeroComment](&owner, "Comments").WithZero("votes")
 	named := withZeroComment{Body: "named"}
-	require.NoError(t, relation.(contractsorm.MorphManyRelation).Save(&named))
-	assert.Equal(t, 0, withZeroCommentRow(t, query, named.ID).Votes, "WithZero on the relation reaches the child's insert")
+	require.NoError(t, relation.Save(&named))
+	assert.Equal(t, 0, withZeroCommentRow(t, tx, named.ID).Votes, "WithZero on the relation reaches the child's insert")
 }
 
 // BelongsTo Associate persists the hand-built child through a keyed Save: its zero fields keep their
 // stored values, and WithZero named on the relation object reaches that save.
 func TestWithZero_BelongsToAssociateOfAHandBuiltChild(t *testing.T) {
-	query := newRelationQuery(t)
-	owner := withZeroSchema(t, query)
+	tx := newRelationQuery(t)
+	owner := withZeroSchema(t, tx)
 
 	seeded := withZeroNote{Body: "seeded", Votes: 5}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seeded))
+	require.NoError(t, tx.Query[withZeroNote]().Create(&seeded))
 
 	child := withZeroNote{ID: seeded.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&child, "Owner").(contractsorm.BelongsToRelation).Associate(&owner))
-	stored := withZeroNoteRow(t, query, seeded.ID)
+	require.NoError(t, tx.BelongsTo[withZeroOwner](&child, "Owner").Associate(&owner))
+	stored := withZeroNoteRow(t, tx, seeded.ID)
 	assert.Equal(t, owner.ID, stored.OwnerID)
 	assert.Equal(t, 5, stored.Votes, "a zero field is not written")
 	assert.Equal(t, "seeded", stored.Body)
 
 	named := withZeroNote{ID: seeded.ID}
-	relation := cloneRelationQuery(t, query).Related(&named, "Owner")
-	relation.WithZero("votes")
-	require.NoError(t, relation.(contractsorm.BelongsToRelation).Associate(&owner))
-	cleared := withZeroNoteRow(t, query, seeded.ID)
+	relation := tx.BelongsTo[withZeroOwner](&named, "Owner").WithZero("votes")
+	require.NoError(t, relation.Associate(&owner))
+	cleared := withZeroNoteRow(t, tx, seeded.ID)
 	assert.Equal(t, 0, cleared.Votes, "WithZero on the relation reaches the associate's save")
 	assert.Equal(t, "seeded", cleared.Body)
 }
 
 // MorphTo Associate: the morph form of the BelongsTo case.
 func TestWithZero_MorphToAssociateOfAHandBuiltChild(t *testing.T) {
-	query := newRelationQuery(t)
-	owner := withZeroSchema(t, query)
+	tx := newRelationQuery(t)
+	owner := withZeroSchema(t, tx)
 
 	seeded := withZeroComment{Body: "seeded", Votes: 5}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&seeded))
+	require.NoError(t, tx.Query[withZeroComment]().Create(&seeded))
 
 	child := withZeroComment{ID: seeded.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&child, "Commentable").(contractsorm.BelongsToRelation).Associate(&owner))
-	stored := withZeroCommentRow(t, query, seeded.ID)
+	require.NoError(t, tx.MorphTo[withZeroOwner](&child, "Commentable").Associate(&owner))
+	stored := withZeroCommentRow(t, tx, seeded.ID)
 	assert.Equal(t, owner.ID, stored.CommentableID)
 	assert.Equal(t, "wz_owner", stored.CommentableType)
 	assert.Equal(t, 5, stored.Votes, "a zero field is not written")
 
 	named := withZeroComment{ID: seeded.ID}
-	relation := cloneRelationQuery(t, query).Related(&named, "Commentable")
-	relation.WithZero("votes")
-	require.NoError(t, relation.(contractsorm.BelongsToRelation).Associate(&owner))
-	assert.Equal(t, 0, withZeroCommentRow(t, query, seeded.ID).Votes, "WithZero on the relation reaches the associate's save")
+	relation := tx.MorphTo[withZeroOwner](&named, "Commentable").WithZero("votes")
+	require.NoError(t, relation.Associate(&owner))
+	assert.Equal(t, 0, withZeroCommentRow(t, tx, seeded.ID).Votes, "WithZero on the relation reaches the associate's save")
 }
 
 // The Or* entry points write a zero the caller passed in a map — the key joins WithZero — while an
 // unrelated zero field stays out; and the keys belong to that one call, so a later write on the same
 // handle carries only its own WithZero list (oracle P7b).
 func TestWithZero_OrEntryPointMapKeysAreScopedToTheCall(t *testing.T) {
-	query := newRelationQuery(t)
-	withZeroSchema(t, query)
+	tx := newRelationQuery(t)
+	withZeroSchema(t, tx)
 
-	handle := cloneRelationQuery(t, query)
-	handle.WithZero("count")
+	handle := tx.Query[withZeroCounter]().WithZero("count")
 
-	var created withZeroCounter
-	require.NoError(t, handle.FirstOrCreate(&created, map[string]any{"name": "first"}, map[string]any{"active": false}))
-	first := withZeroCounterRow(t, query, "first")
+	_, err := handle.FirstOrCreate(map[string]any{"name": "first"}, map[string]any{"active": false})
+	require.NoError(t, err)
+	first := withZeroCounterRow(t, tx, "first")
 	assert.False(t, first.Active, "a zero passed in a map is written")
 	assert.Equal(t, 0, first.Count, "the handle's own WithZero list still applies inside the call")
 
 	require.NoError(t, handle.Create(&withZeroCounter{Name: "later"}))
-	later := withZeroCounterRow(t, query, "later")
+	later := withZeroCounterRow(t, tx, "later")
 	assert.True(t, later.Active, "the map key of the earlier call does not leak into a later write")
 	assert.Equal(t, 0, later.Count, "the handle's own WithZero list is kept")
 
-	var untouched withZeroCounter
-	require.NoError(t, cloneRelationQuery(t, query).FirstOrCreate(&untouched, map[string]any{"name": "plain"}, map[string]any{"active": false}))
-	assert.Equal(t, 7, withZeroCounterRow(t, query, "plain").Count, "an unrelated zero field is not written")
+	_, err = tx.Query[withZeroCounter]().FirstOrCreate(map[string]any{"name": "plain"}, map[string]any{"active": false})
+	require.NoError(t, err)
+	assert.Equal(t, 7, withZeroCounterRow(t, tx, "plain").Count, "an unrelated zero field is not written")
 
-	var updated withZeroCounter
-	require.NoError(t, cloneRelationQuery(t, query).UpdateOrCreate(&updated, map[string]any{"name": "later"}, map[string]any{"active": false}))
-	assert.False(t, withZeroCounterRow(t, query, "later").Active, "UpdateOrCreate writes a zero passed in its values map")
+	_, err = tx.Query[withZeroCounter]().UpdateOrCreate(map[string]any{"name": "later"}, map[string]any{"active": false})
+	require.NoError(t, err)
+	assert.False(t, withZeroCounterRow(t, tx, "later").Active, "UpdateOrCreate writes a zero passed in its values map")
 }
 
 // incrementOrCreate inserts its create default even when it is 0 (oracle P1).
 func TestWithZero_IncrementOrCreateWritesAZeroCreateDefault(t *testing.T) {
-	query := newRelationQuery(t)
-	withZeroSchema(t, query)
+	tx := newRelationQuery(t)
+	withZeroSchema(t, tx)
 
-	var counter withZeroCounter
-	require.NoError(t, cloneRelationQuery(t, query).IncrementOrCreate(&counter, map[string]any{"name": "zero"}, "count", 0))
-	assert.Equal(t, 0, withZeroCounterRow(t, query, "zero").Count, "the zero create default is written, not left to the table default 7")
+	_, err := tx.Query[withZeroCounter]().IncrementOrCreate(map[string]any{"name": "zero"}, "count", 0)
+	require.NoError(t, err)
+	assert.Equal(t, 0, withZeroCounterRow(t, tx, "zero").Count, "the zero create default is written, not left to the table default 7")
 
-	var stepped withZeroCounter
-	require.NoError(t, cloneRelationQuery(t, query).IncrementOrCreate(&stepped, map[string]any{"name": "zero"}, "count", 0))
-	assert.Equal(t, 1, withZeroCounterRow(t, query, "zero").Count, "a found row is stepped")
+	_, err = tx.Query[withZeroCounter]().IncrementOrCreate(map[string]any{"name": "zero"}, "count", 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, withZeroCounterRow(t, tx, "zero").Count, "a found row is stepped")
 }
 
 // The relation object's Or* forms scope their map keys to the call too: a later Save through the same
 // relation object leaves the child's zero field out.
 func TestWithZero_RelationOrEntryPointDoesNotLeakIntoALaterSave(t *testing.T) {
-	query := newRelationQuery(t)
-	owner := withZeroSchema(t, query)
+	tx := newRelationQuery(t)
+	owner := withZeroSchema(t, tx)
 
-	relation := cloneRelationQuery(t, query).Related(&owner, "Notes").(contractsorm.HasManyRelation)
+	relation := tx.HasMany[withZeroNote](&owner, "Notes")
 
-	var found withZeroNote
-	require.NoError(t, relation.FirstOrCreate(&found, map[string]any{"body": "first"}, map[string]any{"votes": 0}))
-	assert.Equal(t, 0, withZeroNoteRow(t, query, found.ID).Votes, "a zero passed in a map is written")
+	found, err := relation.FirstOrCreate(map[string]any{"body": "first"}, map[string]any{"votes": 0})
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	assert.Equal(t, 0, withZeroNoteRow(t, tx, found.ID).Votes, "a zero passed in a map is written")
 
 	later := withZeroNote{Body: "later"}
 	require.NoError(t, relation.Save(&later))
-	assert.Equal(t, 9, withZeroNoteRow(t, query, later.ID).Votes, "the earlier call's map key does not leak into a later save")
+	assert.Equal(t, 9, withZeroNoteRow(t, tx, later.ID).Votes, "the earlier call's map key does not leak into a later save")
 }

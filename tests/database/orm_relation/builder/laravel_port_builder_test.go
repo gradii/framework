@@ -332,8 +332,11 @@ func (builderAggregateParentStub) Relations() map[string]contractsorm.Relation {
 		"address": contractsorm.BelongsTo{Related: &builderAggregateCloseRelatedStub{}, ForeignKey: "foo_id"},
 		// activeFoo(): belongsTo(CloseRelatedStub::class, 'foo_id')->where('active', true).
 		"activeFoo": contractsorm.BelongsTo{
-			Related: &builderAggregateCloseRelatedStub{}, ForeignKey: "foo_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.Where("active", true) },
+			Related:    &builderAggregateCloseRelatedStub{},
+			ForeignKey: "foo_id",
+			OnQuery: contractsorm.Rel[builderAggregateCloseRelatedStub](func(q contractsorm.Query[builderAggregateCloseRelatedStub]) contractsorm.Query[builderAggregateCloseRelatedStub] {
+				return q.Where("active", true)
+			}),
 		},
 		// roles(): belongsToMany(FarRelatedStub::class, 'user_role', 'self_id', 'related_id').
 		"roles": contractsorm.Many2Many{
@@ -411,16 +414,16 @@ type builderEagerSeed struct {
 	GLines *builderEagerGroupLine
 }
 
-func builderSeedEager(t *testing.T, query contractsorm.Query, orderStatuses ...string) *builderEagerSeed {
+func builderSeedEager(t *testing.T, tx *contractsorm.Tx, orderStatuses ...string) *builderEagerSeed {
 	t.Helper()
 
 	parent := builderEagerParent{Name: "p1"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+	require.NoError(t, tx.Query[builderEagerParent]().Create(&parent))
 
 	seed := &builderEagerSeed{Parent: &parent}
 	for _, status := range orderStatuses {
 		order := builderEagerOrder{ParentID: parent.ID, Status: status}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&order))
+		require.NoError(t, tx.Query[builderEagerOrder]().Create(&order))
 		if seed.Order == nil {
 			seed.Order = &order
 		}
@@ -431,20 +434,20 @@ func builderSeedEager(t *testing.T, query contractsorm.Query, orderStatuses ...s
 
 // --- helpers -------------------------------------------------------------------
 
-func builderUsersSchema(t *testing.T, query contractsorm.Query) {
+func builderUsersSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query, `create table users (id integer primary key autoincrement, email text, name text)`)
+	runRelationSchema(t, tx, `create table users (id integer primary key autoincrement, email text, name text)`)
 }
 
 // builderSeedUsers inserts the corpus's three plain rows — emails a, b, c — returning them with
 // their generated keys.
-func builderSeedUsers(t *testing.T, query contractsorm.Query) []builderUser {
+func builderSeedUsers(t *testing.T, tx *contractsorm.Tx) []builderUser {
 	t.Helper()
 
 	users := []builderUser{{Email: "a"}, {Email: "b"}, {Email: "c"}}
 	for index := range users {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&users[index]))
+		require.NoError(t, tx.Query[builderUser]().Create(&users[index]))
 	}
 
 	return users
@@ -460,10 +463,10 @@ func builderUserIDs(rows []builderUser) []uint64 {
 	return ids
 }
 
-func builderEagerSchema(t *testing.T, query contractsorm.Query) {
+func builderEagerSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table eager_parents (id integer primary key autoincrement, name text)`,
 		`create table eager_orders (id integer primary key autoincrement, eager_parent_id integer, status text)`,
 		`create table eager_groups (id integer primary key autoincrement, eager_parent_id integer, status text)`,
@@ -493,7 +496,7 @@ func builderAggregateParentIDs(rows []builderAggregateParentStub) []uint64 {
 //	5: (bar='baz',   far,   9)
 //	6: (bar='other', NULL,  NULL)
 //	7: (bar='baz',   close, 1)
-func builderSeedAggregateMorphRows(t *testing.T, query contractsorm.Query) {
+func builderSeedAggregateMorphRows(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	const (
@@ -501,7 +504,7 @@ func builderSeedAggregateMorphRows(t *testing.T, query contractsorm.Query) {
 		farType   = "eloquent_builder_test_model_far_related_stubs"
 	)
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table eloquent_builder_test_model_parent_stubs (id integer primary key autoincrement, bar text, morph_type text, morph_id integer)`)
 
 	rows := []struct {
@@ -519,7 +522,7 @@ func builderSeedAggregateMorphRows(t *testing.T, query contractsorm.Query) {
 		{7, "baz", closeType, 1},
 	}
 	for _, row := range rows {
-		_, err := cloneRelationQuery(t, query).Exec(
+		_, err := tx.Exec(
 			`insert into eloquent_builder_test_model_parent_stubs (id, bar, morph_type, morph_id) values (?, ?, ?, ?)`,
 			row.id, row.bar, row.morphType, row.morphID,
 		)
@@ -547,118 +550,122 @@ func builderSaveMorphMap(t *testing.T) {
 // --- ports: find family ----------------------------------------------------------
 
 func TestBuilder_FindMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: $builder->find('bar', ['column']) is whereKey + first; the mock asserts the where and
-	// the first() call. The port reads the row by key and reports a miss as an empty destination
-	// with no error (Find answers a missing row the way first() answers null).
-	var found builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Find(&found, users[0].ID))
+	// the first() call. The port reads the row by key and reports a miss as nil with no error
+	// (Find answers a missing row the way first() answers null).
+	found, err := tx.Query[builderUser]().Find(users[0].ID)
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, users[0].ID, found.ID)
 	assert.Equal(t, "a", found.Email)
 
-	var missing builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Find(&missing, uint64(999)))
-	assert.Zero(t, missing.ID)
+	missing, err := tx.Query[builderUser]().Find(uint64(999))
+	require.NoError(t, err)
+	assert.Nil(t, missing)
 }
 
 func TestBuilder_FindSoleMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: findSole('bar') = whereKey('bar')->sole(). The Go chain is the same two calls; sole
 	// reports no row as an error and two rows as its own error.
-	var sole builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKey(users[0].ID).Sole(&sole))
+	sole, err := tx.Query[builderUser]().WhereKey(users[0].ID).Sole()
+	require.NoError(t, err)
+	require.NotNil(t, sole)
 	assert.Equal(t, uint64(1), sole.ID)
 
-	var missing builderUser
-	err := cloneRelationQuery(t, query).Model(&builderUser{}).WhereKey(uint64(999)).Sole(&missing)
+	missing, err := tx.Query[builderUser]().WhereKey(uint64(999)).Sole()
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+	assert.Nil(t, missing)
 }
 
 func TestBuilder_FindManyMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// ids are not empty: whereKey-in + get.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindMany(&rows, []any{uint64(1), uint64(2)}))
+	rows, err := tx.Query[builderUser]().FindMany([]any{uint64(1), uint64(2)})
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2}, builderUserIDs(rows))
 
 	// ids are an empty list: nothing is read and the destination keeps its shape.
-	var empty []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindMany(&empty, []any{}))
+	empty, err := tx.Query[builderUser]().FindMany([]any{})
+	require.NoError(t, err)
 	assert.Empty(t, empty)
 
 	// ids are nil: same empty-list behavior.
-	var nilIds []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindMany(&nilIds, nil))
+	nilIds, err := tx.Query[builderUser]().FindMany(nil)
+	require.NoError(t, err)
 	assert.Empty(t, nilIds)
 }
 
 func TestBuilder_FindOrNewMethodModelFound(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: findOrNew('bar') = whereKey('bar')->firstOrNew(). The Go lookup takes the key as a
 	// map condition; a match loads the row.
-	var found builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FirstOrNew(&found, map[string]any{"id": users[0].ID}))
+	found, err := tx.Query[builderUser]().FirstOrNew(map[string]any{"id": users[0].ID})
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, users[0].ID, found.ID)
 	assert.Equal(t, "a", found.Email)
 }
 
 func TestBuilder_FindOrNewMethodModelNotFound(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: the miss returns a fresh model instance (not persisted) carrying the key. The port's
 	// FirstOrNew fills the destination from the lookup conditions and writes nothing.
-	var fresh builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FirstOrNew(&fresh, map[string]any{"id": uint64(42)}))
+	fresh, err := tx.Query[builderUser]().FirstOrNew(map[string]any{"id": uint64(42)})
+	require.NoError(t, err)
+	require.NotNil(t, fresh)
 	assert.Equal(t, uint64(42), fresh.ID)
 
-	count, err := cloneRelationQuery(t, query).Model(&builderUser{}).Count()
+	count, err := tx.Query[builderUser]().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), count)
 }
 
 func TestBuilder_FindOrFailMethodThrowsModelNotFoundException(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: findOrFail('bar') throws when first() answers null. The Go FindOrFail reports the
 	// named record-not-found error for a miss and loads the row for a hit.
-	var found builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOrFail(&found, users[0].ID))
+	found, err := tx.Query[builderUser]().FindOrFail(users[0].ID)
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, uint64(1), found.ID)
 
-	var missing builderUser
-	err := cloneRelationQuery(t, query).Model(&builderUser{}).FindOrFail(&missing, uint64(999))
+	missing, err := tx.Query[builderUser]().FindOrFail(uint64(999))
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+	assert.Nil(t, missing)
 }
 
 func TestBuilder_FindOrFailMethodWithManyThrowsModelNotFoundException(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: findOrFail([1, 2]) throws unless every requested key resolves; the error is a
 	// ModelNotFoundException naming the model and the requested ids.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOrFail(&rows, []uint64{1, 2}))
+	rows, err := tx.Query[builderUser]().FindManyOrFail([]any{uint64(1), uint64(2)})
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2}, builderUserIDs(rows))
 
-	var short []builderUser
-	err := cloneRelationQuery(t, query).Model(&builderUser{}).FindOrFail(&short, []uint64{1, 2, 4})
+	short, err := tx.Query[builderUser]().FindManyOrFail([]any{uint64(1), uint64(2), uint64(4)})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
 	assert.ErrorContains(t, err, "No query results for model")
@@ -666,218 +673,229 @@ func TestBuilder_FindOrFailMethodWithManyThrowsModelNotFoundException(t *testing
 }
 
 func TestBuilder_FindOrFailMethodWithManyUsingCollectionThrowsModelNotFoundException(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel passes the ids as an Eloquent Collection here; the Go port's key list is a slice, so
 	// the collection shape is a []any of ids.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOrFail(&rows, []any{uint64(1), uint64(2)}))
+	rows, err := tx.Query[builderUser]().FindManyOrFail([]any{uint64(1), uint64(2)})
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2}, builderUserIDs(rows))
 
-	var short []builderUser
-	err := cloneRelationQuery(t, query).Model(&builderUser{}).FindOrFail(&short, []any{uint64(1), uint64(2), uint64(4)})
+	short, err := tx.Query[builderUser]().FindManyOrFail([]any{uint64(1), uint64(2), uint64(4)})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
 	assert.Empty(t, short)
 }
 
 func TestBuilder_FindOrMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: findOr(1, $callback) returns the model; findOr(2, $callback) runs the callback and
-	// returns its result. The Go callback conveys the miss; the found read fills the destination.
-	var found builderUser
+	// returns its result. The Go callback conveys the miss; the found read returns the model.
 	invoked := false
-	callback := func() error { invoked = true; return nil }
+	callback := func() (*builderUser, error) { invoked = true; return nil, nil }
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOr(&found, users[0].ID, callback))
+	found, err := tx.Query[builderUser]().FindOr(users[0].ID, callback)
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, users[0].ID, found.ID)
 	assert.False(t, invoked)
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOr(&found, uint64(999), callback))
+	missed, err := tx.Query[builderUser]().FindOr(uint64(999), callback)
+	require.NoError(t, err)
+	assert.Nil(t, missed)
 	assert.True(t, invoked)
 }
 
 func TestBuilder_FindOrMethodWithMany(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: findOr([1, 2], $callback) returns the whole collection when both resolve, and the
 	// callback's result when the list has a missing id.
-	var rows []builderUser
 	invoked := false
-	callback := func() error { invoked = true; return nil }
+	callback := func() ([]builderUser, error) { invoked = true; return nil, nil }
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOr(&rows, []uint64{1, 2}, callback))
+	rows, err := tx.Query[builderUser]().FindManyOr([]any{uint64(1), uint64(2)}, callback)
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2}, builderUserIDs(rows))
 	assert.False(t, invoked)
 
-	rows = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOr(&rows, []uint64{1, 2, 4}, callback))
+	rows, err = tx.Query[builderUser]().FindManyOr([]any{uint64(1), uint64(2), uint64(4)}, callback)
+	require.NoError(t, err)
 	assert.True(t, invoked)
 	assert.Empty(t, rows)
 }
 
 func TestBuilder_FindOrMethodWithManyUsingCollection(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// The Collection shape of the same key-list read, as a []any of ids.
-	var rows []builderUser
 	invoked := false
-	callback := func() error { invoked = true; return nil }
+	callback := func() ([]builderUser, error) { invoked = true; return nil, nil }
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOr(&rows, []any{uint64(1), uint64(2)}, callback))
+	rows, err := tx.Query[builderUser]().FindManyOr([]any{uint64(1), uint64(2)}, callback)
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2}, builderUserIDs(rows))
 	assert.False(t, invoked)
 
-	rows = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FindOr(&rows, []any{uint64(1), uint64(2), uint64(4)}, callback))
+	rows, err = tx.Query[builderUser]().FindManyOr([]any{uint64(1), uint64(2), uint64(4)}, callback)
+	require.NoError(t, err)
 	assert.True(t, invoked)
+	assert.Empty(t, rows)
 }
 
 func TestBuilder_FirstOrFailMethodThrowsModelNotFoundException(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
 
 	// Laravel: firstOrFail(['column']) throws when first() answers null.
-	var missing builderUser
-	err := cloneRelationQuery(t, query).Model(&builderUser{}).FirstOrFail(&missing)
+	missing, err := tx.Query[builderUser]().FirstOrFail()
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+	assert.Nil(t, missing)
 
-	users := builderSeedUsers(t, query)
-	var found builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).FirstOrFail(&found))
+	users := builderSeedUsers(t, tx)
+	found, err := tx.Query[builderUser]().FirstOrFail()
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, users[0].ID, found.ID)
 }
 
 func TestBuilder_FindWithMany(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: find([1, 2], ['column']) runs whereIntegerInRaw + get. The port reads both rows.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Find(&rows, []uint64{1, 2}))
+	rows, err := tx.Query[builderUser]().FindMany([]any{uint64(1), uint64(2)})
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2}, builderUserIDs(rows))
 }
 
 func TestBuilder_FindWithManyUsingCollection(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// The Collection shape of find([1, 2]): a []any of ids.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Find(&rows, []any{uint64(1), uint64(2)}))
+	rows, err := tx.Query[builderUser]().FindMany([]any{uint64(1), uint64(2)})
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2}, builderUserIDs(rows))
 }
 
 func TestBuilder_FirstMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: first() is limit(1) over get(), returning the collection's first model. The port's
 	// single-row read orders by the key when no order is set, so the same first seeded row returns.
-	var first builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).First(&first))
+	first, err := tx.Query[builderUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, first)
 	assert.Equal(t, users[0].ID, first.ID)
 }
 
 func TestBuilder_GetMethodLoadsModelsAndHydratesEagerRelations(t *testing.T) {
-	query := newRelationQuery(t)
-	builderEagerSchema(t, query)
-	seed := builderSeedEager(t, query, "paid", "unpaid")
+	tx := newRelationQuery(t)
+	builderEagerSchema(t, tx)
+	seed := builderSeedEager(t, tx, "paid", "unpaid")
 
 	// Laravel: get() hydrates the eager relations before returning the collection. The port loads
 	// the same eager relation through With and proves it arrives on the parent.
-	var parents []builderEagerParent
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderEagerParent{}).With("Orders").Get(&parents))
+	parents, err := tx.Query[builderEagerParent]().With("Orders").Get()
+	require.NoError(t, err)
 	require.Len(t, parents, 1)
 	assert.Equal(t, seed.Parent.ID, parents[0].ID)
 	require.Len(t, parents[0].Orders, 2)
 }
 
 func TestBuilder_GetMethodDoesntHydrateEagerRelationsWhenNoResultsAreReturned(t *testing.T) {
-	query := newRelationQuery(t)
-	builderEagerSchema(t, query)
+	tx := newRelationQuery(t)
+	builderEagerSchema(t, tx)
 
 	// Laravel: with no rows, eagerLoadRelations is never called. The port: the read returns an
 	// empty collection and no error, with the eager pipeline never touching a parent.
-	var parents []builderEagerParent
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderEagerParent{}).With("Orders").Get(&parents))
+	parents, err := tx.Query[builderEagerParent]().With("Orders").Get()
+	require.NoError(t, err)
 	assert.Empty(t, parents)
 }
 
 func TestBuilder_ValueMethodWithModelFound(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: value('name') is first(['name']) read back by column name.
-	var email string
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Where("id", 1).Value("email", &email))
+	email, found, err := tx.Query[builderUser]().Where("id", 1).ValueOf[string]("email")
+	require.NoError(t, err)
+	assert.True(t, found)
 	assert.Equal(t, "a", email)
 }
 
 func TestBuilder_ValueMethodWithModelNotFound(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: value('name') on a miss returns null. The Go Value leaves the destination unchanged
 	// and reports no error — the same "no row, no exception" contract.
 	email := "sentinel"
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Where("id", 999).Value("email", &email))
+	require.NoError(t, tx.Query[builderUser]().Where("id", 999).Value("email", &email))
 	assert.Equal(t, "sentinel", email)
+
+	val, found, err := tx.Query[builderUser]().Where("id", 999).ValueOf[string]("email")
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Empty(t, val)
 }
 
 func TestBuilder_PluckWithoutModelGetterJustReturnsTheAttributesFoundInDatabase(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: with no get mutator, hasCast false and no date column, pluck returns the raw column
 	// values. The port reads them straight from the database.
-	var emails []string
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Pluck("email", &emails))
+	emails, err := tx.Query[builderUser]().PluckValues[string]("email")
+	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, emails)
 }
 
 func TestBuilder_GetModelsProperlyHydratesModels(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: getModels() runs the base query and hydrate()s each raw record into a model. The
 	// port's Get reads the same rows back fully hydrated.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Get(&rows))
+	rows, err := tx.Query[builderUser]().Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 3)
 	assert.Equal(t, "b", rows[1].Email)
 	assert.Equal(t, "a", rows[0].Email)
 }
 
 func TestBuilder_EagerLoadRelationsLoadTopLevelRelationships(t *testing.T) {
-	query := newRelationQuery(t)
-	builderEagerSchema(t, query)
-	seed := builderSeedEager(t, query, "paid")
+	tx := newRelationQuery(t)
+	builderEagerSchema(t, tx)
+	seed := builderSeedEager(t, tx, "paid")
 
 	line := builderEagerLine{OrderID: seed.Order.ID, Label: "l1"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&line))
+	require.NoError(t, tx.Query[builderEagerLine]().Create(&line))
 
 	// Laravel: eagerLoadRelations walks top-level entries first, with the nested "foo.bar" entry
 	// constrained beneath. The port loads Orders.Lines: the top-level Orders must load, with the
 	// nested Lines loaded underneath it.
-	var parents []builderEagerParent
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderEagerParent{}).With("Orders.Lines").Get(&parents))
+	parents, err := tx.Query[builderEagerParent]().With("Orders.Lines").Get()
+	require.NoError(t, err)
 	require.Len(t, parents, 1)
 	require.Len(t, parents[0].Orders, 1)
 	require.Len(t, parents[0].Orders[0].Lines, 1)
@@ -885,55 +903,55 @@ func TestBuilder_EagerLoadRelationsLoadTopLevelRelationships(t *testing.T) {
 }
 
 func TestBuilder_RelationshipEagerLoadProcess(t *testing.T) {
-	query := newRelationQuery(t)
-	builderEagerSchema(t, query)
-	builderSeedEager(t, query, "paid", "unpaid")
+	tx := newRelationQuery(t)
+	builderEagerSchema(t, tx)
+	builderSeedEager(t, tx, "paid", "unpaid")
 
 	// Laravel: the eager-load closure receives the relation query and constrains it; the matched
-	// results are assigned back onto the models. The port: a callback With loads only the paid
+	// results are assigned back onto the models. The port: a callback WithRel loads only the paid
 	// order, proving the constraint ran inside the eager query.
-	var parents []builderEagerParent
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderEagerParent{}).
-		With("Orders", func(relation contractsorm.Query) contractsorm.Query {
-			return relation.Where("status", "paid")
-		}).Get(&parents))
+	parents, err := tx.Query[builderEagerParent]().
+		WithRel[builderEagerOrder]("Orders", func(relation contractsorm.Query[builderEagerOrder]) contractsorm.Query[builderEagerOrder] {
+		return relation.Where("status", "paid")
+	}).Get()
+	require.NoError(t, err)
 	require.Len(t, parents, 1)
 	require.Len(t, parents[0].Orders, 1)
 	assert.Equal(t, "paid", parents[0].Orders[0].Status)
 }
 
 func TestBuilder_RelationshipEagerLoadProcessForImplicitlyEmpty(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table self_related_stubs (id integer primary key autoincrement, parent_id integer)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table self_related_stubs (id integer primary key autoincrement, parent_id integer)`)
 
 	// Laravel: two models whose parentFoo relation resolves to nothing load implicitly empty. The
 	// port: rows with a null parent_id, the belongsTo finds nothing, no error, relation stays nil.
 	rows := []builderSelfRow{{}, {}}
 	for index := range rows {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&rows[index]))
+		require.NoError(t, tx.Query[builderSelfRow]().Create(&rows[index]))
 	}
 
-	var loaded []builderSelfRow
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderSelfRow{}).With("ParentFoo").Get(&loaded))
+	loaded, err := tx.Query[builderSelfRow]().With("ParentFoo").Get()
+	require.NoError(t, err)
 	require.Len(t, loaded, 2)
 	assert.Nil(t, loaded[0].ParentFoo)
 	assert.Nil(t, loaded[1].ParentFoo)
 }
 
 func TestBuilder_GetRelationProperlySetsNestedRelationships(t *testing.T) {
-	query := newRelationQuery(t)
-	builderEagerSchema(t, query)
-	seed := builderSeedEager(t, query, "paid")
+	tx := newRelationQuery(t)
+	builderEagerSchema(t, tx)
+	seed := builderSeedEager(t, tx, "paid")
 
 	line := builderEagerLine{OrderID: seed.Order.ID, Label: "l1"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&line))
+	require.NoError(t, tx.Query[builderEagerLine]().Create(&line))
 	detail := builderEagerDetail{LineID: line.ID, Note: "deep"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&detail))
+	require.NoError(t, tx.Query[builderEagerDetail]().Create(&detail))
 
 	// Laravel: getRelation('orders') applies the nested with(['lines' => null,
 	// 'lines.details' => null]). The port loads the three levels in one chain.
-	var parents []builderEagerParent
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderEagerParent{}).With("Orders.Lines.Details").Get(&parents))
+	parents, err := tx.Query[builderEagerParent]().With("Orders.Lines.Details").Get()
+	require.NoError(t, err)
 	require.Len(t, parents, 1)
 	require.Len(t, parents[0].Orders, 1)
 	require.Len(t, parents[0].Orders[0].Lines, 1)
@@ -942,23 +960,23 @@ func TestBuilder_GetRelationProperlySetsNestedRelationships(t *testing.T) {
 }
 
 func TestBuilder_GetRelationProperlySetsNestedRelationshipsWithSimilarNames(t *testing.T) {
-	query := newRelationQuery(t)
-	builderEagerSchema(t, query)
-	seed := builderSeedEager(t, query, "paid")
+	tx := newRelationQuery(t)
+	builderEagerSchema(t, tx)
+	seed := builderSeedEager(t, tx, "paid")
 
 	orderLine := builderEagerLine{OrderID: seed.Order.ID, Label: "ol"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&orderLine))
+	require.NoError(t, tx.Query[builderEagerLine]().Create(&orderLine))
 
 	group := builderEagerGroup{ParentID: seed.Parent.ID, Status: "g"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&group))
+	require.NoError(t, tx.Query[builderEagerGroup]().Create(&group))
 	groupLine := builderEagerGroupLine{GroupID: group.ID, Label: "gl"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&groupLine))
+	require.NoError(t, tx.Query[builderEagerGroupLine]().Create(&groupLine))
 
 	// Laravel: the "ordersGroups.lines" entry must not be stolen by the lookalike "orders" prefix.
 	// The port loads both nested paths and proves each lookalike received its own nested rows.
-	var parents []builderEagerParent
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderEagerParent{}).
-		With("Orders.Lines", "OrdersGroups.Lines").Get(&parents))
+	parents, err := tx.Query[builderEagerParent]().
+		With("Orders.Lines", "OrdersGroups.Lines").Get()
+	require.NoError(t, err)
 	require.Len(t, parents, 1)
 	require.Len(t, parents[0].Orders, 1)
 	require.Len(t, parents[0].Orders[0].Lines, 1)
@@ -969,138 +987,149 @@ func TestBuilder_GetRelationProperlySetsNestedRelationshipsWithSimilarNames(t *t
 }
 
 func TestBuilder_GetRelationThrowsException(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: getRelation('invalid') throws RelationNotFoundException. The port's explicit load
 	// function reports the named relation-not-found error.
-	var user builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Where("id", users[0].ID).First(&user))
+	user, err := tx.Query[builderUser]().Where("id", users[0].ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, user)
 
-	err := cloneRelationQuery(t, query).Load(&user, "invalid")
+	err = tx.Query[builderUser]().Load(user, "invalid")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRelationNotFound)
 }
 
 func TestBuilder_QueryScopes(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: the local scope method runs where('foo', 'bar') when called as $builder->approved().
-	// Go has no method-name magic — a local scope is a func(Query) Query applied through Scopes.
-	scope := func(scoped contractsorm.Query) contractsorm.Query { return scoped.Where("email", "b") }
+	// Go has no method-name magic — a local scope is a func(Query[T]) Query[T] applied through Scopes.
+	scope := func(scoped contractsorm.Query[builderUser]) contractsorm.Query[builderUser] {
+		return scoped.Where("email", "b")
+	}
 
 	// Oracle: select * from "users" where "email" = ?
-	built := cloneRelationQuery(t, query).Model(&builderUser{}).Scopes(scope)
-	assert.Equal(t, `select * from "users" where "email" = ?`, built.ToSql().Get(&builderUser{}))
+	built := tx.Query[builderUser]().Scopes(scope)
+	assert.Equal(t, `select * from "users" where "email" = ?`, built.ToSql().Get())
 
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Scopes(scope).Get(&rows))
+	rows, err := tx.Query[builderUser]().Scopes(scope).Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "b", rows[0].Email)
 }
 
 func TestBuilder_QueryDynamicScopes(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: scopeDynamic($query, $foo = 'foo', $bar = 'bar') runs where($foo, $bar) with the
 	// caller's arguments. In Go the arguments close over the scope function.
-	scope := func(scoped contractsorm.Query) contractsorm.Query { return scoped.Where("email", "b") }
+	scope := func(scoped contractsorm.Query[builderUser]) contractsorm.Query[builderUser] {
+		return scoped.Where("email", "b")
+	}
 
 	// Oracle: select * from "users" where "email" = ?
 	assert.Equal(t, `select * from "users" where "email" = ?`,
-		cloneRelationQuery(t, query).Model(&builderUser{}).Scopes(scope).ToSql().Get(&builderUser{}))
+		tx.Query[builderUser]().Scopes(scope).ToSql().Get())
 
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Scopes(scope).Get(&rows))
+	rows, err := tx.Query[builderUser]().Scopes(scope).Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "b", rows[0].Email)
 }
 
 func TestBuilder_QueryDynamicScopesNamed(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: dynamic(bar: 'foo') binds the named argument into the scope's second parameter,
 	// producing where('foo', 'foo'). Named arguments are PHP-only; the port closes over the same
 	// values, and the observable where is identical in shape.
-	scope := func(scoped contractsorm.Query) contractsorm.Query { return scoped.Where("email", "c") }
+	scope := func(scoped contractsorm.Query[builderUser]) contractsorm.Query[builderUser] {
+		return scoped.Where("email", "c")
+	}
 
 	// Oracle: select * from "users" where "email" = ?
 	assert.Equal(t, `select * from "users" where "email" = ?`,
-		cloneRelationQuery(t, query).Model(&builderUser{}).Scopes(scope).ToSql().Get(&builderUser{}))
+		tx.Query[builderUser]().Scopes(scope).ToSql().Get())
 
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Scopes(scope).Get(&rows))
+	rows, err := tx.Query[builderUser]().Scopes(scope).Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "c", rows[0].Email)
 }
 
 func TestBuilder_NestedWhere(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: where(closure) runs the closure against a new query and nests its wheres as one
 	// group. The port runs the same chain and pins the grouped SQL the oracle measures.
-	built := cloneRelationQuery(t, query).Model(&builderUser{}).
+	built := tx.Query[builderUser]().
 		Where("email", "=", "a").
-		Where(func(nested contractsorm.Query) contractsorm.Query { return nested.Where("id", ">", 0) })
+		Where(func(nested contractsorm.Query[builderUser]) contractsorm.Query[builderUser] {
+			return nested.Where("id", ">", 0)
+		})
 
 	// Oracle: select * from "users" where "email" = ? and ("id" > ?)
-	assert.Equal(t, `select * from "users" where "email" = ? and ("id" > ?)`, built.ToSql().Get(&builderUser{}))
+	assert.Equal(t, `select * from "users" where "email" = ? and ("id" > ?)`, built.ToSql().Get())
 
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).
+	rows, err := tx.Query[builderUser]().
 		Where("email", "=", "a").
-		Where(func(nested contractsorm.Query) contractsorm.Query { return nested.Where("id", ">", 0) }).
-		Get(&rows))
+		Where(func(nested contractsorm.Query[builderUser]) contractsorm.Query[builderUser] {
+			return nested.Where("id", ">", 0)
+		}).
+		Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "a", rows[0].Email)
 }
 
 func TestBuilder_SimpleWhere(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: where('foo', '=', 'bar') is handed to the base builder and returns the builder. The
 	// port pins the compiled clause and proves the same chain filters rows.
-	built := cloneRelationQuery(t, query).Model(&builderUser{}).Where("foo", "=", "bar")
+	built := tx.Query[builderUser]().Where("foo", "=", "bar")
 
 	// Oracle: select * from "users" where "foo" = ?
-	assert.Equal(t, `select * from "users" where "foo" = ?`, built.ToSql().Get(&builderUser{}))
+	assert.Equal(t, `select * from "users" where "foo" = ?`, built.ToSql().Get())
 
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Where("email", "=", "b").Get(&rows))
+	rows, err := tx.Query[builderUser]().Where("email", "=", "b").Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "b", rows[0].Email)
 }
 
 func TestBuilder_PostgresOperatorsWhere(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
 
 	// Laravel: where('foo', '@>', 'bar') must hand the operator to the base builder (mock assertion).
 	// On the sqlite oracle the same chain compiles `select * from "users" where "foo" = ?` with
 	// "@>" bound as the value — the sqlite grammar swaps an operator it does not know — and the Go
 	// port reproduces that compiled statement.
-	built := cloneRelationQuery(t, query).Model(&builderUser{}).Where("foo", "@>", "bar")
-	assert.Equal(t, `select * from "users" where "foo" = ?`, built.ToSql().Get(&builderUser{}))
+	built := tx.Query[builderUser]().Where("foo", "@>", "bar")
+	assert.Equal(t, `select * from "users" where "foo" = ?`, built.ToSql().Get())
 }
 
 func TestBuilder_WhereBelongsTo(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table eloquent_builder_test_where_belongs_to_stubs (id integer primary key autoincrement, parent_id integer)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table eloquent_builder_test_where_belongs_to_stubs (id integer primary key autoincrement, parent_id integer)`)
 
 	rows := []builderWhereBelongsToStub{{ParentID: 2}, {ParentID: 3}}
 	for index := range rows {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&rows[index]))
+		require.NoError(t, tx.Query[builderWhereBelongsToStub]().Create(&rows[index]))
 	}
 
 	parent := builderWhereBelongsToStub{ID: 2, ParentID: 1}
@@ -1109,91 +1138,91 @@ func TestBuilder_WhereBelongsTo(t *testing.T) {
 	// list; the relation defaults to the related model's type name.
 	// Oracle: select * from "eloquent_builder_test_where_belongs_to_stubs" where
 	//   "eloquent_builder_test_where_belongs_to_stubs"."parent_id" in (?)
-	built := cloneRelationQuery(t, query).Model(&builderWhereBelongsToStub{}).WhereBelongsTo(&parent)
+	built := tx.Query[builderWhereBelongsToStub]().WhereBelongsTo(&parent)
 	assert.Equal(t, `select * from "eloquent_builder_test_where_belongs_to_stubs" where "eloquent_builder_test_where_belongs_to_stubs"."parent_id" in (?)`,
-		built.ToSql().Get(&builderWhereBelongsToStub{}))
+		built.ToSql().Get())
 
 	// The explicit relation name resolves the same relation.
-	built = cloneRelationQuery(t, query).Model(&builderWhereBelongsToStub{}).WhereBelongsTo(&parent, "parent")
+	built = tx.Query[builderWhereBelongsToStub]().WhereBelongsTo(&parent, "parent")
 	assert.Equal(t, `select * from "eloquent_builder_test_where_belongs_to_stubs" where "eloquent_builder_test_where_belongs_to_stubs"."parent_id" in (?)`,
-		built.ToSql().Get(&builderWhereBelongsToStub{}))
+		built.ToSql().Get())
 
 	// A collection of parents (the Go shape: a slice) expands the IN list.
 	parents := []builderWhereBelongsToStub{{ID: 2}, {ID: 3}}
-	built = cloneRelationQuery(t, query).Model(&builderWhereBelongsToStub{}).WhereBelongsTo(parents)
+	built = tx.Query[builderWhereBelongsToStub]().WhereBelongsTo(parents)
 	assert.Equal(t, `select * from "eloquent_builder_test_where_belongs_to_stubs" where "eloquent_builder_test_where_belongs_to_stubs"."parent_id" in (?, ?)`,
-		built.ToSql().Get(&builderWhereBelongsToStub{}))
+		built.ToSql().Get())
 
 	// The same chains select the seeded rows: only the row whose parent_id is 2 for the single
 	// parent, both rows for the pair.
-	var matched []builderWhereBelongsToStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderWhereBelongsToStub{}).WhereBelongsTo(&parent).Get(&matched))
+	matched, err := tx.Query[builderWhereBelongsToStub]().WhereBelongsTo(&parent).Get()
+	require.NoError(t, err)
 	require.Len(t, matched, 1)
 	assert.Equal(t, uint64(2), matched[0].ParentID)
 
-	matched = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderWhereBelongsToStub{}).WhereBelongsTo(parents).Get(&matched))
+	matched, err = tx.Query[builderWhereBelongsToStub]().WhereBelongsTo(parents).Get()
+	require.NoError(t, err)
 	require.Len(t, matched, 2)
 }
 
 // --- ports: latest / oldest ------------------------------------------------------
 
 func TestBuilder_LatestWithoutColumnWithCreatedAt(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: latest() uses $model->getCreatedAtColumn(); with CREATED_AT = 'foo' it orders by
 	// "foo" desc. The Go model declares its auto-create column as foo.
 	// Oracle: select * from "table" order by "foo" desc
 	assert.Equal(t, `select * from "table" order by "foo" desc`,
-		cloneRelationQuery(t, query).Model(&builderStubFooCreatedAt{}).Latest().ToSql().Get(&builderStubFooCreatedAt{}))
+		tx.Query[builderStubFooCreatedAt]().Latest().ToSql().Get())
 }
 
 func TestBuilder_LatestWithoutColumnWithoutCreatedAt(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: with getCreatedAtColumn() null, latest() falls back to the literal created_at.
 	// Oracle: select * from "table" order by "created_at" desc
 	assert.Equal(t, `select * from "table" order by "created_at" desc`,
-		cloneRelationQuery(t, query).Model(&builderStubNoCreatedAt{}).Latest().ToSql().Get(&builderStubNoCreatedAt{}))
+		tx.Query[builderStubNoCreatedAt]().Latest().ToSql().Get())
 }
 
 func TestBuilder_LatestWithColumn(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: latest('foo') orders by the given column. Oracle: order by "foo" desc.
 	assert.Equal(t, `select * from "table" order by "foo" desc`,
-		cloneRelationQuery(t, query).Model(&builderStub{}).Latest("foo").ToSql().Get(&builderStub{}))
+		tx.Query[builderStub]().Latest("foo").ToSql().Get())
 }
 
 func TestBuilder_OldestWithoutColumnWithCreatedAt(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: oldest() with CREATED_AT = 'foo'. Oracle: select * from "table" order by "foo" asc
 	assert.Equal(t, `select * from "table" order by "foo" asc`,
-		cloneRelationQuery(t, query).Model(&builderStubFooCreatedAt{}).Oldest().ToSql().Get(&builderStubFooCreatedAt{}))
+		tx.Query[builderStubFooCreatedAt]().Oldest().ToSql().Get())
 }
 
 func TestBuilder_OldestWithoutColumnWithoutCreatedAt(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: oldest() falls back to created_at. Oracle: order by "created_at" asc.
 	assert.Equal(t, `select * from "table" order by "created_at" asc`,
-		cloneRelationQuery(t, query).Model(&builderStubNoCreatedAt{}).Oldest().ToSql().Get(&builderStubNoCreatedAt{}))
+		tx.Query[builderStubNoCreatedAt]().Oldest().ToSql().Get())
 }
 
 func TestBuilder_OldestWithColumn(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: oldest('foo') orders by the given column. Oracle: order by "foo" asc.
 	assert.Equal(t, `select * from "table" order by "foo" asc`,
-		cloneRelationQuery(t, query).Model(&builderStub{}).Oldest("foo").ToSql().Get(&builderStub{}))
+		tx.Query[builderStub]().Oldest("foo").ToSql().Get())
 }
 
 // --- ports: writes ---------------------------------------------------------------
 
 func TestBuilder_Upsert(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query,
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx,
 		`create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`,
 		`create unique index foo_table_email_unique on foo_table (email)`,
 	)
@@ -1206,25 +1235,27 @@ func TestBuilder_Upsert(t *testing.T) {
 		{"id": "u1", "email": "foo", "name": "bar"},
 		{"id": "u2", "email": "foo2", "name": "bar2"},
 	}
-	result, err := cloneRelationQuery(t, query).Model(&builderStringPK{}).Upsert(rows, []string{"email"})
+	result, err := tx.Query[builderStringPK]().Upsert(rows, []string{"email"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), result.RowsAffected)
 
-	var inserted builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).Where("email", "foo").First(&inserted))
+	inserted, err := tx.Query[builderStringPK]().Where("email", "foo").First()
+	require.NoError(t, err)
+	require.NotNil(t, inserted)
 	require.NotNil(t, inserted.CreatedAt)
 	require.NotNil(t, inserted.UpdatedAt)
 	createdUnix := inserted.CreatedAt.StdTime().Unix()
 
 	// The conflict branch leaves created_at alone (it is excluded from the update list) while the
 	// rest of the row is overwritten.
-	result, err = cloneRelationQuery(t, query).Model(&builderStringPK{}).
+	result, err = tx.Query[builderStringPK]().
 		Upsert([]map[string]any{{"id": "u3", "email": "foo", "name": "bar-updated"}}, []string{"email"})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.RowsAffected)
 
-	var updated builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).Where("email", "foo").First(&updated))
+	updated, err := tx.Query[builderStringPK]().Where("email", "foo").First()
+	require.NoError(t, err)
+	require.NotNil(t, updated)
 	assert.Equal(t, "u3", updated.ID)
 	assert.Equal(t, "bar-updated", updated.Name)
 	require.NotNil(t, updated.CreatedAt)
@@ -1232,146 +1263,151 @@ func TestBuilder_Upsert(t *testing.T) {
 }
 
 func TestBuilder_Touch(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
 
 	row := builderStringPK{ID: "t1", Email: "touch@example.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&row))
+	require.NoError(t, tx.Query[builderStringPK]().Create(&row))
 
 	// Park the timestamp in the past so the touch is observable.
 	past := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-	_, err := cloneRelationQuery(t, query).Model(&builderStringPK{}).Where("id", row.ID).Update(map[string]any{"updated_at": past})
+	_, err := tx.Query[builderStringPK]().Where("id", row.ID).Update(map[string]any{"updated_at": past})
 	require.NoError(t, err)
 
 	// Laravel: touch() runs the base update with ['updated_at' => $now]. The port proves one row
 	// matched and its updated_at moved past the parked value.
-	result, err := cloneRelationQuery(t, query).Model(&builderStringPK{ID: row.ID}).Touch()
+	result, err := tx.Query[builderStringPK]().Model(&builderStringPK{ID: row.ID}).Touch()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.RowsAffected)
 
-	var touched builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).Where("id", row.ID).First(&touched))
+	touched, err := tx.Query[builderStringPK]().Where("id", row.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, touched)
 	require.NotNil(t, touched.UpdatedAt)
 	assert.True(t, touched.UpdatedAt.StdTime().After(past))
 }
 
 func TestBuilder_TouchWithCustomColumn(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
 
 	row := builderStringPK{ID: "t2", Email: "touch2@example.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&row))
+	require.NoError(t, tx.Query[builderStringPK]().Create(&row))
 
 	// Laravel: touch('published_at') runs the base update with ['published_at' => $now].
-	result, err := cloneRelationQuery(t, query).Model(&builderStringPK{ID: row.ID}).Touch("published_at")
+	result, err := tx.Query[builderStringPK]().Model(&builderStringPK{ID: row.ID}).Touch("published_at")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), result.RowsAffected)
 
-	var touched builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).Where("id", row.ID).First(&touched))
+	touched, err := tx.Query[builderStringPK]().Where("id", row.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, touched)
 	require.NotNil(t, touched.PublishedAt)
 }
 
 // --- ports: clone / raw sql ------------------------------------------------------
 
 func TestBuilder_Clone(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: clone() hands back an independent builder — a where added to the clone leaves the
 	// original statement untouched. Oracle: select * from "users" / ... where "email" = ?
-	base := cloneRelationQuery(t, query).Table("users").Select("*")
-	cloned := base.(contractsorm.QueryWithClone).Clone().Where("email", "foo")
+	base := tx.Query[builderUser]().Table("users").Select("*")
+	cloned := base.Clone().Where("email", "foo")
 
-	assert.Equal(t, `select * from "users"`, base.ToSql().Get(&builderUser{}))
-	assert.Equal(t, `select * from "users" where "email" = ?`, cloned.ToSql().Get(&builderUser{}))
+	assert.Equal(t, `select * from "users"`, base.ToSql().Get())
+	assert.Equal(t, `select * from "users" where "email" = ?`, cloned.ToSql().Get())
 }
 
 func TestBuilder_ToRawSql(t *testing.T) {
-	query := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	// Laravel: toRawSql() interpolates the bindings into the statement. Oracle:
 	// select * from "users" where "email" = 'foo'
-	raw := cloneRelationQuery(t, query).Table("users").Where("email", "foo").ToRawSql().Get(&builderUser{})
+	raw := tx.Query[builderUser]().Table("users").Where("email", "foo").ToRawSql().Get()
 	assert.Equal(t, `select * from "users" where "email" = 'foo'`, raw)
 }
 
 // --- ports: whereKey family ------------------------------------------------------
 
 func TestBuilder_WhereKeyMethodWithInt(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: whereKey(1) hands the qualified key equality to the base builder. The port proves
 	// the row it selects.
-	var row builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKey(1).First(&row))
+	row, err := tx.Query[builderUser]().WhereKey(1).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 	assert.Equal(t, uint64(1), row.ID)
 	assert.Equal(t, "a", row.Email)
 }
 
 func TestBuilder_WhereKeyMethodWithStringZero(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
 
 	rows := []builderStringPK{{ID: "0", Email: "zero"}, {ID: "1", Email: "one"}}
 	for index := range rows {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&rows[index]))
+		require.NoError(t, tx.Query[builderStringPK]().Create(&rows[index]))
 	}
 
 	// Laravel: a string-keyed model casts the int 0 to "0" before the where. The port relies on the
 	// schema's string key: the "0" row is what comes back.
-	var row builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).WhereKey(0).First(&row))
+	row, err := tx.Query[builderStringPK]().WhereKey(0).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 	assert.Equal(t, "0", row.ID)
 }
 
 func TestBuilder_WhereKeyMethodWithStringNull(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
 
 	row := builderStringPK{ID: "1", Email: "one"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&row))
+	require.NoError(t, tx.Query[builderStringPK]().Create(&row))
 
 	// Laravel: whereKey(null) hands where(key, '=', null), which the builder turns into a null
 	// check. A primary key is never null, so nothing matches.
-	var rows []builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).WhereKey(nil).Get(&rows))
+	rows, err := tx.Query[builderStringPK]().WhereKey(nil).Get()
+	require.NoError(t, err)
 	assert.Empty(t, rows)
 }
 
 func TestBuilder_WhereKeyMethodWithArray(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: whereKey([1, 2, 3]) uses whereIntegerInRaw (raw integer literals). The Go key list
 	// runs as a bound IN; the rows it selects are the same.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKey([]uint64{1, 2, 3}).Get(&rows))
+	rows, err := tx.Query[builderUser]().WhereKey([]uint64{1, 2, 3}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2, 3}, builderUserIDs(rows))
 }
 
 func TestBuilder_WhereKeyMethodWithCollection(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// The Collection shape of whereKey([1, 2, 3]): a []any of ids.
-	var rows []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKey([]any{uint64(1), uint64(2), uint64(3)}).Get(&rows))
+	rows, err := tx.Query[builderUser]().WhereKey([]any{uint64(1), uint64(2), uint64(3)}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{1, 2, 3}, builderUserIDs(rows))
 }
 
 func TestBuilder_WhereKeyMethodWithModel(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: whereKey($model) reads the model's own key. The Go key reader does the same from the
 	// struct's primary-key field.
-	var row builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKey(&builderUser{ID: users[2].ID}).First(&row))
+	row, err := tx.Query[builderUser]().WhereKey(&builderUser{ID: users[2].ID}).First()
+	require.NoError(t, err)
+	require.NotNil(t, row)
 	assert.Equal(t, users[2].ID, row.ID)
 	assert.Equal(t, "c", row.Email)
 }
@@ -1379,145 +1415,144 @@ func TestBuilder_WhereKeyMethodWithModel(t *testing.T) {
 // --- ports: whereKeyNot family ---------------------------------------------------
 
 func TestBuilder_WhereKeyNotMethodWithStringZero(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
 
 	rows := []builderStringPK{{ID: "0", Email: "zero"}, {ID: "1", Email: "one"}}
 	for index := range rows {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&rows[index]))
+		require.NoError(t, tx.Query[builderStringPK]().Create(&rows[index]))
 	}
 
 	// Laravel: whereKeyNot($int) on a string-keyed model casts to "0" and asks for key != "0":
 	// every other row.
-	var remaining []builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).WhereKeyNot(0).Get(&remaining))
+	remaining, err := tx.Query[builderStringPK]().WhereKeyNot(0).Get()
+	require.NoError(t, err)
 	require.Len(t, remaining, 1)
 	assert.Equal(t, "1", remaining[0].ID)
 }
 
 func TestBuilder_WhereKeyNotMethodWithStringNull(t *testing.T) {
-	query := newRelationQuery(t)
-	runRelationSchema(t, query, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
+	tx := newRelationQuery(t)
+	runRelationSchema(t, tx, `create table foo_table (id text primary key, email text, name text, published_at datetime, created_at datetime, updated_at datetime)`)
 
 	rows := []builderStringPK{{ID: "0", Email: "zero"}, {ID: "1", Email: "one"}}
 	for index := range rows {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&rows[index]))
+		require.NoError(t, tx.Query[builderStringPK]().Create(&rows[index]))
 	}
 
 	// Laravel: whereKeyNot(null) hands where(key, '!=', null), which compiles to "key is not
 	// null" — every row with a key.
-	var remaining []builderStringPK
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderStringPK{}).WhereKeyNot(nil).Get(&remaining))
+	remaining, err := tx.Query[builderStringPK]().WhereKeyNot(nil).Get()
+	require.NoError(t, err)
 	assert.Len(t, remaining, 2)
 }
 
 func TestBuilder_WhereKeyNotMethodWithInt(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: whereKeyNot(1) hands the != condition to the base builder.
-	var remaining []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKeyNot(1).Get(&remaining))
+	remaining, err := tx.Query[builderUser]().WhereKeyNot(1).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{2, 3}, builderUserIDs(remaining))
 }
 
 func TestBuilder_WhereKeyNotMethodWithArray(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: whereKeyNot([1, 2, 3]) runs whereIntegerNotInRaw.
-	var remaining []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKeyNot([]uint64{1, 2}).Get(&remaining))
+	remaining, err := tx.Query[builderUser]().WhereKeyNot([]uint64{1, 2}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{3}, builderUserIDs(remaining))
 }
 
 func TestBuilder_WhereKeyNotMethodWithCollection(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// The Collection shape of whereKeyNot([1, 2, 3]): a []any of ids.
-	var remaining []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKeyNot([]any{uint64(1), uint64(2)}).Get(&remaining))
+	remaining, err := tx.Query[builderUser]().WhereKeyNot([]any{uint64(1), uint64(2)}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{3}, builderUserIDs(remaining))
 }
 
 func TestBuilder_WhereKeyNotMethodWithModel(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: whereKeyNot($model) reads the model's key and excludes its row.
-	var remaining []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).WhereKeyNot(&builderUser{ID: users[0].ID}).Get(&remaining))
+	remaining, err := tx.Query[builderUser]().WhereKeyNot(&builderUser{ID: users[0].ID}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{2, 3}, builderUserIDs(remaining))
 }
 
 // --- ports: except ---------------------------------------------------------------
 
 func TestBuilder_ExceptMethodWithModel(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	users := builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	users := builderSeedUsers(t, tx)
 
 	// Laravel: except($model) excludes the model's key with a != where.
-	var remaining []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Except(&builderUser{ID: users[0].ID}).Get(&remaining))
+	remaining, err := tx.Query[builderUser]().Except(&builderUser{ID: users[0].ID}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{2, 3}, builderUserIDs(remaining))
 }
 
 func TestBuilder_ExceptMethodWithCollectionOfModel(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: except($collection) excludes every model's key with a not-in; the port takes a slice
 	// of pointers.
-	var remaining []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Except([]*builderUser{{ID: 1}, {ID: 2}}).Get(&remaining))
+	remaining, err := tx.Query[builderUser]().Except([]*builderUser{{ID: 1}, {ID: 2}}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{3}, builderUserIDs(remaining))
 }
 
 func TestBuilder_ExceptMethodWithArrayOfModel(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// The array shape of the same exclusion, as a slice of values.
-	var remaining []builderUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).Except([]builderUser{{ID: 1}, {ID: 2}}).Get(&remaining))
+	remaining, err := tx.Query[builderUser]().Except([]builderUser{{ID: 1}, {ID: 2}}).Get()
+	require.NoError(t, err)
 	assert.ElementsMatch(t, []uint64{3}, builderUserIDs(remaining))
 }
 
 // --- ports: valueOrFail ----------------------------------------------------------
 
 func TestBuilder_ValueOrFailMethodWithModelFound(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
 
 	user := builderUser{Email: "a", Name: "foo"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[builderUser]().Create(&user))
 
 	// Laravel: valueOrFail('name') returns the first row's column value — firstOrFail(['name'])
 	// read back by the attribute. Oracle: `select "name" from "users" limit 1` answering 'foo'.
-	var name string
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderUser{}).ValueOrFail("name", &name))
+	name, err := tx.Query[builderUser]().ValueOrFailOf[string]("name")
+	require.NoError(t, err)
 	assert.Equal(t, "foo", name)
 }
 
 func TestBuilder_ValueOrFailMethodWithModelNotFoundThrowsModelNotFoundException(t *testing.T) {
-	query := newRelationQuery(t)
-	builderUsersSchema(t, query)
-	builderSeedUsers(t, query)
+	tx := newRelationQuery(t)
+	builderUsersSchema(t, tx)
+	builderSeedUsers(t, tx)
 
 	// Laravel: whereKey('bar') matches no row and valueOrFail throws ModelNotFoundException —
 	// firstOrFail([$column]) answering a null read. Oracle: `select "name" from "users" where
 	// "users"."id" = ? limit 1` binding 'bar' throws "No query results for model [<class>].";
 	// the port reads a real column and names the Go model in the same message shape.
-	var name string
-	err := cloneRelationQuery(t, query).Model(&builderUser{}).WhereKey("bar").ValueOrFail("name", &name)
+	name, err := tx.Query[builderUser]().WhereKey("bar").ValueOrFailOf[string]("name")
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRecordNotFound)
@@ -1537,18 +1572,18 @@ type builderChunkStub struct {
 
 func (builderChunkStub) TableName() string { return "chunk_stubs" }
 
-func builderChunkSchema(t *testing.T, query contractsorm.Query) {
+func builderChunkSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query, `create table chunk_stubs (id integer primary key autoincrement, some_id_field integer not null)`)
+	runRelationSchema(t, tx, `create table chunk_stubs (id integer primary key autoincrement, some_id_field integer not null)`)
 }
 
 // builderChunkSeed inserts one row per given some_id_field value.
-func builderChunkSeed(t *testing.T, query contractsorm.Query, values ...uint64) {
+func builderChunkSeed(t *testing.T, tx *contractsorm.Tx, values ...uint64) {
 	t.Helper()
 
 	for _, value := range values {
-		require.NoError(t, cloneRelationQuery(t, query).Create(&builderChunkStub{SomeIDField: value}))
+		require.NoError(t, tx.Query[builderChunkStub]().Create(&builderChunkStub{SomeIDField: value}))
 	}
 }
 
@@ -1563,12 +1598,12 @@ func builderChunkValues(rows []builderChunkStub) []uint64 {
 }
 
 // builderChunkContext enables the query log on the test's connection.
-func builderChunkContext(t *testing.T, query contractsorm.Query) (contractsorm.QueryWithContext, context.Context) {
+func builderChunkContext(t *testing.T, tx *contractsorm.Tx) (*contractsorm.Tx, context.Context) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
+	withContext := tx.WithContext(ctx)
+	require.NotNil(t, withContext, "the ORM handle must support WithContext")
 
 	return withContext, ctx
 }
@@ -1579,18 +1614,17 @@ func builderChunkContext(t *testing.T, query contractsorm.Query) (contractsorm.Q
 // page SQL is the oracle's (illuminate/database v12.55.1, executed against sqlite).
 
 func TestBuilder_ChunkWithLastChunkComplete(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 3, 4)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 3, 4)
 
 	// Laravel: chunk(2, cb) walks offset pages until an empty page; the callback sees each
 	// complete chunk and not the empty final one. The corpus expects offsets 0, 2, 4 with
 	// limit 2 and three get() calls.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	pages := [][]uint64{}
-	rows := []builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).Chunk(2, &rows, func(page int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().Chunk(2, func(rows []builderChunkStub, page int) error {
 		pages = append(pages, builderChunkValues(rows))
 
 		return nil
@@ -1606,16 +1640,15 @@ func TestBuilder_ChunkWithLastChunkComplete(t *testing.T) {
 }
 
 func TestBuilder_ChunkWithLastChunkPartial(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 3)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 3)
 
 	// Laravel: chunking stops on the first short page; the callback sees the partial chunk.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	pages := [][]uint64{}
-	rows := []builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).Chunk(2, &rows, func(page int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().Chunk(2, func(rows []builderChunkStub, page int) error {
 		pages = append(pages, builderChunkValues(rows))
 
 		return nil
@@ -1629,17 +1662,16 @@ func TestBuilder_ChunkWithLastChunkPartial(t *testing.T) {
 }
 
 func TestBuilder_ChunkCanBeStoppedByReturningFalse(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 3)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 3)
 
 	// Laravel: a callback returning false stops further chunk reads - one get() call. Go's
 	// analogue of `return false` is errors.DatabaseChunkStopped.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	pages := [][]uint64{}
-	rows := []builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).Chunk(2, &rows, func(page int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().Chunk(2, func(rows []builderChunkStub, page int) error {
 		pages = append(pages, builderChunkValues(rows))
 
 		return errors.DatabaseChunkStopped
@@ -1652,16 +1684,15 @@ func TestBuilder_ChunkCanBeStoppedByReturningFalse(t *testing.T) {
 }
 
 func TestBuilder_ChunkWithCountZero(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 3)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 3)
 
 	// Laravel: chunk(0, ...) never reads and never calls the callback.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	calls := 0
-	rows := []builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).Chunk(0, &rows, func(page int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().Chunk(0, func(rows []builderChunkStub, page int) error {
 		calls++
 
 		return nil
@@ -1672,19 +1703,18 @@ func TestBuilder_ChunkWithCountZero(t *testing.T) {
 }
 
 func TestBuilder_ChunkPaginatesUsingIdWithLastChunkComplete(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 10, 11)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 10, 11)
 
 	// Laravel: chunkById walks keyset pages with forPageAfterId(count, lastId, column) - page
 	// one carries no id predicate, later pages the previous page's last id; three get() calls
 	// (the third empty). Oracle SQL: `where "some_id_field" is not null` then `> ?` with
 	// [2], [11], ordered by "some_id_field" ascending and limited to two.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	pages := [][]uint64{}
-	rows := []builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).ChunkById(2, &rows, func(page int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().ChunkById(2, func(rows []builderChunkStub, page int) error {
 		pages = append(pages, builderChunkValues(rows))
 
 		return nil
@@ -1700,16 +1730,15 @@ func TestBuilder_ChunkPaginatesUsingIdWithLastChunkComplete(t *testing.T) {
 }
 
 func TestBuilder_ChunkPaginatesUsingIdWithLastChunkPartial(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 10)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 10)
 
 	// Laravel: chunkById stops on the first short keyset page.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	pages := [][]uint64{}
-	rows := []builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).ChunkById(2, &rows, func(page int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().ChunkById(2, func(rows []builderChunkStub, page int) error {
 		pages = append(pages, builderChunkValues(rows))
 
 		return nil
@@ -1723,16 +1752,15 @@ func TestBuilder_ChunkPaginatesUsingIdWithLastChunkPartial(t *testing.T) {
 }
 
 func TestBuilder_ChunkPaginatesUsingIdWithCountZero(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 10)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 10)
 
 	// Laravel: chunkById(0, ...) never reads and never calls the callback.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	calls := 0
-	rows := []builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).ChunkById(0, &rows, func(page int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().ChunkById(0, func(rows []builderChunkStub, page int) error {
 		calls++
 
 		return nil
@@ -1743,17 +1771,16 @@ func TestBuilder_ChunkPaginatesUsingIdWithCountZero(t *testing.T) {
 }
 
 func TestBuilder_LazyWithLastChunkComplete(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 3, 4)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 3, 4)
 
 	// Laravel: lazy(2) yields forPage(1..3, 2) chunks one by one until an empty page.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	indexes := []int{}
 	values := []uint64{}
-	row := builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).Lazy(&row, func(index int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().Lazy(func(row *builderChunkStub, index int) error {
 		indexes = append(indexes, index)
 		values = append(values, row.SomeIDField)
 
@@ -1770,16 +1797,15 @@ func TestBuilder_LazyWithLastChunkComplete(t *testing.T) {
 }
 
 func TestBuilder_LazyWithLastChunkPartial(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 3)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 3)
 
 	// Laravel: lazy(2) yields pages until the short final page.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	values := []uint64{}
-	row := builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).Lazy(&row, func(index int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().Lazy(func(row *builderChunkStub, index int) error {
 		values = append(values, row.SomeIDField)
 
 		return nil
@@ -1790,18 +1816,17 @@ func TestBuilder_LazyWithLastChunkPartial(t *testing.T) {
 }
 
 func TestBuilder_LazyIsLazy(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 3, 4)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 3, 4)
 
 	// Laravel: lazy() is a lazy generator - take(2) consumes two items and never pulls the
 	// second page. Go has no lazy collection, so the walk stops through the callback's
 	// errors.DatabaseChunkStopped after two models; the statement count is the same one.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	values := []uint64{}
-	row := builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).Lazy(&row, func(index int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().Lazy(func(row *builderChunkStub, index int) error {
 		values = append(values, row.SomeIDField)
 		if len(values) == 2 {
 			return errors.DatabaseChunkStopped
@@ -1815,16 +1840,15 @@ func TestBuilder_LazyIsLazy(t *testing.T) {
 }
 
 func TestBuilder_LazyByIdWithLastChunkComplete(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 10, 11)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 10, 11)
 
 	// Laravel: lazyById yields keyset pages via forPageAfterId.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	values := []uint64{}
-	row := builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).LazyById(2, &row, func(index int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().LazyById(2, func(row *builderChunkStub, index int) error {
 		values = append(values, row.SomeIDField)
 
 		return nil
@@ -1839,16 +1863,15 @@ func TestBuilder_LazyByIdWithLastChunkComplete(t *testing.T) {
 }
 
 func TestBuilder_LazyByIdWithLastChunkPartial(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 10)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 10)
 
 	// Laravel: lazyById yields until the short keyset page.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	values := []uint64{}
-	row := builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).LazyById(2, &row, func(index int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().LazyById(2, func(row *builderChunkStub, index int) error {
 		values = append(values, row.SomeIDField)
 
 		return nil
@@ -1859,18 +1882,17 @@ func TestBuilder_LazyByIdWithLastChunkPartial(t *testing.T) {
 }
 
 func TestBuilder_LazyByIdIsLazy(t *testing.T) {
-	query := newRelationQuery(t)
-	builderChunkSchema(t, query)
-	builderChunkSeed(t, query, 1, 2, 10, 11)
+	tx := newRelationQuery(t)
+	builderChunkSchema(t, tx)
+	builderChunkSeed(t, tx, 1, 2, 10, 11)
 
 	// Laravel: lazyById reads pages only as the generated sequence is consumed; consuming two
 	// items never pulls the second page. The Go walk stops the same way through
 	// errors.DatabaseChunkStopped.
-	withContext, ctx := builderChunkContext(t, query)
+	withContext, ctx := builderChunkContext(t, tx)
 
 	values := []uint64{}
-	row := builderChunkStub{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&builderChunkStub{}).LazyById(2, &row, func(index int) error {
+	require.NoError(t, withContext.Query[builderChunkStub]().LazyById(2, func(row *builderChunkStub, index int) error {
 		values = append(values, row.SomeIDField)
 		if len(values) == 2 {
 			return errors.DatabaseChunkStopped
@@ -1886,8 +1908,8 @@ func TestBuilder_LazyByIdIsLazy(t *testing.T) {
 // --- ports: eager introspection --------------------------------------------------
 
 func TestBuilder_EagerLoadRelationsCanBeFlushed(t *testing.T) {
-	base := newRelationQuery(t)
-	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	tx := newRelationQuery(t)
+	ob := cloneEngineQuery(t, tx).(*databasegorm.OrmBuilder)
 
 	ob.SetEagerLoads([]relations.EagerLoadEntry{{Relation: "foo"}})
 	assert.Equal(t, []relations.EagerLoadEntry{{Relation: "foo"}}, ob.GetEagerLoads())
@@ -1897,7 +1919,7 @@ func TestBuilder_EagerLoadRelationsCanBeFlushed(t *testing.T) {
 }
 
 func TestBuilder_EagerLoadParsingSetsProperRelationships(t *testing.T) {
-	base := newRelationQuery(t)
+	tx := newRelationQuery(t)
 
 	extractNames := func(entries []relations.EagerLoadEntry) []string {
 		names := make([]string, len(entries))
@@ -1907,18 +1929,18 @@ func TestBuilder_EagerLoadParsingSetsProperRelationships(t *testing.T) {
 		return names
 	}
 
-	b1 := cloneRelationQuery(t, base).With([]string{"orders", "orders.lines"}).(*databasegorm.OrmBuilder)
+	b1 := cloneEngineQuery(t, tx).With([]string{"orders", "orders.lines"}).(*databasegorm.OrmBuilder)
 	assert.Equal(t, []string{"orders", "orders.lines"}, extractNames(b1.GetEagerLoads()))
 
-	b2 := cloneRelationQuery(t, base).With("orders", "orders.lines").(*databasegorm.OrmBuilder)
+	b2 := cloneEngineQuery(t, tx).With("orders", "orders.lines").(*databasegorm.OrmBuilder)
 	assert.Equal(t, []string{"orders", "orders.lines"}, extractNames(b2.GetEagerLoads()))
 
-	b3 := cloneRelationQuery(t, base).With([]string{"orders.lines"}).(*databasegorm.OrmBuilder)
+	b3 := cloneEngineQuery(t, tx).With([]string{"orders.lines"}).(*databasegorm.OrmBuilder)
 	assert.Equal(t, []string{"orders", "orders.lines"}, extractNames(b3.GetEagerLoads()))
 
 	calledOrders := false
-	b4 := cloneRelationQuery(t, base).With(map[string]any{
-		"orders": func(q contractsorm.Query) contractsorm.Query {
+	b4 := cloneEngineQuery(t, tx).With(map[string]any{
+		"orders": func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			calledOrders = true
 			return q
 		},
@@ -1926,12 +1948,12 @@ func TestBuilder_EagerLoadParsingSetsProperRelationships(t *testing.T) {
 	eagers4 := b4.GetEagerLoads()
 	require.Len(t, eagers4, 1)
 	require.NotNil(t, eagers4[0].Callback)
-	eagers4[0].Callback(cloneRelationQuery(t, base))
+	eagers4[0].Callback(cloneEngineQuery(t, tx))
 	assert.True(t, calledOrders)
 
 	calledLines := 0
-	b5 := cloneRelationQuery(t, base).With(map[string]any{
-		"orders.lines": func(q contractsorm.Query) contractsorm.Query {
+	b5 := cloneEngineQuery(t, tx).With(map[string]any{
+		"orders.lines": func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			calledLines++
 			return q
 		},
@@ -1942,10 +1964,10 @@ func TestBuilder_EagerLoadParsingSetsProperRelationships(t *testing.T) {
 	assert.Nil(t, eagers5[0].Callback)
 	assert.Equal(t, "orders.lines", eagers5[1].Relation)
 	require.NotNil(t, eagers5[1].Callback)
-	eagers5[1].Callback(cloneRelationQuery(t, base))
+	eagers5[1].Callback(cloneEngineQuery(t, tx))
 	assert.Equal(t, 1, calledLines)
 
-	b6 := cloneRelationQuery(t, base).With("orders.lines", func(q contractsorm.Query) contractsorm.Query {
+	b6 := cloneEngineQuery(t, tx).With("orders.lines", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		calledLines++
 		return q
 	}).(*databasegorm.OrmBuilder)
@@ -1955,15 +1977,15 @@ func TestBuilder_EagerLoadParsingSetsProperRelationships(t *testing.T) {
 	assert.Nil(t, eagers6[0].Callback)
 	assert.Equal(t, "orders.lines", eagers6[1].Relation)
 	require.NotNil(t, eagers6[1].Callback)
-	eagers6[1].Callback(cloneRelationQuery(t, base))
+	eagers6[1].Callback(cloneEngineQuery(t, tx))
 	assert.Equal(t, 2, calledLines)
 }
 
 // --- ports: qualify --------------------------------------------------------------
 
 func TestBuilder_QualifyColumn(t *testing.T) {
-	base := newRelationQuery(t)
-	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	tx := newRelationQuery(t)
+	ob := cloneEngineQuery(t, tx).(*databasegorm.OrmBuilder)
 	ob.SetModel(&builderStringPK{})
 
 	assert.Equal(t, "foo_table.column", ob.QualifyColumn("column"))
@@ -1971,8 +1993,8 @@ func TestBuilder_QualifyColumn(t *testing.T) {
 }
 
 func TestBuilder_QualifyColumns(t *testing.T) {
-	base := newRelationQuery(t)
-	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	tx := newRelationQuery(t)
+	ob := cloneEngineQuery(t, tx).(*databasegorm.OrmBuilder)
 	ob.SetModel(&builderStringPK{})
 
 	assert.Equal(t, []string{"foo_table.column", "foo_table.name"}, ob.QualifyColumns([]string{"column", "name"}))
@@ -1986,12 +2008,14 @@ func TestBuilder_RealNestedWhereWithScopes(t *testing.T) {
 	// Laravel: a nested where closure over the soft-deleting stub pins
 	// `select * from "table" where "foo" = ? and ("baz" > ?) and "table"."deleted_at" is null`
 	// with bindings ['bar', 9000] (oracle-measured).
-	built := cloneRelationQuery(t, query).Model(&builderStubNested{}).
+	built := query.Query[builderStubNested]().
 		Where("foo", "=", "bar").
-		Where(func(nested contractsorm.Query) contractsorm.Query { return nested.Where("baz", ">", 9000) })
+		Where(func(nested contractsorm.Query[builderStubNested]) contractsorm.Query[builderStubNested] {
+			return nested.Where("baz", ">", 9000)
+		})
 
 	assert.Equal(t, `select * from "table" where "foo" = ? and ("baz" > ?) and "table"."deleted_at" is null`,
-		built.ToSql().Get(&builderStubNested{}))
+		built.ToSql().Get())
 }
 
 func TestBuilder_RealNestedWhereWithScopesMacro(t *testing.T) {
@@ -2001,15 +2025,15 @@ func TestBuilder_RealNestedWhereWithScopesMacro(t *testing.T) {
 	// `select * from "table" where "foo" = ? and ("baz" > ? and "table"."deleted_at" is not null)`
 	// with bindings ['bar', 9000] (oracle-measured): the inner predicate is the macro's own where,
 	// so dropping the outer scope's whereNull leaves it in place.
-	built := cloneRelationQuery(t, query).Model(&builderStubNested{}).
+	built := query.Query[builderStubNested]().
 		Where("foo", "=", "bar").
-		Where(func(nested contractsorm.Query) contractsorm.Query {
+		Where(func(nested contractsorm.Query[builderStubNested]) contractsorm.Query[builderStubNested] {
 			return nested.Where("baz", ">", 9000).OnlyTrashed()
 		}).
 		WithTrashed()
 
 	assert.Equal(t, `select * from "table" where "foo" = ? and ("baz" > ? and "table"."deleted_at" is not null)`,
-		built.ToSql().Get(&builderStubNested{}))
+		built.ToSql().Get())
 }
 
 func TestBuilder_RealNestedWhereWithMultipleScopesAndOneDeadScope(t *testing.T) {
@@ -2019,16 +2043,20 @@ func TestBuilder_RealNestedWhereWithMultipleScopesAndOneDeadScope(t *testing.T) 
 	// soft-delete statement unchanged. Go has no method-name magic — the dead scope is an identity
 	// func(Query) Query, applied through Scopes outside the closure and called directly inside it,
 	// where a scope queued on the callback's child could never run.
-	empty := func(scoped contractsorm.Query) contractsorm.Query { return scoped }
+	empty := func(scoped contractsorm.Query[builderStubNested]) contractsorm.Query[builderStubNested] {
+		return scoped
+	}
 
-	built := cloneRelationQuery(t, query).Model(&builderStubNested{}).
+	built := query.Query[builderStubNested]().
 		Scopes(empty).
 		Where("foo", "=", "bar").
 		Scopes(empty).
-		Where(func(nested contractsorm.Query) contractsorm.Query { return empty(nested).Where("baz", ">", 9000) })
+		Where(func(nested contractsorm.Query[builderStubNested]) contractsorm.Query[builderStubNested] {
+			return empty(nested).Where("baz", ">", 9000)
+		})
 
 	assert.Equal(t, `select * from "table" where "foo" = ? and ("baz" > ?) and "table"."deleted_at" is null`,
-		built.ToSql().Get(&builderStubNested{}))
+		built.ToSql().Get())
 }
 
 // --- ports: whereNot -------------------------------------------------------------
@@ -2039,12 +2067,12 @@ func TestBuilder_SimpleWhereNot(t *testing.T) {
 	// Laravel: whereNot('name', 'foo') then whereNot('name', '<>', 'bar') pin
 	// `select * from "table" where not "name" = ? and not "name" <> ?` with bindings ['foo', 'bar']
 	// (oracle-measured).
-	built := cloneRelationQuery(t, query).Model(&builderStub{}).
+	built := query.Query[builderStub]().
 		WhereNot("name", "foo").
 		WhereNot("name", "<>", "bar")
 
 	assert.Equal(t, `select * from "table" where not "name" = ? and not "name" <> ?`,
-		built.ToSql().Get(&builderStub{}))
+		built.ToSql().Get())
 }
 
 func TestBuilder_WhereNot(t *testing.T) {
@@ -2054,13 +2082,13 @@ func TestBuilder_WhereNot(t *testing.T) {
 	// query lands through addNestedWhereQuery under the "and not" connector; the port pins the same
 	// nested group through the compiled SQL — `select * from "table" where not ("name" = ? and
 	// "name" <> ?)` with bindings ['foo', 'bar'] (oracle-measured).
-	built := cloneRelationQuery(t, query).Model(&builderStub{}).
-		WhereNot(func(nested contractsorm.Query) contractsorm.Query {
+	built := query.Query[builderStub]().
+		WhereNot(func(nested contractsorm.Query[builderStub]) contractsorm.Query[builderStub] {
 			return nested.Where("name", "foo").Where("name", "<>", "bar")
 		})
 
 	assert.Equal(t, `select * from "table" where not ("name" = ? and "name" <> ?)`,
-		built.ToSql().Get(&builderStub{}))
+		built.ToSql().Get())
 }
 
 func TestBuilder_SimpleOrWhereNot(t *testing.T) {
@@ -2069,12 +2097,12 @@ func TestBuilder_SimpleOrWhereNot(t *testing.T) {
 	// Laravel: orWhereNot('name', 'foo') then orWhereNot('name', '<>', 'bar') pin the "or not" form —
 	// `select * from "table" where not "name" = ? or not "name" <> ?` with bindings ['foo', 'bar']
 	// (oracle-measured).
-	built := cloneRelationQuery(t, query).Model(&builderStub{}).
+	built := query.Query[builderStub]().
 		OrWhereNot("name", "foo").
 		OrWhereNot("name", "<>", "bar")
 
 	assert.Equal(t, `select * from "table" where not "name" = ? or not "name" <> ?`,
-		built.ToSql().Get(&builderStub{}))
+		built.ToSql().Get())
 }
 
 func TestBuilder_OrWhereNot(t *testing.T) {
@@ -2083,13 +2111,13 @@ func TestBuilder_OrWhereNot(t *testing.T) {
 	// Laravel's original asserts the closure's raw query lands through addNestedWhereQuery under the
 	// "or not" connector; the port pins the compiled group — `select * from "table" where not
 	// ("name" = ? or "name" <> ?)` with bindings ['foo', 'bar'] (oracle-measured).
-	built := cloneRelationQuery(t, query).Model(&builderStub{}).
-		OrWhereNot(func(nested contractsorm.Query) contractsorm.Query {
+	built := query.Query[builderStub]().
+		OrWhereNot(func(nested contractsorm.Query[builderStub]) contractsorm.Query[builderStub] {
 			return nested.Where("name", "foo").OrWhere("name", "<>", "bar")
 		})
 
 	assert.Equal(t, `select * from "table" where not ("name" = ? or "name" <> ?)`,
-		built.ToSql().Get(&builderStub{}))
+		built.ToSql().Get())
 }
 
 // --- ports: whereAttachedTo / delete override ------------------------------------
@@ -2103,12 +2131,12 @@ func TestBuilder_WhereAttachedTo(t *testing.T) {
 
 	// Seed one attached pair and one lone far-related row the behavior check can exclude.
 	parent := builderAttachedParentStub{Name: "test"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&parent))
+	require.NoError(t, query.Query[builderAttachedParentStub]().Create(&parent))
 	lone := builderAttachedFarRelatedStub{Name: "lone"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&lone))
+	require.NoError(t, query.Query[builderAttachedFarRelatedStub]().Create(&lone))
 	attached := builderAttachedFarRelatedStub{Name: "attached"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&attached))
-	_, err := cloneRelationQuery(t, query).Exec(`insert into user_role (self_id, related_id) values (?, ?)`, parent.ID, attached.ID)
+	require.NoError(t, query.Query[builderAttachedFarRelatedStub]().Create(&attached))
+	_, err := query.Exec(`insert into user_role (self_id, related_id) values (?, ?)`, parent.ID, attached.ID)
 	require.NoError(t, err)
 
 	// Laravel: whereAttachedTo($model, 'roles') constrains by an exists over the pivot join with
@@ -2120,20 +2148,20 @@ func TestBuilder_WhereAttachedTo(t *testing.T) {
 	//   "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id" and
 	//   "eloquent_builder_test_model_far_related_stubs"."id" in (49))
 	related := builderAttachedFarRelatedStub{ID: 49, Name: "test"}
-	built := cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).WhereAttachedTo(&related, "Roles")
+	built := query.Query[builderAttachedParentStub]().WhereAttachedTo(&related, "Roles")
 	assert.Equal(t, `select * from "eloquent_builder_test_model_parent_stubs" where exists (select * from "eloquent_builder_test_model_far_related_stubs" inner join "user_role" on "eloquent_builder_test_model_far_related_stubs"."id" = "user_role"."related_id" where "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id" and "eloquent_builder_test_model_far_related_stubs"."id" in (49))`,
-		built.ToSql().Get(&builderAttachedParentStub{}))
+		built.ToSql().Get())
 
 	// The same chain selects only the parent attached to the given far-related row.
-	var matched []builderAttachedParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).
-		WhereAttachedTo(&attached, "Roles").Get(&matched))
+	matched, err := query.Query[builderAttachedParentStub]().
+		WhereAttachedTo(&attached, "Roles").Get()
+	require.NoError(t, err)
 	require.Len(t, matched, 1)
 	assert.Equal(t, parent.ID, matched[0].ID)
 
-	var none []builderAttachedParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).
-		WhereAttachedTo(&lone, "Roles").Get(&none))
+	none, err := query.Query[builderAttachedParentStub]().
+		WhereAttachedTo(&lone, "Roles").Get()
+	require.NoError(t, err)
 	assert.Empty(t, none)
 }
 
@@ -2147,17 +2175,17 @@ func TestBuilder_WhereAttachedToCollection(t *testing.T) {
 	// Seed two parents attached to one far-related row, an unattached parent, and a lone
 	// far-related row.
 	first := builderAttachedParentStub{Name: "first"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&first))
+	require.NoError(t, query.Query[builderAttachedParentStub]().Create(&first))
 	second := builderAttachedParentStub{Name: "second"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&second))
+	require.NoError(t, query.Query[builderAttachedParentStub]().Create(&second))
 	third := builderAttachedParentStub{Name: "third"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&third))
+	require.NoError(t, query.Query[builderAttachedParentStub]().Create(&third))
 	attached := builderAttachedFarRelatedStub{Name: "attached"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&attached))
+	require.NoError(t, query.Query[builderAttachedFarRelatedStub]().Create(&attached))
 	lone := builderAttachedFarRelatedStub{Name: "lone"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&lone))
+	require.NoError(t, query.Query[builderAttachedFarRelatedStub]().Create(&lone))
 	for _, parent := range []builderAttachedParentStub{first, second} {
-		_, err := cloneRelationQuery(t, query).Exec(`insert into user_role (self_id, related_id) values (?, ?)`, parent.ID, attached.ID)
+		_, err := query.Exec(`insert into user_role (self_id, related_id) values (?, ?)`, parent.ID, attached.ID)
 		require.NoError(t, err)
 	}
 
@@ -2169,21 +2197,21 @@ func TestBuilder_WhereAttachedToCollection(t *testing.T) {
 	//   "eloquent_builder_test_model_parent_stubs"."id" in (3, 4))
 	model1 := builderAttachedParentStub{ID: 3, Name: "test3"}
 	model2 := builderAttachedParentStub{ID: 4, Name: "test4"}
-	built := cloneRelationQuery(t, query).Model(&builderAttachedFarRelatedStub{}).
+	built := query.Query[builderAttachedFarRelatedStub]().
 		WhereAttachedToCollection([]builderAttachedParentStub{model1, model2}, "Roles")
 	assert.Equal(t, `select * from "eloquent_builder_test_model_far_related_stubs" where exists (select * from "eloquent_builder_test_model_parent_stubs" inner join "user_role" on "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id" where "eloquent_builder_test_model_far_related_stubs"."id" = "user_role"."related_id" and "eloquent_builder_test_model_parent_stubs"."id" in (3, 4))`,
-		built.ToSql().Get(&builderAttachedFarRelatedStub{}))
+		built.ToSql().Get())
 
 	// The collection chain selects the far-related row attached to either parent, not the lone one.
-	var matched []builderAttachedFarRelatedStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAttachedFarRelatedStub{}).
-		WhereAttachedToCollection([]builderAttachedParentStub{first, second}, "Roles").Get(&matched))
+	matched, err := query.Query[builderAttachedFarRelatedStub]().
+		WhereAttachedToCollection([]builderAttachedParentStub{first, second}, "Roles").Get()
+	require.NoError(t, err)
 	require.Len(t, matched, 1)
 	assert.Equal(t, attached.ID, matched[0].ID)
 
-	var none []builderAttachedFarRelatedStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAttachedFarRelatedStub{}).
-		WhereAttachedToCollection([]builderAttachedParentStub{third}, "Roles").Get(&none))
+	none, err := query.Query[builderAttachedFarRelatedStub]().
+		WhereAttachedToCollection([]builderAttachedParentStub{third}, "Roles").Get()
+	require.NoError(t, err)
 	assert.Empty(t, none)
 }
 
@@ -2205,19 +2233,19 @@ func TestBuilder_OrWhereAttachedTo(t *testing.T) {
 	//   "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id" and
 	//   "eloquent_builder_test_model_far_related_stubs"."id" in (49))
 	related := builderAttachedFarRelatedStub{ID: 49, Name: "test"}
-	builtOr := cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).
+	builtOr := query.Query[builderAttachedParentStub]().
 		Where("name", "test").OrWhereAttachedTo(&related, "Roles")
 	assert.Equal(t, `select * from "eloquent_builder_test_model_parent_stubs" where "name" = ? or exists (select * from "eloquent_builder_test_model_far_related_stubs" inner join "user_role" on "eloquent_builder_test_model_far_related_stubs"."id" = "user_role"."related_id" where "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id" and "eloquent_builder_test_model_far_related_stubs"."id" in (49))`,
-		builtOr.ToSql().Get(&builderAttachedParentStub{}))
+		builtOr.ToSql().Get())
 
 	// The and form keeps its merge against an earlier where, the boolean whereAttachedTo defaults.
 	// Oracle: the same chain with whereAttachedTo compiles
 	//   select * from "eloquent_builder_test_model_parent_stubs" where "name" = ? and exists
 	//   (the same subquery, "...stubs"."id" in (49)).
-	builtAnd := cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).
+	builtAnd := query.Query[builderAttachedParentStub]().
 		Where("name", "test").WhereAttachedTo(&related, "Roles")
 	assert.Equal(t, `select * from "eloquent_builder_test_model_parent_stubs" where "name" = ? and exists (select * from "eloquent_builder_test_model_far_related_stubs" inner join "user_role" on "eloquent_builder_test_model_far_related_stubs"."id" = "user_role"."related_id" where "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id" and "eloquent_builder_test_model_far_related_stubs"."id" in (49))`,
-		builtAnd.ToSql().Get(&builderAttachedParentStub{}))
+		builtAnd.ToSql().Get())
 
 	// orWhereAttachedTo accepts a collection the way Laravel's forwards to whereAttachedTo: every
 	// model's key joins the in list.
@@ -2229,49 +2257,49 @@ func TestBuilder_OrWhereAttachedTo(t *testing.T) {
 	//   "eloquent_builder_test_model_parent_stubs"."id" in (3, 4))
 	model1 := builderAttachedParentStub{ID: 3, Name: "test3"}
 	model2 := builderAttachedParentStub{ID: 4, Name: "test4"}
-	builtCollection := cloneRelationQuery(t, query).Model(&builderAttachedFarRelatedStub{}).
+	builtCollection := query.Query[builderAttachedFarRelatedStub]().
 		Where("name", "test").OrWhereAttachedTo([]builderAttachedParentStub{model1, model2}, "Roles")
 	assert.Equal(t, `select * from "eloquent_builder_test_model_far_related_stubs" where "name" = ? or exists (select * from "eloquent_builder_test_model_parent_stubs" inner join "user_role" on "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id" where "eloquent_builder_test_model_far_related_stubs"."id" = "user_role"."related_id" and "eloquent_builder_test_model_parent_stubs"."id" in (3, 4))`,
-		builtCollection.ToSql().Get(&builderAttachedFarRelatedStub{}))
+		builtCollection.ToSql().Get())
 
 	// Behavior: a "test" row with no attachment, an "attached" row attached to the far-related
 	// row, and a "lone" row with neither. The or merge selects the name match and the attached
 	// row; the and merge selects only their intersection.
 	testRow := builderAttachedParentStub{Name: "test"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&testRow))
+	require.NoError(t, query.Query[builderAttachedParentStub]().Create(&testRow))
 	attachedRow := builderAttachedParentStub{Name: "attached"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&attachedRow))
+	require.NoError(t, query.Query[builderAttachedParentStub]().Create(&attachedRow))
 	loneRow := builderAttachedParentStub{Name: "lone"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&loneRow))
+	require.NoError(t, query.Query[builderAttachedParentStub]().Create(&loneRow))
 	farRelated := builderAttachedFarRelatedStub{Name: "far"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&farRelated))
-	_, err := cloneRelationQuery(t, query).Exec(`insert into user_role (self_id, related_id) values (?, ?)`, attachedRow.ID, farRelated.ID)
+	require.NoError(t, query.Query[builderAttachedFarRelatedStub]().Create(&farRelated))
+	_, err := query.Exec(`insert into user_role (self_id, related_id) values (?, ?)`, attachedRow.ID, farRelated.ID)
 	require.NoError(t, err)
 
-	var merged []builderAttachedParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).
-		Where("name", "test").OrWhereAttachedTo(&farRelated, "Roles").Get(&merged))
+	merged, err := query.Query[builderAttachedParentStub]().
+		Where("name", "test").OrWhereAttachedTo(&farRelated, "Roles").Get()
+	require.NoError(t, err)
 	require.Len(t, merged, 2)
 	assert.ElementsMatch(t, []uint64{testRow.ID, attachedRow.ID}, []uint64{merged[0].ID, merged[1].ID})
 
-	var intersect []builderAttachedParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).
-		Where("name", "attached").WhereAttachedTo(&farRelated, "Roles").Get(&intersect))
+	intersect, err := query.Query[builderAttachedParentStub]().
+		Where("name", "attached").WhereAttachedTo(&farRelated, "Roles").Get()
+	require.NoError(t, err)
 	require.Len(t, intersect, 1)
 	assert.Equal(t, attachedRow.ID, intersect[0].ID)
 
-	var none []builderAttachedParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAttachedParentStub{}).
-		Where("name", "test").WhereAttachedTo(&farRelated, "Roles").Get(&none))
+	none, err := query.Query[builderAttachedParentStub]().
+		Where("name", "test").WhereAttachedTo(&farRelated, "Roles").Get()
+	require.NoError(t, err)
 	assert.Empty(t, none)
 }
 
 func TestBuilder_DeleteOverride(t *testing.T) {
 	base := newRelationQuery(t)
-	ob := cloneRelationQuery(t, base).Table("users").Where("id", 1).(*databasegorm.OrmBuilder)
+	ob := cloneEngineQuery(t, base).Table("users").Where("id", 1).(*databasegorm.OrmBuilder)
 
-	var seen contractsorm.Query
-	ob.OnDelete(func(q contractsorm.Query) (*contractsdb.Result, error) {
+	var seen contractsorm.EngineQuery
+	ob.OnDelete(func(q contractsorm.EngineQuery) (*contractsdb.Result, error) {
 		seen = q
 		return &contractsdb.Result{RowsAffected: 42}, nil
 	})
@@ -2290,7 +2318,7 @@ func TestBuilder_WithCount(t *testing.T) {
 	// Laravel: withCount('foo') pins the correlated count sub-select aliased foo_count.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_count" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithCount("foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithCount("foo").ToSql().Get())
 }
 
 func TestBuilder_WithCountAndSelect(t *testing.T) {
@@ -2299,7 +2327,7 @@ func TestBuilder_WithCountAndSelect(t *testing.T) {
 	// Laravel: select('id')->withCount('foo') pins the count sub-select after the explicit column.
 	assert.Equal(t,
 		`select "id", (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_count" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Select("id").WithCount("foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Select("id").WithCount("foo").ToSql().Get())
 }
 
 func TestBuilder_WithCountSecondRelationWithClosure(t *testing.T) {
@@ -2307,12 +2335,12 @@ func TestBuilder_WithCountSecondRelationWithClosure(t *testing.T) {
 
 	// Laravel: withCount(['address', 'foo' => closure]) pins both sub-selects, the closure one
 	// carrying its where inside the subquery.
-	closure := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", false) }
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", false) }
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "address_count", (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "active" = ?) as "foo_count" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithCount("address", contractsorm.RelationCount{Name: "foo", Callback: closure}).
-			ToSql().Get(&builderAggregateParentStub{}))
+			ToSql().Get())
 }
 
 func TestBuilder_WithCountAndMergedWheres(t *testing.T) {
@@ -2320,12 +2348,12 @@ func TestBuilder_WithCountAndMergedWheres(t *testing.T) {
 
 	// Laravel: the relation's own where and the closure's where merge in the subquery - the
 	// closure's clauses bind first - with bindings ['qux', true].
-	closure := func(q contractsorm.Query) contractsorm.Query { return q.Where("bam", ">", "qux") }
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("bam", ">", "qux") }
 	assert.Equal(t,
 		`select "id", (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "bam" > ? and "active" = ?) as "active_foo_count" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Select("id").
+		query.Query[builderAggregateParentStub]().Select("id").
 			WithCount(contractsorm.RelationCount{Name: "activeFoo", Callback: closure}).
-			ToSql().Get(&builderAggregateParentStub{}))
+			ToSql().Get())
 }
 
 type builderAggregateScopedCountParentStub struct {
@@ -2342,8 +2370,8 @@ func (builderAggregateScopedCountParentStub) Relations() map[string]contractsorm
 		"foo": contractsorm.BelongsTo{
 			Related:    &builderAggregateCloseRelatedStub{},
 			ForeignKey: "foo_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("withCount", func(sq contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("withCount", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 					sq.(*databasegorm.OrmBuilder).GetQuery().AddSelect("id")
 					return sq
 				})
@@ -2359,7 +2387,7 @@ func TestBuilder_WithCountAndGlobalScope(t *testing.T) {
 	// count(*) select list of withCount(['foo']).
 	assert.Equal(t,
 		`select "id", (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_count" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateScopedCountParentStub{}).Select("id").WithCount("foo").ToSql().Get(&builderAggregateScopedCountParentStub{}))
+		query.Query[builderAggregateScopedCountParentStub]().Select("id").WithCount("foo").ToSql().Get())
 }
 
 func TestBuilder_WithMin(t *testing.T) {
@@ -2368,7 +2396,7 @@ func TestBuilder_WithMin(t *testing.T) {
 	// Laravel: withMin('foo', 'price') pins the min sub-select aliased foo_min_price.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select min("eloquent_builder_test_model_close_related_stubs"."price") from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_min_price" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithMin("foo", "price").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithMin("foo", "price").ToSql().Get())
 }
 
 func TestBuilder_WithMinExpression(t *testing.T) {
@@ -2378,7 +2406,7 @@ func TestBuilder_WithMinExpression(t *testing.T) {
 	// foo_min_price_discount.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select min(price - discount) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_min_price_discount" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithMin("foo", databasequery.Raw("price - discount")).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithMin("foo", databasequery.Raw("price - discount")).ToSql().Get())
 }
 
 func TestBuilder_WithMinOnBelongsToMany(t *testing.T) {
@@ -2387,7 +2415,7 @@ func TestBuilder_WithMinOnBelongsToMany(t *testing.T) {
 	// Laravel: withMin('roles', 'id') pins the min over the pivot join.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select min("eloquent_builder_test_model_far_related_stubs"."id") from "eloquent_builder_test_model_far_related_stubs" inner join "user_role" on "eloquent_builder_test_model_far_related_stubs"."id" = "user_role"."related_id" where "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id") as "roles_min_id" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithMin("roles", "id").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithMin("roles", "id").ToSql().Get())
 }
 
 func TestBuilder_WithMinOnSelfRelated(t *testing.T) {
@@ -2397,7 +2425,7 @@ func TestBuilder_WithMinOnSelfRelated(t *testing.T) {
 	// (laravel_reserved_N normalised to self_alias_hash).
 	assert.Equal(t,
 		`select "self_related_stubs".*, (select min("self_alias_hash"."created_at") from "self_related_stubs" as "self_alias_hash" where "self_related_stubs"."id" = "self_alias_hash"."parent_id") as "child_foos_min_created_at" from "self_related_stubs"`,
-		normalizeBuilderSelfAlias(cloneRelationQuery(t, query).Model(&builderSelfRow{}).WithMin("ChildFoos", "created_at").ToSql().Get(&builderSelfRow{})))
+		normalizeBuilderSelfAlias(query.Query[builderSelfRow]().WithMin("ChildFoos", "created_at").ToSql().Get()))
 }
 
 func TestBuilder_WithMax(t *testing.T) {
@@ -2406,7 +2434,7 @@ func TestBuilder_WithMax(t *testing.T) {
 	// Laravel: withMax('foo', 'price') pins the max sub-select aliased foo_max_price.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select max("eloquent_builder_test_model_close_related_stubs"."price") from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_max_price" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithMax("foo", "price").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithMax("foo", "price").ToSql().Get())
 }
 
 func TestBuilder_WithMaxExpression(t *testing.T) {
@@ -2415,7 +2443,7 @@ func TestBuilder_WithMaxExpression(t *testing.T) {
 	// Laravel: withMax with an Expression column pins max(price - discount).
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select max(price - discount) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_max_price_discount" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithMax("foo", databasequery.Raw("price - discount")).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithMax("foo", databasequery.Raw("price - discount")).ToSql().Get())
 }
 
 func TestBuilder_WithAvg(t *testing.T) {
@@ -2424,7 +2452,7 @@ func TestBuilder_WithAvg(t *testing.T) {
 	// Laravel: withAvg('foo', 'price') pins the avg sub-select aliased foo_avg_price.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select avg("eloquent_builder_test_model_close_related_stubs"."price") from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_avg_price" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithAvg("foo", "price").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithAvg("foo", "price").ToSql().Get())
 }
 
 func TestBuilder_WitAvgExpression(t *testing.T) {
@@ -2434,19 +2462,19 @@ func TestBuilder_WitAvgExpression(t *testing.T) {
 	// avg(price - discount).
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select avg(price - discount) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_avg_price_discount" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithAvg("foo", databasequery.Raw("price - discount")).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithAvg("foo", databasequery.Raw("price - discount")).ToSql().Get())
 }
 
 func TestBuilder_WithCountAndConstraintsAndHaving(t *testing.T) {
 	query := newRelationQuery(t)
 
 	// Laravel: where + scoped withCount + having('foo_count', ...) pin the having over the alias.
-	closure := func(q contractsorm.Query) contractsorm.Query { return q.Where("bam", ">", "qux") }
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("bam", ">", "qux") }
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "bam" > ?) as "foo_count" from "eloquent_builder_test_model_parent_stubs" where "bar" = ? having "foo_count" >= ?`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").
 			WithCount(contractsorm.RelationCount{Name: "foo", Callback: closure}).
-			Having("foo_count", ">=", 1).ToSql().Get(&builderAggregateParentStub{}))
+			Having("foo_count", ">=", 1).ToSql().Get())
 }
 
 func TestBuilder_WithCountAndRename(t *testing.T) {
@@ -2455,7 +2483,7 @@ func TestBuilder_WithCountAndRename(t *testing.T) {
 	// Laravel: withCount('foo as foo_bar') pins the sub-select aliased foo_bar.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_bar" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithCount("foo as foo_bar").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithCount("foo as foo_bar").ToSql().Get())
 }
 
 func TestBuilder_WithCountMultipleAndPartialRename(t *testing.T) {
@@ -2464,7 +2492,7 @@ func TestBuilder_WithCountMultipleAndPartialRename(t *testing.T) {
 	// Laravel: withCount(['foo as foo_bar', 'foo']) pins one renamed and one default alias.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_bar", (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_count" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithCount("foo as foo_bar", "foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithCount("foo as foo_bar", "foo").ToSql().Get())
 }
 
 func TestBuilder_WithAggregateAlias(t *testing.T) {
@@ -2474,9 +2502,9 @@ func TestBuilder_WithAggregateAlias(t *testing.T) {
 	// slugified alias foo_sum_timestampdiffsecond_created_at_updated_at.
 	assert.Equal(t,
 		"select \"eloquent_builder_test_model_parent_stubs\".*, (select sum(TIMESTAMPDIFF(SECOND, `created_at`, `updated_at`)) from \"eloquent_builder_test_model_close_related_stubs\" where \"eloquent_builder_test_model_parent_stubs\".\"foo_id\" = \"eloquent_builder_test_model_close_related_stubs\".\"id\") as \"foo_sum_timestampdiffsecond_created_at_updated_at\" from \"eloquent_builder_test_model_parent_stubs\"",
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithAggregate("foo", databasequery.Raw("TIMESTAMPDIFF(SECOND, `created_at`, `updated_at`)"), "sum").
-			ToSql().Get(&builderAggregateParentStub{}))
+			ToSql().Get())
 }
 
 type builderSelfConstrainedStub struct {
@@ -2493,7 +2521,7 @@ func (builderSelfConstrainedStub) Relations() map[string]contractsorm.Relation {
 			Related:    &builderSelfConstrainedStub{},
 			ForeignKey: "parent_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.Where("enum_value", "val")
 			},
 		},
@@ -2507,7 +2535,7 @@ func TestBuilder_WithAggregateAndSelfRelationConstrain(t *testing.T) {
 	// withCount('children') pins the aliased self-join count subquery with the relation's where.
 	assert.Equal(t,
 		`select "table".*, (select count(*) from "table" as "self_alias_hash" where "table"."id" = "self_alias_hash"."parent_id" and "enum_value" = ?) as "children_count" from "table"`,
-		normalizeBuilderSelfAlias(cloneRelationQuery(t, query).Model(&builderSelfConstrainedStub{}).WithCount("children").ToSql().Get(&builderSelfConstrainedStub{})))
+		normalizeBuilderSelfAlias(query.Query[builderSelfConstrainedStub]().WithCount("children").ToSql().Get()))
 }
 
 // --- withExists family ------------------------------------------------------------
@@ -2523,7 +2551,7 @@ func TestBuilder_WithExists(t *testing.T) {
 	// Laravel: withExists('foo') pins a bare exists(select * ...) aliased foo_exists.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_exists" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithExists("foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithExists("foo").ToSql().Get())
 }
 
 func TestBuilder_WithExistsAndSelect(t *testing.T) {
@@ -2532,7 +2560,7 @@ func TestBuilder_WithExistsAndSelect(t *testing.T) {
 	// Laravel: select('id')->withExists('foo') pins the exists column after the explicit column.
 	assert.Equal(t,
 		`select "id", exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_exists" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Select("id").WithExists("foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Select("id").WithExists("foo").ToSql().Get())
 }
 
 func TestBuilder_WithExistsAndMergedWheres(t *testing.T) {
@@ -2542,12 +2570,12 @@ func TestBuilder_WithExistsAndMergedWheres(t *testing.T) {
 	// where and the relation's own where (bindings ['qux', true]). The Go WithExists takes relation
 	// names only; withExists is withAggregate($relation, '*', 'exists'), and WithAggregate carries
 	// the closure.
-	closure := func(q contractsorm.Query) contractsorm.Query { return q.Where("bam", ">", "qux") }
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("bam", ">", "qux") }
 	assert.Equal(t,
 		`select "id", exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "bam" > ? and "active" = ?) as "active_foo_exists" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Select("id").
+		query.Query[builderAggregateParentStub]().Select("id").
 			WithAggregate("activeFoo", "*", "exists", closure).
-			ToSql().Get(&builderAggregateParentStub{}))
+			ToSql().Get())
 }
 
 type builderAggregateScopedExistsParentStub struct {
@@ -2564,8 +2592,8 @@ func (builderAggregateScopedExistsParentStub) Relations() map[string]contractsor
 		"foo": contractsorm.BelongsTo{
 			Related:    &builderAggregateCloseRelatedStub{},
 			ForeignKey: "foo_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("withExists", func(sq contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("withExists", func(sq contractsorm.EngineQuery) contractsorm.EngineQuery {
 					sq.(*databasegorm.OrmBuilder).GetQuery().AddSelect("id")
 					return sq
 				})
@@ -2581,7 +2609,7 @@ func TestBuilder_WithExistsAndGlobalScope(t *testing.T) {
 	// exists(select * ...) subquery of withExists(['foo']).
 	assert.Equal(t,
 		`select "id", exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_exists" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateScopedExistsParentStub{}).Select("id").WithExists("foo").ToSql().Get(&builderAggregateScopedExistsParentStub{}))
+		query.Query[builderAggregateScopedExistsParentStub]().Select("id").WithExists("foo").ToSql().Get())
 }
 
 func TestBuilder_WithExistsOnBelongsToMany(t *testing.T) {
@@ -2590,7 +2618,7 @@ func TestBuilder_WithExistsOnBelongsToMany(t *testing.T) {
 	// Laravel: withExists('roles') pins the exists over the pivot join aliased roles_exists.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, exists(select * from "eloquent_builder_test_model_far_related_stubs" inner join "user_role" on "eloquent_builder_test_model_far_related_stubs"."id" = "user_role"."related_id" where "eloquent_builder_test_model_parent_stubs"."id" = "user_role"."self_id") as "roles_exists" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithExists("roles").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithExists("roles").ToSql().Get())
 }
 
 func TestBuilder_WithExistsOnSelfRelated(t *testing.T) {
@@ -2599,7 +2627,7 @@ func TestBuilder_WithExistsOnSelfRelated(t *testing.T) {
 	// Laravel (normalised): the self-relation exists subquery pins the laravel_reserved_N alias.
 	assert.Equal(t,
 		`select "self_related_stubs".*, exists(select * from "self_related_stubs" as "self_alias_hash" where "self_related_stubs"."id" = "self_alias_hash"."parent_id") as "child_foos_exists" from "self_related_stubs"`,
-		normalizeBuilderSelfAlias(cloneRelationQuery(t, query).Model(&builderSelfRow{}).WithExists("ChildFoos").ToSql().Get(&builderSelfRow{})))
+		normalizeBuilderSelfAlias(query.Query[builderSelfRow]().WithExists("ChildFoos").ToSql().Get()))
 }
 
 func TestBuilder_WithExistsAndRename(t *testing.T) {
@@ -2608,7 +2636,7 @@ func TestBuilder_WithExistsAndRename(t *testing.T) {
 	// Laravel: withExists('foo as foo_bar') pins the exists aliased foo_bar.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_bar" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithExists("foo as foo_bar").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithExists("foo as foo_bar").ToSql().Get())
 }
 
 func TestBuilder_WithExistsMultipleAndPartialRename(t *testing.T) {
@@ -2617,7 +2645,7 @@ func TestBuilder_WithExistsMultipleAndPartialRename(t *testing.T) {
 	// Laravel: withExists(['foo as foo_bar', 'foo']) pins one renamed and one default alias.
 	assert.Equal(t,
 		`select "eloquent_builder_test_model_parent_stubs".*, exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_bar", exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_exists" from "eloquent_builder_test_model_parent_stubs"`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WithExists("foo as foo_bar", "foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WithExists("foo as foo_bar", "foo").ToSql().Get())
 }
 
 // --- has-with-constraints (having / join / selectSub) ----------------------------
@@ -2627,34 +2655,34 @@ func TestBuilder_HasWithConstraintsAndHavingInSubquery(t *testing.T) {
 
 	// Laravel: whereHas('foo', having) pins the having clause inside the exists subquery, with
 	// bindings ['baz', 'qux', 'quuux'] (oracle, sqlite).
-	closure := func(q contractsorm.Query) contractsorm.Query {
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Having("bam", ">", "qux")
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? and exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" having "bam" > ?) and "quux" = ?`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' and exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" having "bam" > 'qux') and "quux" = 'quuux'`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToRawSql().Get())
 
 	// Runtime check against real SQLite (SQLite requires GROUP BY alongside HAVING in a non-aggregate SELECT).
 	runRelationSchema(t, query,
 		`create table eloquent_builder_test_model_parent_stubs (id integer primary key autoincrement, bar text, foo_id integer, quux text)`,
 		`create table eloquent_builder_test_model_close_related_stubs (id integer primary key autoincrement, bam text)`)
-	_, err := cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_close_related_stubs (id, bam) values (1, 'zzz'), (2, 'aaa')`)
+	_, err := query.Exec(`insert into eloquent_builder_test_model_close_related_stubs (id, bam) values (1, 'zzz'), (2, 'aaa')`)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_parent_stubs (id, bar, foo_id, quux) values (1, 'baz', 1, 'quuux'), (2, 'baz', 2, 'quuux'), (3, 'nope', 1, 'quuux')`)
+	_, err = query.Exec(`insert into eloquent_builder_test_model_parent_stubs (id, bar, foo_id, quux) values (1, 'baz', 1, 'quuux'), (2, 'baz', 2, 'quuux'), (3, 'nope', 1, 'quuux')`)
 	require.NoError(t, err)
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+	rows, err := query.Query[builderAggregateParentStub]().
 		Where("bar", "baz").
-		WhereHas("foo", func(q contractsorm.Query) contractsorm.Query {
+		WhereHas("foo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.GroupBy("id").Having("bam", ">", "qux")
 		}).
 		Where("quux", "quuux").
 		OrderBy("id").
-		Get(&rows))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, builderAggregateParentIDs(rows))
 }
 
@@ -2664,15 +2692,15 @@ func TestBuilder_HasWithConstraintsWithOrWhereAndHavingInSubquery(t *testing.T) 
 	// Laravel: the callback's orWhere pair pins a parenthesised group and its having clause inside
 	// the exists subquery (oracle, sqlite; bindings ['larry', '90210', '90220', 'fooside dr', 29],
 	// inlined by the raw form below).
-	closure := func(q contractsorm.Query) contractsorm.Query {
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Where("zipcode", "90210").OrWhere("zipcode", "90220").Having("street", "=", "fooside dr")
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "name" = ? and exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and ("zipcode" = ? or "zipcode" = ?) having "street" = ?) and "age" = ?`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("name", "larry").WhereHas("address", closure).Where("age", 29).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("name", "larry").WhereHas("address", closure).Where("age", 29).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "name" = 'larry' and exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and ("zipcode" = '90210' or "zipcode" = '90220') having "street" = 'fooside dr') and "age" = 29`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("name", "larry").WhereHas("address", closure).Where("age", 29).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("name", "larry").WhereHas("address", closure).Where("age", 29).ToRawSql().Get())
 }
 
 type builderSubqueryFromParentStub struct {
@@ -2691,7 +2719,7 @@ func (builderSubqueryFromParentStub) Relations() map[string]contractsorm.Relatio
 		"addressAsExpression": contractsorm.BelongsTo{
 			Related:    &builderAggregateCloseRelatedStub{},
 			ForeignKey: "foo_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				ob := q.(*databasegorm.OrmBuilder)
 				sub := databasequery.NewBuilder(ob.GetQuery().Grammar()).From("eloquent_builder_test_model_close_related_stubs", "")
 				ob.GetQuery().FromSub(sub, "eloquent_builder_test_model_close_related_stubs")
@@ -2706,9 +2734,9 @@ func TestBuilder_HasWithConstraintsWithOrWhereAndSubqueryInRelationFromClause(t 
 
 	// Laravel: an address relation whose query sets fromSub(...) still compiles the standard
 	// correlated exists subquery with grouped orWhere, having, and exact binding order.
-	built := cloneRelationQuery(t, query).Model(&builderSubqueryFromParentStub{}).
+	built := cloneEngineQuery(t, query).Model(&builderSubqueryFromParentStub{}).
 		Where("name", "larry").
-		WhereHas("addressAsExpression", func(q contractsorm.Query) contractsorm.Query {
+		WhereHas("addressAsExpression", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Where("zipcode", "90210").OrWhere("zipcode", "90220").Having("street", "=", "fooside dr")
 		}).
 		Where("age", 29).(*databasegorm.OrmBuilder)
@@ -2724,42 +2752,42 @@ func TestBuilder_HasWithConstraintsAndJoinAndHavingInSubquery(t *testing.T) {
 
 	// Laravel: a join-with-on-closure inside the whereHas callback pins the join and having inside
 	// the exists subquery, bindings ['baz', 'quuuuuux', 'qux', 'quuux'] (oracle, sqlite).
-	closure := func(q contractsorm.Query) contractsorm.Query {
-		return q.Join("quuuux", func(j contractsorm.Query) contractsorm.Query {
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.Join("quuuux", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return j.Where("quuuuux", "=", "quuuuuux")
 		}).Having("bam", ">", "qux")
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? and exists (select * from "eloquent_builder_test_model_close_related_stubs" inner join "quuuux" on "quuuuux" = ? where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" having "bam" > ?) and "quux" = ?`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' and exists (select * from "eloquent_builder_test_model_close_related_stubs" inner join "quuuux" on "quuuuux" = 'quuuuuux' where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" having "bam" > 'qux') and "quux" = 'quuux'`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").WhereHas("foo", closure).Where("quux", "quuux").ToRawSql().Get())
 
 	// Runtime check against real SQLite: both the join ON predicate and the HAVING predicate filter rows.
 	runRelationSchema(t, query,
 		`create table eloquent_builder_test_model_parent_stubs (id integer primary key autoincrement, bar text, foo_id integer, quux text)`,
 		`create table eloquent_builder_test_model_close_related_stubs (id integer primary key autoincrement, bam text)`,
 		`create table quuuux (id integer primary key autoincrement, close_id integer, quuuuux text)`)
-	_, err := cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_close_related_stubs (id, bam) values (1, 'zzz'), (2, 'aaa'), (3, 'zzz')`)
+	_, err := query.Exec(`insert into eloquent_builder_test_model_close_related_stubs (id, bam) values (1, 'zzz'), (2, 'aaa'), (3, 'zzz')`)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(`insert into quuuux (id, close_id, quuuuux) values (1, 1, 'quuuuuux'), (2, 2, 'quuuuuux'), (3, 3, 'other')`)
+	_, err = query.Exec(`insert into quuuux (id, close_id, quuuuux) values (1, 1, 'quuuuuux'), (2, 2, 'quuuuuux'), (3, 3, 'other')`)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_parent_stubs (id, bar, foo_id, quux) values (1, 'baz', 1, 'quuux'), (2, 'baz', 2, 'quuux'), (3, 'baz', 3, 'quuux')`)
+	_, err = query.Exec(`insert into eloquent_builder_test_model_parent_stubs (id, bar, foo_id, quux) values (1, 'baz', 1, 'quuux'), (2, 'baz', 2, 'quuux'), (3, 'baz', 3, 'quuux')`)
 	require.NoError(t, err)
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+	rows, err := query.Query[builderAggregateParentStub]().
 		Where("bar", "baz").
-		WhereHas("foo", func(q contractsorm.Query) contractsorm.Query {
-			return q.Join("quuuux", func(j contractsorm.Query) contractsorm.Query {
+		WhereHas("foo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+			return q.Join("quuuux", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return j.WhereColumn("quuuux.close_id", "eloquent_builder_test_model_close_related_stubs.id").
 					Where("quuuuux", "=", "quuuuuux")
 			}).GroupBy("eloquent_builder_test_model_close_related_stubs.id").Having("bam", ">", "qux")
 		}).
 		Where("quux", "quuux").
 		OrderBy("id").
-		Get(&rows))
+		Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, builderAggregateParentIDs(rows))
 }
 
@@ -2768,15 +2796,15 @@ func TestBuilder_HasWithConstraintsAndHavingInSubqueryWithCount(t *testing.T) {
 
 	// Laravel: whereHas(..., '>=', 2) pins a count(*) subquery with its having clause compared
 	// against the literal 2, bindings ['baz', 'qux', 'quuux'] (oracle, sqlite).
-	closure := func(q contractsorm.Query) contractsorm.Query {
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Having("bam", ">", "qux")
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? and (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" having "bam" > ?) >= 2 and "quux" = ?`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").WhereHas("foo", closure, ">=", 2).Where("quux", "quuux").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").WhereHas("foo", closure, ">=", 2).Where("quux", "quuux").ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' and (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" having "bam" > 'qux') >= 2 and "quux" = 'quuux'`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").WhereHas("foo", closure, ">=", 2).Where("quux", "quuux").ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").WhereHas("foo", closure, ">=", 2).Where("quux", "quuux").ToRawSql().Get())
 
 	// Runtime check against real SQLite: count >= 2 compiles an aggregate count(*) subquery, which
 	// SQLite executes with HAVING directly. Seed roles (Many2Many) so parent 1 has 2 rows with
@@ -2785,16 +2813,16 @@ func TestBuilder_HasWithConstraintsAndHavingInSubqueryWithCount(t *testing.T) {
 		`create table eloquent_builder_test_model_parent_stubs (id integer primary key autoincrement, bar text, quux text)`,
 		`create table eloquent_builder_test_model_far_related_stubs (id integer primary key autoincrement, bam text)`,
 		`create table user_role (self_id integer, related_id integer)`)
-	_, err := cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_far_related_stubs (id, bam) values (1, 'zzz'), (2, 'zzz'), (3, 'aaa'), (4, 'aaa')`)
+	_, err := query.Exec(`insert into eloquent_builder_test_model_far_related_stubs (id, bam) values (1, 'zzz'), (2, 'zzz'), (3, 'aaa'), (4, 'aaa')`)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_parent_stubs (id, bar, quux) values (1, 'baz', 'quuux'), (2, 'baz', 'quuux'), (3, 'baz', 'quuux'), (4, 'nope', 'quuux')`)
+	_, err = query.Exec(`insert into eloquent_builder_test_model_parent_stubs (id, bar, quux) values (1, 'baz', 'quuux'), (2, 'baz', 'quuux'), (3, 'baz', 'quuux'), (4, 'nope', 'quuux')`)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(`insert into user_role (self_id, related_id) values (1, 1), (1, 2), (2, 1), (3, 3), (3, 4), (4, 1), (4, 2)`)
+	_, err = query.Exec(`insert into user_role (self_id, related_id) values (1, 1), (1, 2), (2, 1), (3, 3), (3, 4), (4, 1), (4, 2)`)
 	require.NoError(t, err)
 
-	var matched []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
-		Where("bar", "baz").WhereHas("roles", closure, ">=", 2).Where("quux", "quuux").OrderBy("id").Get(&matched))
+	matched, err := query.Query[builderAggregateParentStub]().
+		Where("bar", "baz").WhereHas("roles", closure, ">=", 2).Where("quux", "quuux").OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, builderAggregateParentIDs(matched))
 }
 
@@ -2804,27 +2832,27 @@ func TestBuilder_WithCountAndConstraintsWithBindingInSelectSub(t *testing.T) {
 	// Laravel: the scoped withCount closure builds a selectSub with a binding; withAggregate clamps
 	// the select back to count(*) and drops select bindings so the outer statement has bindings []
 	// (oracle, sqlite).
-	closure := func(q contractsorm.Query) contractsorm.Query {
-		sub := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bam", "=", 3).SelectRaw("count(0)")
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		sub := query.Query[builderAggregateParentStub]().Where("bam", "=", 3).SelectRaw("count(0)")
 		return q.SelectSub(sub, "bam_3_count")
 	}
 	want := `select "eloquent_builder_test_model_parent_stubs".*, (select count(*) from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_count" from "eloquent_builder_test_model_parent_stubs"`
 	assert.Equal(t, want,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithCount(contractsorm.RelationCount{Name: "foo", Callback: closure}).
-			ToSql().Get(&builderAggregateParentStub{}))
+			ToSql().Get())
 	assert.Equal(t, want,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithCount(contractsorm.RelationCount{Name: "foo", Callback: closure}).
-			ToRawSql().Get(&builderAggregateParentStub{}))
+			ToRawSql().Get())
 
 	// Chaining an outer where proves the dropped selectSub binding (3) did not leak into outer bindings.
 	assert.Equal(t,
 		want+` where "bar" = 'baz'`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithCount(contractsorm.RelationCount{Name: "foo", Callback: closure}).
 			Where("bar", "baz").
-			ToRawSql().Get(&builderAggregateParentStub{}))
+			ToRawSql().Get())
 }
 
 func TestBuilder_WithExistsAndConstraintsWithBindingInSelectSub(t *testing.T) {
@@ -2834,27 +2862,27 @@ func TestBuilder_WithExistsAndConstraintsWithBindingInSelectSub(t *testing.T) {
 	// the select back to exists(select * ...) and drops select bindings so outer bindings stay []
 	// (oracle, sqlite). Go's WithExists takes relation names only, so scoped withExists routes
 	// through WithAggregate(relation, "*", "exists", closure).
-	closure := func(q contractsorm.Query) contractsorm.Query {
-		sub := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bam", "=", 3).SelectRaw("count(0)")
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		sub := query.Query[builderAggregateParentStub]().Where("bam", "=", 3).SelectRaw("count(0)")
 		return q.SelectSub(sub, "bam_3_count")
 	}
 	want := `select "eloquent_builder_test_model_parent_stubs".*, exists(select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id") as "foo_exists" from "eloquent_builder_test_model_parent_stubs"`
 	assert.Equal(t, want,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithAggregate("foo", "*", "exists", closure).
-			ToSql().Get(&builderAggregateParentStub{}))
+			ToSql().Get())
 	assert.Equal(t, want,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithAggregate("foo", "*", "exists", closure).
-			ToRawSql().Get(&builderAggregateParentStub{}))
+			ToRawSql().Get())
 
 	// Chaining an outer where proves the dropped selectSub binding (3) did not leak into outer bindings.
 	assert.Equal(t,
 		want+` where "bar" = 'baz'`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+		query.Query[builderAggregateParentStub]().
 			WithAggregate("foo", "*", "exists", closure).
 			Where("bar", "baz").
-			ToRawSql().Get(&builderAggregateParentStub{}))
+			ToRawSql().Get())
 }
 
 // --- nested has ------------------------------------------------------------------
@@ -2875,12 +2903,12 @@ func TestBuilder_HasNestedWithConstraints(t *testing.T) {
 	// Laravel: whereHas('foo', q => q.whereHas('bar', constraint)) must compile to the same SQL as
 	// the dotted whereHas('foo.bar', constraint) (oracle N1).
 	want := `select * from "eloquent_builder_test_model_parent_stubs" where ` + builderNestedFooExists + builderNestedBarExists + ` and "baz" = ?))`
-	constraint := func(q contractsorm.Query) contractsorm.Query { return q.Where("baz", "bam") }
+	constraint := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("baz", "bam") }
 
-	nested := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereHas("foo", func(q contractsorm.Query) contractsorm.Query {
+	nested := query.Query[builderAggregateParentStub]().WhereHas("foo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WhereHas("bar", constraint)
-	}).ToSql().Get(&builderAggregateParentStub{})
-	dotted := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereHas("foo.bar", constraint).ToSql().Get(&builderAggregateParentStub{})
+	}).ToSql().Get()
+	dotted := query.Query[builderAggregateParentStub]().WhereHas("foo.bar", constraint).ToSql().Get()
 
 	assert.Equal(t, want, nested)
 	assert.Equal(t, nested, dotted)
@@ -2893,10 +2921,10 @@ func TestBuilder_HasNested(t *testing.T) {
 	// has('foo.bar') (oracle N2).
 	want := `select * from "eloquent_builder_test_model_parent_stubs" where ` + builderNestedFooExists + builderNestedBarExists + `))`
 
-	nested := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereHas("foo", func(q contractsorm.Query) contractsorm.Query {
+	nested := query.Query[builderAggregateParentStub]().WhereHas("foo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("bar")
-	}).ToSql().Get(&builderAggregateParentStub{})
-	dotted := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Has("foo.bar").ToSql().Get(&builderAggregateParentStub{})
+	}).ToSql().Get()
+	dotted := query.Query[builderAggregateParentStub]().Has("foo.bar").ToSql().Get()
 
 	assert.Equal(t, want, nested)
 	assert.Equal(t, nested, dotted)
@@ -2920,35 +2948,35 @@ func TestBuilder_HasNestedWithMorphTo(t *testing.T) {
 
 	farType, otherType := "far", "other_far"
 	id1, id2 := uint64(1), uint64(2)
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &farType, MorphID: &id1}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &otherType, MorphID: &id2}))
+	require.NoError(t, query.Query[builderAggregateParentStub]().Create(&builderAggregateParentStub{MorphType: &farType, MorphID: &id1}))
+	require.NoError(t, query.Query[builderAggregateParentStub]().Create(&builderAggregateParentStub{MorphType: &otherType, MorphID: &id2}))
 
 	// Laravel: has('morph.baz') resolves the morph types from the parent table and produces the
 	// same SQL as orWhereHasMorph for each type (modulo outer parenthesis grouping).
-	expected := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
-		OrWhereHasMorph("morph", []any{&builderAggregateFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+	expected := query.Query[builderAggregateParentStub]().
+		OrWhereHasMorph("morph", []any{&builderAggregateFarRelatedStub{}}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Has("baz")
 		}).
-		OrWhereHasMorph("morph", []any{&builderAggregateOtherFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+		OrWhereHasMorph("morph", []any{&builderAggregateOtherFarRelatedStub{}}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Has("baz")
 		}).
-		ToSql().Get(&builderAggregateParentStub{})
+		ToSql().Get()
 	expected = strings.ReplaceAll(expected, ")))) or ((", "))) or (")
 
-	actual := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+	actual := query.Query[builderAggregateParentStub]().
 		Has("morph.baz").
-		ToSql().Get(&builderAggregateParentStub{})
+		ToSql().Get()
 
 	assert.Equal(t, expected, actual)
 
 	// Live execution: seed a close row referenced only by far #1, and confirm Has("morph.baz")
 	// returns only the matching parent row.
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateCloseRelatedStub{ID: 10}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateFarRelatedStub{ID: 1, BazID: 10}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateOtherFarRelatedStub{ID: 2, BazID: 999}))
+	require.NoError(t, query.Query[builderAggregateCloseRelatedStub]().Create(&builderAggregateCloseRelatedStub{ID: 10}))
+	require.NoError(t, query.Query[builderAggregateFarRelatedStub]().Create(&builderAggregateFarRelatedStub{ID: 1, BazID: 10}))
+	require.NoError(t, query.Query[builderAggregateOtherFarRelatedStub]().Create(&builderAggregateOtherFarRelatedStub{ID: 2, BazID: 999}))
 
-	var matched []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Has("morph.baz").Get(&matched))
+	matched, err := query.Query[builderAggregateParentStub]().Has("morph.baz").Get()
+	require.NoError(t, err)
 	require.Len(t, matched, 1)
 	require.NotNil(t, matched[0].MorphType)
 	assert.Equal(t, "far", *matched[0].MorphType)
@@ -2972,36 +3000,36 @@ func TestBuilder_HasNestedWithMorphToAndMultipleSubRelations(t *testing.T) {
 
 	farType, otherType := "far", "other_far"
 	id1, id2 := uint64(1), uint64(2)
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &farType, MorphID: &id1}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateParentStub{MorphType: &otherType, MorphID: &id2}))
+	require.NoError(t, query.Query[builderAggregateParentStub]().Create(&builderAggregateParentStub{MorphType: &farType, MorphID: &id1}))
+	require.NoError(t, query.Query[builderAggregateParentStub]().Create(&builderAggregateParentStub{MorphType: &otherType, MorphID: &id2}))
 
 	// Laravel: has('morph.baz.bam') resolves the morph types and chains baz.bam inside each branch.
-	expected := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
-		OrWhereHasMorph("morph", []any{&builderAggregateFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+	expected := query.Query[builderAggregateParentStub]().
+		OrWhereHasMorph("morph", []any{&builderAggregateFarRelatedStub{}}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Has("baz.bam")
 		}).
-		OrWhereHasMorph("morph", []any{&builderAggregateOtherFarRelatedStub{}}, func(q contractsorm.Query) contractsorm.Query {
+		OrWhereHasMorph("morph", []any{&builderAggregateOtherFarRelatedStub{}}, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.Has("baz.bam")
 		}).
-		ToSql().Get(&builderAggregateParentStub{})
+		ToSql().Get()
 	expected = strings.ReplaceAll(expected, ")))) or ((", "))) or (")
 
-	actual := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
+	actual := query.Query[builderAggregateParentStub]().
 		Has("morph.baz.bam").
-		ToSql().Get(&builderAggregateParentStub{})
+		ToSql().Get()
 
 	assert.Equal(t, expected, actual)
 
 	// Live execution: close #10 has a bam child, close #20 does not.
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateCloseRelatedStub{ID: 10}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateCloseRelatedStub{ID: 20}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateFarRelatedStub{ID: 1, BazID: 10}))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderAggregateOtherFarRelatedStub{ID: 2, BazID: 20}))
-	_, err := cloneRelationQuery(t, query).Exec(`insert into eloquent_builder_test_model_other_far_related_stubs (id, baz_id, eloquent_builder_test_model_close_related_stub_id) values (3, 0, 10)`)
+	require.NoError(t, query.Query[builderAggregateCloseRelatedStub]().Create(&builderAggregateCloseRelatedStub{ID: 10}))
+	require.NoError(t, query.Query[builderAggregateCloseRelatedStub]().Create(&builderAggregateCloseRelatedStub{ID: 20}))
+	require.NoError(t, query.Query[builderAggregateFarRelatedStub]().Create(&builderAggregateFarRelatedStub{ID: 1, BazID: 10}))
+	require.NoError(t, query.Query[builderAggregateOtherFarRelatedStub]().Create(&builderAggregateOtherFarRelatedStub{ID: 2, BazID: 20}))
+	_, err := query.Exec(`insert into eloquent_builder_test_model_other_far_related_stubs (id, baz_id, eloquent_builder_test_model_close_related_stub_id) values (3, 0, 10)`)
 	require.NoError(t, err)
 
-	var matched []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Has("morph.baz.bam").Get(&matched))
+	matched, err := query.Query[builderAggregateParentStub]().Has("morph.baz.bam").Get()
+	require.NoError(t, err)
 	require.Len(t, matched, 1)
 	require.NotNil(t, matched[0].MorphType)
 	assert.Equal(t, "far", *matched[0].MorphType)
@@ -3015,11 +3043,11 @@ func TestBuilder_OrHasNested(t *testing.T) {
 	branch := builderNestedFooExists + builderNestedBarExists + `))`
 	want := `select * from "eloquent_builder_test_model_parent_stubs" where ` + branch + ` or ` + branch
 
-	nested := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).
-		WhereHas("foo", func(q contractsorm.Query) contractsorm.Query { return q.Has("bar") }).
-		OrWhereHas("foo", func(q contractsorm.Query) contractsorm.Query { return q.Has("baz") }).
-		ToSql().Get(&builderAggregateParentStub{})
-	dotted := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Has("foo.bar").OrHas("foo.baz").ToSql().Get(&builderAggregateParentStub{})
+	nested := query.Query[builderAggregateParentStub]().
+		WhereHas("foo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Has("bar") }).
+		OrWhereHas("foo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Has("baz") }).
+		ToSql().Get()
+	dotted := query.Query[builderAggregateParentStub]().Has("foo.bar").OrHas("foo.baz").ToSql().Get()
 
 	assert.Equal(t, want, nested)
 	assert.Equal(t, nested, dotted)
@@ -3033,10 +3061,10 @@ func TestBuilder_SelfHasNested(t *testing.T) {
 	// inner exists correlates to the alias and does not alias the table again.
 	want := `select * from "self_related_stubs" where exists (select * from "self_related_stubs" as "self_alias_hash" where "self_alias_hash"."id" = "self_related_stubs"."parent_id" and exists (select * from "self_related_stubs" where "self_alias_hash"."id" = "self_related_stubs"."parent_id"))`
 
-	nested := normalizeBuilderSelfAlias(cloneRelationQuery(t, query).Model(&builderSelfRow{}).WhereHas("ParentFoo", func(q contractsorm.Query) contractsorm.Query {
+	nested := normalizeBuilderSelfAlias(query.Query[builderSelfRow]().WhereHas("ParentFoo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("ChildFoo")
-	}).ToSql().Get(&builderSelfRow{}))
-	dotted := normalizeBuilderSelfAlias(cloneRelationQuery(t, query).Model(&builderSelfRow{}).Has("ParentFoo.ChildFoo").ToSql().Get(&builderSelfRow{}))
+	}).ToSql().Get())
+	dotted := normalizeBuilderSelfAlias(query.Query[builderSelfRow]().Has("ParentFoo.ChildFoo").ToSql().Get())
 
 	assert.Equal(t, want, nested)
 	assert.Equal(t, nested, dotted)
@@ -3051,7 +3079,7 @@ func TestBuilder_SelfHasNested(t *testing.T) {
 func TestBuilder_SelfHasNestedReadsTheParentsChildren(t *testing.T) {
 	query := newRelationQuery(t)
 	runRelationSchema(t, query, `create table self_related_stubs (id integer primary key autoincrement, parent_id integer)`)
-	_, err := cloneRelationQuery(t, query).Exec(`insert into self_related_stubs (id, parent_id) values (1, null), (2, 1), (3, 2), (4, null)`)
+	_, err := query.Exec(`insert into self_related_stubs (id, parent_id) values (1, null), (2, 1), (3, 2), (4, null)`)
 	require.NoError(t, err)
 
 	ids := func(rows []builderSelfRow) []uint64 {
@@ -3062,16 +3090,16 @@ func TestBuilder_SelfHasNestedReadsTheParentsChildren(t *testing.T) {
 		return out
 	}
 
-	var rows []builderSelfRow
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderSelfRow{}).WhereHas("ParentFoo", func(q contractsorm.Query) contractsorm.Query {
+	rows, err := query.Query[builderSelfRow]().WhereHas("ParentFoo", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("ChildFoo")
-	}).Order("id").Get(&rows))
+	}).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2, 3}, ids(rows))
 
-	rows = nil
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderSelfRow{}).WhereHas("ChildFoos", func(q contractsorm.Query) contractsorm.Query {
+	rows, err = query.Query[builderSelfRow]().WhereHas("ChildFoos", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.Has("ChildFoos")
-	}).Order("id").Get(&rows))
+	}).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, ids(rows))
 }
 
@@ -3080,7 +3108,7 @@ func TestBuilder_SelfHasNestedUsesAlias(t *testing.T) {
 	// ("self_alias_hash"."id" = "self_related_stubs"."parent_id").
 	query := newRelationQuery(t)
 
-	sql := normalizeBuilderSelfAlias(cloneRelationQuery(t, query).Model(&builderSelfRow{}).Has("ParentFoo.ChildFoo").ToSql().Get(&builderSelfRow{}))
+	sql := normalizeBuilderSelfAlias(query.Query[builderSelfRow]().Has("ParentFoo.ChildFoo").ToSql().Get())
 
 	assert.Contains(t, sql, `"self_alias_hash"."id" = "self_related_stubs"."parent_id"`)
 }
@@ -3093,7 +3121,7 @@ func TestBuilder_DoesntHave(t *testing.T) {
 	// Laravel: doesntHave('foo') pins the not-exists subquery (oracle, sqlite).
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id")`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).DoesntHave("foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().DoesntHave("foo").ToSql().Get())
 }
 
 func TestBuilder_DoesntHaveNested(t *testing.T) {
@@ -3102,7 +3130,7 @@ func TestBuilder_DoesntHaveNested(t *testing.T) {
 	// Laravel: doesntHave('foo.bar') pins nested not-exists/and-exists subqueries (oracle, sqlite).
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and exists (select * from "eloquent_builder_test_model_far_related_stubs" where "eloquent_builder_test_model_close_related_stubs"."id" = "eloquent_builder_test_model_far_related_stubs"."eloquent_builder_test_model_close_related_stub_id"))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).DoesntHave("foo.bar").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().DoesntHave("foo.bar").ToSql().Get())
 }
 
 func TestBuilder_OrDoesntHave(t *testing.T) {
@@ -3112,10 +3140,10 @@ func TestBuilder_OrDoesntHave(t *testing.T) {
 	// binding ['baz'] (toRawSql inlines it).
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id")`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrDoesntHave("foo").ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrDoesntHave("foo").ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id")`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrDoesntHave("foo").ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrDoesntHave("foo").ToRawSql().Get())
 }
 
 func TestBuilder_WhereDoesntHave(t *testing.T) {
@@ -3123,13 +3151,13 @@ func TestBuilder_WhereDoesntHave(t *testing.T) {
 
 	// Laravel: whereDoesntHave('foo', closure) pins the closure's where inside the not-exists
 	// (binding ['baz'], inlined by toRawSql).
-	closure := func(q contractsorm.Query) contractsorm.Query { return q.Where("bar", "baz") }
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("bar", "baz") }
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "bar" = ?)`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereDoesntHave("foo", closure).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereDoesntHave("foo", closure).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "bar" = 'baz')`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereDoesntHave("foo", closure).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereDoesntHave("foo", closure).ToRawSql().Get())
 }
 
 func TestBuilder_OrWhereDoesntHave(t *testing.T) {
@@ -3137,13 +3165,13 @@ func TestBuilder_OrWhereDoesntHave(t *testing.T) {
 
 	// Laravel: where('bar', 'baz')->orWhereDoesntHave('foo', closure) pins the or-not-exists with
 	// the where (bindings ['baz', 'quux'], inlined by toRawSql).
-	closure := func(q contractsorm.Query) contractsorm.Query { return q.Where("qux", "quux") }
+	closure := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("qux", "quux") }
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "qux" = ?)`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereDoesntHave("foo", closure).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereDoesntHave("foo", closure).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not exists (select * from "eloquent_builder_test_model_close_related_stubs" where "eloquent_builder_test_model_parent_stubs"."foo_id" = "eloquent_builder_test_model_close_related_stubs"."id" and "qux" = 'quux')`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereDoesntHave("foo", closure).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereDoesntHave("foo", closure).ToRawSql().Get())
 }
 
 // --- ports: whereMorphedTo family ------------------------------------------------
@@ -3162,13 +3190,13 @@ func TestBuilder_WhereMorphedTo(t *testing.T) {
 	related := &builderAggregateCloseRelatedStub{ID: 1}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where (("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where (("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3180,13 +3208,13 @@ func TestBuilder_WhereMorphedToCollection(t *testing.T) {
 	related := []*builderAggregateCloseRelatedStub{{ID: 1}, {ID: 2}}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where (("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where (("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3203,13 +3231,13 @@ func TestBuilder_WhereMorphedToCollectionWithDifferentModels(t *testing.T) {
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where (("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where (("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 3, 4, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3220,12 +3248,12 @@ func TestBuilder_WhereMorphedToNull(t *testing.T) {
 	// Laravel: whereMorphedTo('morph', null) pins morph_type is null and selects ONLY null-morph rows.
 	want := `select * from "eloquent_builder_test_model_parent_stubs" where "eloquent_builder_test_model_parent_stubs"."morph_type" is null`
 	assert.Equal(t, want,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", nil).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", nil).ToSql().Get())
 	assert.Equal(t, want,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", nil).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", nil).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", nil).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", nil).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{6}, builderAggregateParentIDs(rows))
 }
 
@@ -3238,14 +3266,14 @@ func TestBuilder_WhereNotMorphedTo(t *testing.T) {
 	related := &builderAggregateCloseRelatedStub{ID: 1}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToRawSql().Get())
 
 	// Excludes rows 1 and 7 (close, 1) while preserving row 6 (morph_type IS NULL).
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2, 3, 4, 5, 6}, builderAggregateParentIDs(rows))
 }
 
@@ -3257,13 +3285,13 @@ func TestBuilder_WhereNotMorphedToCollection(t *testing.T) {
 	related := []*builderAggregateCloseRelatedStub{{ID: 1}, {ID: 2}}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{3, 4, 5, 6}, builderAggregateParentIDs(rows))
 }
 
@@ -3279,13 +3307,13 @@ func TestBuilder_WhereNotMorphedToCollectionWithDifferentModels(t *testing.T) {
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2, 5, 6}, builderAggregateParentIDs(rows))
 }
 
@@ -3297,13 +3325,13 @@ func TestBuilder_OrWhereMorphedTo(t *testing.T) {
 	related := &builderAggregateCloseRelatedStub{ID: 1}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or (("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or (("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", related).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 5, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3314,10 +3342,10 @@ func TestBuilder_OrWhereMorphedToCollection(t *testing.T) {
 	related := []*builderAggregateCloseRelatedStub{{ID: 1}, {ID: 2}}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or (("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or (("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", related).ToRawSql().Get())
 }
 
 func TestBuilder_OrWhereMorphedToCollectionWithDifferentModels(t *testing.T) {
@@ -3331,10 +3359,10 @@ func TestBuilder_OrWhereMorphedToCollectionWithDifferentModels(t *testing.T) {
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or (("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" = ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or (("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", related).ToRawSql().Get())
 }
 
 func TestBuilder_OrWhereMorphedToNull(t *testing.T) {
@@ -3344,13 +3372,13 @@ func TestBuilder_OrWhereMorphedToNull(t *testing.T) {
 	// Laravel: the or-form with null pins `or morph_type is null`.
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or "eloquent_builder_test_model_parent_stubs"."morph_type" is null`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", nil).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", nil).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or "eloquent_builder_test_model_parent_stubs"."morph_type" is null`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", nil).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", nil).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", nil).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", nil).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{5, 6, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3362,14 +3390,14 @@ func TestBuilder_OrWhereNotMorphedTo(t *testing.T) {
 	related := &builderAggregateCloseRelatedStub{ID: 1}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get())
 
 	// Row 1 (other, close, 1) is excluded; row 7 (baz, close, 1) matches bar='baz'; row 6 (NULL) is preserved.
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2, 3, 4, 5, 6, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3380,10 +3408,10 @@ func TestBuilder_OrWhereNotMorphedToCollection(t *testing.T) {
 	related := []*builderAggregateCloseRelatedStub{{ID: 1}, {ID: 2}}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get())
 }
 
 func TestBuilder_OrWhereNotMorphedToCollectionWithDifferentModels(t *testing.T) {
@@ -3397,10 +3425,10 @@ func TestBuilder_OrWhereNotMorphedToCollectionWithDifferentModels(t *testing.T) 
 	}
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?, ?)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1, 3)) or ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_far_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (2)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", related).ToRawSql().Get())
 }
 
 func TestBuilder_WhereMorphedToClass(t *testing.T) {
@@ -3411,13 +3439,13 @@ func TestBuilder_WhereMorphedToClass(t *testing.T) {
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "eloquent_builder_test_model_parent_stubs"."morph_type" = ?`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", target).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs'`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", target).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", target).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", target).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2, 3, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3429,13 +3457,13 @@ func TestBuilder_WhereNotMorphedToClass(t *testing.T) {
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is ?)`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", target).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs')`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", target).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", target).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{4, 5, 6}, builderAggregateParentIDs(rows))
 }
 
@@ -3447,13 +3475,13 @@ func TestBuilder_OrWhereMorphedToClass(t *testing.T) {
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or "eloquent_builder_test_model_parent_stubs"."morph_type" = ?`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", target).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or "eloquent_builder_test_model_parent_stubs"."morph_type" = 'eloquent_builder_test_model_close_related_stubs'`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", target).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereMorphedTo("morph", target).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereMorphedTo("morph", target).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1, 2, 3, 5, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3465,13 +3493,13 @@ func TestBuilder_OrWhereNotMorphedToClass(t *testing.T) {
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = ? or not ("eloquent_builder_test_model_parent_stubs"."morph_type" is ?)`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", target).ToSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where "bar" = 'baz' or not ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs')`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", target).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).Where("bar", "baz").OrWhereNotMorphedTo("morph", target).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().Where("bar", "baz").OrWhereNotMorphedTo("morph", target).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{4, 5, 6, 7}, builderAggregateParentIDs(rows))
 }
 
@@ -3482,17 +3510,17 @@ func TestBuilder_WhereNotMorphedToWithSQLite(t *testing.T) {
 	// Laravel v12.55.1: on sqlite the negated model form must not emit `<=>` and instead pins the null-safe
 	// `not ((morph_type is ? and morph_id in (?)))`.
 	related := &builderAggregateCloseRelatedStub{ID: 1}
-	sql := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToSql().Get(&builderAggregateParentStub{})
+	sql := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToSql().Get()
 	assert.NotContains(t, sql, "<=>")
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is ? and "eloquent_builder_test_model_parent_stubs"."morph_id" in (?)))`,
 		sql)
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not (("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", related).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", related).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{2, 3, 4, 5, 6}, builderAggregateParentIDs(rows))
 }
 
@@ -3502,17 +3530,17 @@ func TestBuilder_WhereNotMorphedToClassWithSQLite(t *testing.T) {
 
 	// Laravel v12.55.1: on sqlite the negated class-string form must not emit `<=>` and pins `not (morph_type is ?)`.
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
-	sql := cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{})
+	sql := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", target).ToSql().Get()
 	assert.NotContains(t, sql, "<=>")
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is ?)`,
 		sql)
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where not ("eloquent_builder_test_model_parent_stubs"."morph_type" is 'eloquent_builder_test_model_close_related_stubs')`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", target).ToRawSql().Get())
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereNotMorphedTo("morph", target).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereNotMorphedTo("morph", target).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{4, 5, 6}, builderAggregateParentIDs(rows))
 }
 
@@ -3531,24 +3559,24 @@ func TestBuilder_WhereMorphedToAlias(t *testing.T) {
 
 	target := reflect.TypeOf(&builderAggregateCloseRelatedStub{})
 	assert.Equal(t, wantSQL,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", target).ToSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", target).ToSql().Get())
 	assert.Equal(t, wantRaw,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", target).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", target).ToRawSql().Get())
 	assert.Equal(t, wantRaw,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", "eloquent_builder_test_model_close_related_stubs").ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", "eloquent_builder_test_model_close_related_stubs").ToRawSql().Get())
 	assert.Equal(t,
 		`select * from "eloquent_builder_test_model_parent_stubs" where (("eloquent_builder_test_model_parent_stubs"."morph_type" = 'alias' and "eloquent_builder_test_model_parent_stubs"."morph_id" in (1)))`,
-		cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", &builderAggregateCloseRelatedStub{ID: 1}).ToRawSql().Get(&builderAggregateParentStub{}))
+		query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", &builderAggregateCloseRelatedStub{ID: 1}).ToRawSql().Get())
 
 	// Runtime check against real SQLite: selects only rows stored under the registered alias.
 	runRelationSchema(t, query,
 		`create table eloquent_builder_test_model_parent_stubs (id integer primary key autoincrement, morph_type text, morph_id integer)`)
-	_, err := cloneRelationQuery(t, query).Exec(
+	_, err := query.Exec(
 		`insert into eloquent_builder_test_model_parent_stubs (id, morph_type, morph_id) values (1, 'alias', 1), (2, 'eloquent_builder_test_model_close_related_stubs', 1), (3, null, null)`)
 	require.NoError(t, err)
 
-	var rows []builderAggregateParentStub
-	require.NoError(t, cloneRelationQuery(t, query).Model(&builderAggregateParentStub{}).WhereMorphedTo("morph", target).OrderBy("id").Get(&rows))
+	rows, err := query.Query[builderAggregateParentStub]().WhereMorphedTo("morph", target).OrderBy("id").Get()
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{1}, builderAggregateParentIDs(rows))
 }
 
@@ -3561,30 +3589,29 @@ func TestBuilder_WhereIn(t *testing.T) {
 	// Laravel: whereIn('foo', $model->newQuery()->select('id')) on an outer query whose global
 	// scopes are removed pins `select * from "table" where "foo" in (select "id" from "table" where
 	// "table"."deleted_at" is null)` with empty bindings (oracle-measured).
-	sub := cloneRelationQuery(t, query).Model(&builderStubNested{}).Select("id")
-	built := cloneRelationQuery(t, query).Model(&builderStubNested{}).
+	sub := query.Query[builderStubNested]().Select("id")
+	built := query.Query[builderStubNested]().
 		WithTrashed().
 		WhereIn("foo", sub)
 
-	var rows []builderStubNested
 	expectedSQL := `select * from "table" where "foo" in (select "id" from "table" where "table"."deleted_at" is null)`
-	assert.Equal(t, expectedSQL, built.ToSql().Get(&rows))
-	assert.Equal(t, expectedSQL, built.ToRawSql().Get(&rows))
+	assert.Equal(t, expectedSQL, built.ToSql().Get())
+	assert.Equal(t, expectedSQL, built.ToRawSql().Get())
 
 	// Execute against real SQLite: row 1 (live, foo=1) and row 2 (soft-deleted, foo=1) both match
 	// because outer dropped SoftDeletingScope while inner selects only live ids; row 3 (live, foo=2)
 	// does not match because id 2 is soft-deleted.
 	live := &builderStubNested{Foo: "1"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(live))
+	require.NoError(t, query.Query[builderStubNested]().Create(live))
 	trashed := &builderStubNested{Foo: "1"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(trashed))
-	_, err := cloneRelationQuery(t, query).Delete(trashed)
+	require.NoError(t, query.Query[builderStubNested]().Create(trashed))
+	_, err := query.Query[builderStubNested]().Delete(trashed)
 	require.NoError(t, err)
 	pointingToTrashed := &builderStubNested{Foo: "2"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(pointingToTrashed))
+	require.NoError(t, query.Query[builderStubNested]().Create(pointingToTrashed))
 
-	var matchedIDs []uint64
-	require.NoError(t, built.OrderBy("id").Pluck("id", &matchedIDs))
+	matchedIDs, err := built.OrderBy("id").PluckValues[uint64]("id")
+	require.NoError(t, err)
 	assert.Equal(t, []uint64{live.ID, trashed.ID}, matchedIDs)
 }
 
@@ -3593,14 +3620,14 @@ func TestBuilder_WhereIn(t *testing.T) {
 func TestBuilder_TouchWithoutUpdatedAtColumn(t *testing.T) {
 	query := newRelationQuery(t)
 	runRelationSchema(t, query, `create table "table" (id integer primary key autoincrement, foo text)`)
-	require.NoError(t, cloneRelationQuery(t, query).Create(&builderStubNoTimestamp{Foo: "bar"}))
+	require.NoError(t, query.Query[builderStubNoTimestamp]().Create(&builderStubNoTimestamp{Foo: "bar"}))
 
 	// Laravel: touch() on a model whose UPDATED_AT is null performs no update and returns false
 	// (the corpus's shouldNotReceive('update') + assertFalse). Oracle v12.55.1, executed,
 	// /tmp/r15b/touch.php T1: `false`, empty query log. The Go signature's false is a zero-row
 	// result with no error, and the query log proves no statement ran.
 	withContext, ctx := builderChunkContext(t, query)
-	result, err := withContext.WithContext(ctx).Model(&builderStubNoTimestamp{}).Where("id", 1).Touch()
+	result, err := withContext.WithContext(ctx).Query[builderStubNoTimestamp]().Where("id", 1).Touch()
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Zero(t, result.RowsAffected)
@@ -3608,7 +3635,7 @@ func TestBuilder_TouchWithoutUpdatedAtColumn(t *testing.T) {
 
 	// Control (oracle T3): a named column is still stamped on the same model, and the same log
 	// records it — so the empty log above is not a log that records nothing.
-	named, err := withContext.WithContext(ctx).Model(&builderStubNoTimestamp{}).Where("id", 1).Touch("foo")
+	named, err := withContext.WithContext(ctx).Query[builderStubNoTimestamp]().Where("id", 1).Touch("foo")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), named.RowsAffected)
 	logs := databasedb.GetQueryLog(ctx)
@@ -3620,12 +3647,12 @@ func TestBuilder_TouchWithoutUpdatedAtColumn(t *testing.T) {
 
 func TestBuilder_CloneModelMakesAFreshCopyOfTheModel(t *testing.T) {
 	base := newRelationQuery(t)
-	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	ob := cloneEngineQuery(t, base).(*databasegorm.OrmBuilder)
 	ob.SetModel(&builderStub{}).Select("*").Table("users")
 
 	onCloneCallbackCalledCount := 0
-	var onCloneQuery contractsorm.Query
-	ob.OnClone(func(q contractsorm.Query) {
+	var onCloneQuery contractsorm.EngineQuery
+	ob.OnClone(func(q contractsorm.EngineQuery) {
 		onCloneCallbackCalledCount++
 		onCloneQuery = q
 	})
@@ -3641,22 +3668,22 @@ func TestBuilder_CloneModelMakesAFreshCopyOfTheModel(t *testing.T) {
 
 func TestBuilder_PipeCallback(t *testing.T) {
 	base := newRelationQuery(t)
-	ob := cloneRelationQuery(t, base).(*databasegorm.OrmBuilder)
+	ob := cloneEngineQuery(t, base).(*databasegorm.OrmBuilder)
 
-	result := ob.Pipe(func(q contractsorm.Query) any { return 5 })
+	result := ob.Pipe(func(q contractsorm.EngineQuery) any { return 5 })
 	assert.Equal(t, 5, result)
 
-	result = ob.Pipe(func(q contractsorm.Query) any { return nil })
+	result = ob.Pipe(func(q contractsorm.EngineQuery) any { return nil })
 	assert.Same(t, ob, result)
 
-	result = ob.Pipe(func(q contractsorm.Query) any { return (*databasegorm.OrmBuilder)(nil) })
+	result = ob.Pipe(func(q contractsorm.EngineQuery) any { return (*databasegorm.OrmBuilder)(nil) })
 	assert.Same(t, ob, result)
 
 	result = ob.Pipe(nil)
 	assert.Same(t, ob, result)
 
 	assert.Empty(t, ob.GetQuery().State().Wheres)
-	result = ob.Pipe(func(q contractsorm.Query) any { return q.Where("foo", "bar") })
+	result = ob.Pipe(func(q contractsorm.EngineQuery) any { return q.Where("foo", "bar") })
 	assert.Same(t, ob, result)
 	assert.Len(t, ob.GetQuery().State().Wheres, 1)
 }

@@ -129,17 +129,17 @@ func (belongsToManySyncTouchesParentArticleUser) TableName() string { return "ar
 // --- schema and seeding ------------------------------------------------------
 
 // belongsToManySyncTouchesParentSchema mirrors the corpus's createSchema() in sqlite DDL.
-func belongsToManySyncTouchesParentSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManySyncTouchesParentSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table articles (id varchar not null primary key, title varchar not null, created_at datetime null, updated_at datetime null)`,
 		`create table article_user (article_id varchar not null, user_id integer not null, created_at datetime null, updated_at datetime null, foreign key (article_id) references articles (id), foreign key (user_id) references users (id))`,
 		`create table users (id integer primary key autoincrement, email varchar not null unique, created_at datetime null, updated_at datetime null)`)
 }
 
 // belongsToManySyncTouchesParentSeedData mirrors seedData(): the three users, ids 1, 2 and 3.
-func belongsToManySyncTouchesParentSeedData(t *testing.T, query contractsorm.Query) {
+func belongsToManySyncTouchesParentSeedData(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	for _, user := range []*belongsToManySyncTouchesParentUser{
@@ -147,16 +147,17 @@ func belongsToManySyncTouchesParentSeedData(t *testing.T, query contractsorm.Que
 		{ID: 2, Email: "anonymous@gmail.com"},
 		{ID: 3, Email: "anoni-mous@gmail.com"},
 	} {
-		require.NoError(t, cloneRelationQuery(t, query).Create(user))
+		require.NoError(t, tx.Query[belongsToManySyncTouchesParentUser]().Create(user))
 	}
 }
 
 // belongsToManySyncTouchesParentArticleUpdatedAt re-reads article 1 ($article->refresh()).
-func belongsToManySyncTouchesParentArticleUpdatedAt(t *testing.T, query contractsorm.Query) *carbon.DateTime {
+func belongsToManySyncTouchesParentArticleUpdatedAt(t *testing.T, tx *contractsorm.Tx) *carbon.DateTime {
 	t.Helper()
 
-	var article belongsToManySyncTouchesParentArticle
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", "1").First(&article))
+	article, err := tx.Query[belongsToManySyncTouchesParentArticle]().Where("id", "1").First()
+	require.NoError(t, err)
+	require.NotNil(t, article)
 	require.NotNil(t, article.UpdatedAt)
 
 	return article.UpdatedAt
@@ -164,22 +165,23 @@ func belongsToManySyncTouchesParentArticleUpdatedAt(t *testing.T, query contract
 
 // belongsToManySyncTouchesParentUserUpdatedAt re-reads one user (TestUser::find($id)) and formats
 // updated_at the way the corpus does.
-func belongsToManySyncTouchesParentUserUpdatedAt(t *testing.T, query contractsorm.Query, id uint) string {
+func belongsToManySyncTouchesParentUserUpdatedAt(t *testing.T, tx *contractsorm.Tx, id uint) string {
 	t.Helper()
 
-	var user belongsToManySyncTouchesParentUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", id).First(&user))
+	user, err := tx.Query[belongsToManySyncTouchesParentUser]().Where("id", id).First()
+	require.NoError(t, err)
+	require.NotNil(t, user)
 	require.NotNil(t, user.UpdatedAt)
 
 	return user.UpdatedAt.ToDateTimeString()
 }
 
 // belongsToManySyncTouchesParentPivotUserIDs reads article 1's pivot rows ordered by user id.
-func belongsToManySyncTouchesParentPivotUserIDs(t *testing.T, query contractsorm.Query) []uint {
+func belongsToManySyncTouchesParentPivotUserIDs(t *testing.T, tx *contractsorm.Tx) []uint {
 	t.Helper()
 
-	var rows []belongsToManySyncTouchesParentArticleUser
-	require.NoError(t, cloneRelationQuery(t, query).Where("article_id", "1").OrderBy("user_id").Get(&rows))
+	rows, err := tx.Query[belongsToManySyncTouchesParentArticleUser]().Where("article_id", "1").OrderBy("user_id").Get()
+	require.NoError(t, err)
 
 	ids := make([]uint, 0, len(rows))
 	for _, row := range rows {
@@ -199,9 +201,9 @@ func belongsToManySyncTouchesParentPivotUserIDs(t *testing.T, query contractsorm
 // assertSame('2021-07-20 19:13:14', $article->updated_at); users 1-3 assertNotSame that value. See
 // the file header for the clock mapping and the oracle-measured touch paths.
 func TestBelongsToManySyncTouchesParent_SyncWithDetachedValuesShouldTouch(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManySyncTouchesParentSchema(t, query)
-	belongsToManySyncTouchesParentSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManySyncTouchesParentSchema(t, tx)
+	belongsToManySyncTouchesParentSeedData(t, tx)
 
 	// Carbon::setTestNow('2021-07-19 10:13:14') — the Go port freezes the same instant through
 	// support/carbon, which every stamp on this path honours (touchIfTouching's parent bump
@@ -210,10 +212,10 @@ func TestBelongsToManySyncTouchesParent_SyncWithDetachedValuesShouldTouch(t *tes
 	t.Cleanup(carbon.ClearTestNow)
 
 	article := belongsToManySyncTouchesParentArticle{ID: "1", Title: "uuid title"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+	require.NoError(t, tx.Query[belongsToManySyncTouchesParentArticle]().Create(&article))
 
 	// $article->users()->sync([1, 2, 3]);
-	_, err := cloneRelationQuery(t, query).Relation(&article, "Users").Sync([]any{1, 2, 3})
+	_, err := tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Sync([]any{1, 2, 3})
 	require.NoError(t, err)
 
 	// $this->assertSame('2021-07-19 10:13:14', $article->updated_at->format('Y-m-d H:i:s'));
@@ -222,17 +224,17 @@ func TestBelongsToManySyncTouchesParent_SyncWithDetachedValuesShouldTouch(t *tes
 
 	// The attaching sync wrote one pivot row per user (the corpus's attach through the custom
 	// class); this is the state the detaching sync below starts from.
-	require.Equal(t, []uint{1, 2, 3}, belongsToManySyncTouchesParentPivotUserIDs(t, query))
+	require.Equal(t, []uint{1, 2, 3}, belongsToManySyncTouchesParentPivotUserIDs(t, tx))
 
-	user1Before := belongsToManySyncTouchesParentUserUpdatedAt(t, query, 1)
-	user2Before := belongsToManySyncTouchesParentUserUpdatedAt(t, query, 2)
-	user3Before := belongsToManySyncTouchesParentUserUpdatedAt(t, query, 3)
+	user1Before := belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 1)
+	user2Before := belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 2)
+	user3Before := belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 3)
 
 	// Carbon::setTestNow('2021-07-20 19:13:14');
 	carbon.SetTestNow(carbon.Parse("2021-07-20 19:13:14"))
 
 	// $result = $article->users()->sync([1, 2]);
-	result, err := cloneRelationQuery(t, query).Relation(&article, "Users").Sync([]any{1, 2})
+	result, err := tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Sync([]any{1, 2})
 	require.NoError(t, err)
 
 	// $this->assertCount(1, collect($result['detached']));
@@ -241,21 +243,21 @@ func TestBelongsToManySyncTouchesParent_SyncWithDetachedValuesShouldTouch(t *tes
 	assert.Equal(t, "3", fmt.Sprintf("%v", result.Detached[0]))
 
 	// $article->refresh(); $this->assertSame('2021-07-20 19:13:14', $article->updated_at->format('Y-m-d H:i:s'));
-	refreshedAt := belongsToManySyncTouchesParentArticleUpdatedAt(t, query)
+	refreshedAt := belongsToManySyncTouchesParentArticleUpdatedAt(t, tx)
 	assert.Equal(t, "2021-07-20 19:13:14", refreshedAt.ToDateTimeString())
 
 	// $user1 = TestUser::find(1); assertNotSame('2021-07-20 19:13:14', $user1->updated_at); likewise
 	// users 2 and 3: the touch bumps the article only, so each user keeps its seed-time stamp and
 	// differs from the article's freshly-touched one.
-	assert.Equal(t, user1Before, belongsToManySyncTouchesParentUserUpdatedAt(t, query, 1))
-	assert.Equal(t, user2Before, belongsToManySyncTouchesParentUserUpdatedAt(t, query, 2))
-	assert.Equal(t, user3Before, belongsToManySyncTouchesParentUserUpdatedAt(t, query, 3))
-	assert.NotEqual(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentUserUpdatedAt(t, query, 1))
-	assert.NotEqual(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentUserUpdatedAt(t, query, 2))
-	assert.NotEqual(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentUserUpdatedAt(t, query, 3))
+	assert.Equal(t, user1Before, belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 1))
+	assert.Equal(t, user2Before, belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 2))
+	assert.Equal(t, user3Before, belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 3))
+	assert.NotEqual(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 1))
+	assert.NotEqual(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 2))
+	assert.NotEqual(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentUserUpdatedAt(t, tx, 3))
 
 	// The detaching sync removed user 3's pivot row and kept 1 and 2.
-	require.Equal(t, []uint{1, 2}, belongsToManySyncTouchesParentPivotUserIDs(t, query))
+	require.Equal(t, []uint{1, 2}, belongsToManySyncTouchesParentPivotUserIDs(t, tx))
 }
 
 // TestBelongsToManySyncTouchesParent_AttachTouchesTheParentIncludingAnEmptyAttach ports an oracle
@@ -267,26 +269,26 @@ func TestBelongsToManySyncTouchesParent_SyncWithDetachedValuesShouldTouch(t *tes
 // where "id" = ?` with no insert). Before round 6 the Go shell gated the bump on affected > 0 and
 // skipped it for an empty id list.
 func TestBelongsToManySyncTouchesParent_AttachTouchesTheParentIncludingAnEmptyAttach(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManySyncTouchesParentSchema(t, query)
-	belongsToManySyncTouchesParentSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManySyncTouchesParentSchema(t, tx)
+	belongsToManySyncTouchesParentSeedData(t, tx)
 
 	carbon.SetTestNow(carbon.Parse("2021-07-19 10:13:14"))
 	t.Cleanup(carbon.ClearTestNow)
 
 	article := belongsToManySyncTouchesParentArticle{ID: "1", Title: "uuid title"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+	require.NoError(t, tx.Query[belongsToManySyncTouchesParentArticle]().Create(&article))
 
 	// attach([1]): the pivot row lands and the parent is touched to the frozen instant.
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&article, "Users").Attach([]any{1}))
+	require.NoError(t, tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Attach([]any{1}))
 	require.NotNil(t, article.UpdatedAt)
 	assert.Equal(t, "2021-07-19 10:13:14", article.UpdatedAt.ToDateTimeString())
-	assert.Equal(t, []uint{1}, belongsToManySyncTouchesParentPivotUserIDs(t, query))
+	assert.Equal(t, []uint{1}, belongsToManySyncTouchesParentPivotUserIDs(t, tx))
 
 	// attach([]): insert([]) writes nothing, yet the parent still moves (oracle C1).
 	carbon.SetTestNow(carbon.Parse("2021-07-20 19:13:14"))
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&article, "Users").Attach([]any{}))
-	assert.Equal(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentArticleUpdatedAt(t, query).ToDateTimeString())
+	require.NoError(t, tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Attach([]any{}))
+	assert.Equal(t, "2021-07-20 19:13:14", belongsToManySyncTouchesParentArticleUpdatedAt(t, tx).ToDateTimeString())
 }
 
 // TestBelongsToManySyncTouchesParent_SyncInsideWithoutTouchingDoesNotBump ports an oracle probe of
@@ -299,18 +301,18 @@ func TestBelongsToManySyncTouchesParent_AttachTouchesTheParentIncludingAnEmptyAt
 // "articles"` and the article keeps `2021-07-19 10:13:14`. The Go writer's single post-batch bump
 // carries the same gate.
 func TestBelongsToManySyncTouchesParent_SyncInsideWithoutTouchingDoesNotBump(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManySyncTouchesParentSchema(t, query)
-	belongsToManySyncTouchesParentSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManySyncTouchesParentSchema(t, tx)
+	belongsToManySyncTouchesParentSeedData(t, tx)
 
 	carbon.SetTestNow(carbon.Parse("2021-07-19 10:13:14"))
 	t.Cleanup(carbon.ClearTestNow)
 
 	article := belongsToManySyncTouchesParentArticle{ID: "1", Title: "uuid title"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+	require.NoError(t, tx.Query[belongsToManySyncTouchesParentArticle]().Create(&article))
 
 	// The attaching sync outside any scope bumps the article to the first frozen instant.
-	_, err := cloneRelationQuery(t, query).Relation(&article, "Users").Sync([]any{1, 2})
+	_, err := tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Sync([]any{1, 2})
 	require.NoError(t, err)
 	require.NotNil(t, article.UpdatedAt)
 	require.Equal(t, "2021-07-19 10:13:14", article.UpdatedAt.ToDateTimeString())
@@ -322,20 +324,20 @@ func TestBelongsToManySyncTouchesParent_SyncInsideWithoutTouchingDoesNotBump(t *
 	// WithoutTouchingOn([TestArticle]) — the fixture embeds Timestamps, not the base Model, so the
 	// Model-scoped WithoutTouching does not reach it.
 	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&belongsToManySyncTouchesParentArticle{}}, func() error {
-		_, err := cloneRelationQuery(t, query).Relation(&article, "Users").Sync([]any{1})
+		_, err := tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Sync([]any{1})
 		return err
 	}))
 
 	// The pivot row is gone — the detach still wrote — but the article's timestamps stayed put,
 	// in the row and on the in-memory instance.
-	require.Equal(t, []uint{1}, belongsToManySyncTouchesParentPivotUserIDs(t, query))
-	assert.Equal(t, "2021-07-19 10:13:14", belongsToManySyncTouchesParentArticleUpdatedAt(t, query).ToDateTimeString())
+	require.Equal(t, []uint{1}, belongsToManySyncTouchesParentPivotUserIDs(t, tx))
+	assert.Equal(t, "2021-07-19 10:13:14", belongsToManySyncTouchesParentArticleUpdatedAt(t, tx).ToDateTimeString())
 	require.NotNil(t, article.UpdatedAt)
 	assert.Equal(t, "2021-07-19 10:13:14", article.UpdatedAt.ToDateTimeString())
 
 	// Control: the same write outside the scope bumps the article again.
 	carbon.SetTestNow(carbon.Parse("2021-07-21 09:09:09"))
-	_, err = cloneRelationQuery(t, query).Relation(&article, "Users").Sync([]any{1, 2})
+	_, err = tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Sync([]any{1, 2})
 	require.NoError(t, err)
-	assert.Equal(t, "2021-07-21 09:09:09", belongsToManySyncTouchesParentArticleUpdatedAt(t, query).ToDateTimeString())
+	assert.Equal(t, "2021-07-21 09:09:09", belongsToManySyncTouchesParentArticleUpdatedAt(t, tx).ToDateTimeString())
 }

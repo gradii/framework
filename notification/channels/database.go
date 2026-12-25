@@ -28,8 +28,8 @@ type DatabaseNotificationModel struct {
 func (DatabaseNotificationModel) TableName() string { return "notifications" }
 
 type DatabaseChannel struct {
-	orm        orm.Orm
-	resolveOrm func() orm.Orm
+	orm        orm.Engine
+	resolveOrm func() orm.Engine
 }
 
 // DatabaseOption configures a DatabaseChannel.
@@ -37,13 +37,13 @@ type DatabaseOption func(*DatabaseChannel)
 
 // WithDatabaseOrmResolver makes the channel resolve its Orm on every delivery, instead of using
 // the Orm it was built with. A nil resolve function means no resolver.
-func WithDatabaseOrmResolver(resolve func() orm.Orm) DatabaseOption {
+func WithDatabaseOrmResolver(resolve func() orm.Engine) DatabaseOption {
 	return func(c *DatabaseChannel) {
 		c.resolveOrm = resolve
 	}
 }
 
-func NewDatabaseChannel(o orm.Orm, options ...DatabaseOption) *DatabaseChannel {
+func NewDatabaseChannel(o orm.Engine, options ...DatabaseOption) *DatabaseChannel {
 	channel := &DatabaseChannel{orm: o}
 	for _, option := range options {
 		option(channel)
@@ -158,15 +158,19 @@ func (c *DatabaseChannel) Deliver(route string, payload []byte) error {
 	o := c.orm
 	if c.resolveOrm != nil {
 		o = c.resolveOrm()
-		if o == nil {
+	}
+	handle := orm.Wrap(o)
+	if handle == nil {
+		return errors.OrmFacadeNotSet.SetModule(errors.ModuleNotification)
+	}
+	if record.Connection != "" {
+		handle = handle.Connection(record.Connection)
+		if handle == nil {
 			return errors.OrmFacadeNotSet.SetModule(errors.ModuleNotification)
 		}
 	}
-	if record.Connection != "" {
-		o = o.Connection(record.Connection)
-	}
 
-	if err := o.Query().Create(model); err != nil {
+	if err := handle.Query[DatabaseNotificationModel]().Create(model); err != nil {
 		return errors.NotificationDatabaseInsertFailed.Args(err)
 	}
 

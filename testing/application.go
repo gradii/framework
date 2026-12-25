@@ -14,9 +14,9 @@ type Application struct {
 	artisan    contractsconsole.Artisan
 	cache      contractscache.Cache
 	config     contractsconfig.Config
-	orm        contractsorm.Orm
+	orm        contractsorm.Engine
 	process    contractsprocess.Process
-	resolveOrm func() contractsorm.Orm
+	resolveOrm func() contractsorm.Engine
 }
 
 // Option configures an Application.
@@ -24,7 +24,7 @@ type Option func(*Application)
 
 // WithOrmResolver makes the Application resolve its Orm each time the Docker helper is
 // requested, instead of using the Orm it was built with. A nil resolve function means no resolver.
-func WithOrmResolver(resolve func() contractsorm.Orm) Option {
+func WithOrmResolver(resolve func() contractsorm.Engine) Option {
 	return func(r *Application) {
 		r.resolveOrm = resolve
 	}
@@ -34,7 +34,7 @@ func NewApplication(
 	artisan contractsconsole.Artisan,
 	cache contractscache.Cache,
 	config contractsconfig.Config,
-	orm contractsorm.Orm,
+	orm contractsorm.Engine,
 	process contractsprocess.Process,
 	options ...Option,
 ) *Application {

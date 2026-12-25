@@ -17,36 +17,33 @@ import (
 	"github.com/gradii/framework/support/carbon"
 )
 
-func enableUpdateQueryLog(t *testing.T, query contractsorm.Query) (context.Context, contractsorm.Query) {
+func enableUpdateQueryLog(t *testing.T, tx *contractsorm.Tx) (context.Context, *contractsorm.Tx) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
-
-	return ctx, withCtx.WithContext(ctx)
+	return ctx, tx.WithContext(ctx)
 }
 
 func TestEloquentUpdateSQL_JoinedUpdateAgainstTableSharingTimestampsAndSoftDeletes(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentUpdateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentUpdateSchema(t, tx)
 
 	frozen := carbon.NewDateTime(carbon.Parse("2024-01-01 00:00:00"))
 	carbon.SetTestNow(frozen.Carbon)
 	t.Cleanup(func() { carbon.ClearTestNow() })
 
 	m2 := testUpdateModel2{Name: "Before"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&m2))
+	require.NoError(t, tx.Query[testUpdateModel2]().Create(&m2))
 
 	m3 := testUpdateModel3{Counter: 42}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&m3))
+	require.NoError(t, tx.Query[testUpdateModel3]().Create(&m3))
 
 	later := carbon.NewDateTime(carbon.Parse("2024-06-15 10:30:00"))
 	carbon.SetTestNow(later.Carbon)
 
 	// Join test_model3 (which ALSO has id, deleted_at, created_at, updated_at) onto test_model2.
-	joinedBuilder := cloneRelationQuery(t, query).Model(&testUpdateModel2{}).
-		Join("test_model3", func(join contractsorm.Query) contractsorm.Query {
+	joinedBuilder := tx.Query[testUpdateModel2]().
+		Join("test_model3", func(join contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return join.WhereColumn("test_model3.id", "=", "test_model2.id").
 				Where("test_model3.counter", "=", 42)
 		})
@@ -56,9 +53,9 @@ func TestEloquentUpdateSQL_JoinedUpdateAgainstTableSharingTimestampsAndSoftDelet
 		joinedBuilder.ToSql().Update(map[string]any{"test_model2.name": "Abdul", "job": "Engineer"}),
 	)
 
-	ctx, logged := enableUpdateQueryLog(t, query)
-	res, err := logged.Model(&testUpdateModel2{}).
-		Join("test_model3", func(join contractsorm.Query) contractsorm.Query {
+	ctx, logged := enableUpdateQueryLog(t, tx)
+	res, err := logged.Query[testUpdateModel2]().
+		Join("test_model3", func(join contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return join.WhereColumn("test_model3.id", "=", "test_model2.id").
 				Where("test_model3.counter", "=", 42)
 		}).
@@ -73,8 +70,9 @@ func TestEloquentUpdateSQL_JoinedUpdateAgainstTableSharingTimestampsAndSoftDelet
 		logs[0].Query,
 	)
 
-	var reloaded testUpdateModel2
-	require.NoError(t, cloneRelationQuery(t, query).Find(&reloaded, m2.ID))
+	reloaded, err := tx.Query[testUpdateModel2]().Find(m2.ID)
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	assert.Equal(t, "Abdul", reloaded.Name)
 	require.NotNil(t, reloaded.Job)
 	assert.Equal(t, "Engineer", *reloaded.Job)
@@ -89,20 +87,20 @@ func TestEloquentUpdateSQL_JoinedUpdateQualifiesUpdatedAtColumn(t *testing.T) {
 	//   2. When the caller explicitly passes `"test_model2.updated_at"` in a joined Update on SQLite,
 	//      addUpdatedAtColumn must recognize the qualified key rather than injecting a second
 	//      `"updated_at"` assignment in SET.
-	query := newRelationQuery(t)
-	eloquentUpdateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentUpdateSchema(t, tx)
 
 	carbon.SetTestNow(carbon.Parse("2024-06-15 10:30:00"))
 	t.Cleanup(func() { carbon.ClearTestNow() })
 
 	m2 := testUpdateModel2{Name: "Before"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&m2))
+	require.NoError(t, tx.Query[testUpdateModel2]().Create(&m2))
 	m3 := testUpdateModel3{Counter: 7}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&m3))
+	require.NoError(t, tx.Query[testUpdateModel3]().Create(&m3))
 
 	// 1. Verify join-in-place UPDATE grammar (BaseGrammar / MySQL shape) qualifies
 	// "test_model2"."updated_at" = ? in SET so joined timestamped tables cannot cause ambiguous column errors.
-	joinInPlaceQuery := databasegorm.NewOrmBuilder(
+	joinInPlaceQuery := contractsorm.FromQuery[testUpdateModel2](databasegorm.NewOrmBuilder(
 		context.Background(),
 		nil,
 		contractsdatabase.Config{Driver: "mysql"},
@@ -116,8 +114,8 @@ func TestEloquentUpdateSQL_JoinedUpdateQualifiesUpdatedAtColumn(t *testing.T) {
 			Grammar:   databasequery.NewBaseGrammar(""),
 			Processor: databasequery.NewProcessor("mysql"),
 		},
-	).Model(&testUpdateModel2{}).
-		Join("test_model3", func(join contractsorm.Query) contractsorm.Query {
+	)).
+		Join("test_model3", func(join contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return join.WhereColumn("test_model3.id", "=", "test_model2.id").
 				Where("test_model3.counter", "=", 7)
 		})
@@ -128,9 +126,9 @@ func TestEloquentUpdateSQL_JoinedUpdateQualifiesUpdatedAtColumn(t *testing.T) {
 
 	// 2. Verify SQLite joined Update with caller-supplied qualified "test_model2.updated_at" does not
 	// emit duplicate `"updated_at" = ...` assignments in SET.
-	ctx, logged := enableUpdateQueryLog(t, query)
-	_, err := logged.Model(&testUpdateModel2{}).
-		Join("test_model3", func(join contractsorm.Query) contractsorm.Query {
+	ctx, logged := enableUpdateQueryLog(t, tx)
+	_, err := logged.Query[testUpdateModel2]().
+		Join("test_model3", func(join contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return join.WhereColumn("test_model3.id", "=", "test_model2.id").
 				Where("test_model3.counter", "=", 7)
 		}).
@@ -148,8 +146,8 @@ func TestEloquentUpdateSQL_JoinedUpdateQualifiesUpdatedAtColumn(t *testing.T) {
 }
 
 func TestEloquentUpdateSQL_SaveAndIncrementLoggedSQL(t *testing.T) {
-	query := newRelationQuery(t)
-	eloquentUpdateSchema(t, query)
+	tx := newRelationQuery(t)
+	eloquentUpdateSchema(t, tx)
 
 	t0 := carbon.Parse("2024-03-01 08:00:00")
 	carbon.SetTestNow(t0)
@@ -159,11 +157,11 @@ func TestEloquentUpdateSQL_SaveAndIncrementLoggedSQL(t *testing.T) {
 	unkeyed := testUpdateModel2{Name: "Initial", Job: strPtr("Dev")}
 	assert.Equal(t,
 		`insert into "test_model2" ("created_at", "job", "name", "updated_at") values (?, ?, ?, ?)`,
-		cloneRelationQuery(t, query).ToSql().Save(&unkeyed),
+		tx.Query[testUpdateModel2]().ToSql().Save(&unkeyed),
 	)
 
-	ctxInsert, loggedInsert := enableUpdateQueryLog(t, query)
-	require.NoError(t, loggedInsert.Save(&unkeyed))
+	ctxInsert, loggedInsert := enableUpdateQueryLog(t, tx)
+	require.NoError(t, loggedInsert.Query[testUpdateModel2]().Save(&unkeyed))
 	require.NotZero(t, unkeyed.ID)
 
 	logsInsert := databasedb.GetQueryLog(ctxInsert)
@@ -181,11 +179,11 @@ func TestEloquentUpdateSQL_SaveAndIncrementLoggedSQL(t *testing.T) {
 
 	assert.Equal(t,
 		`update "test_model2" set "created_at" = ?, "job" = ?, "name" = ?, "updated_at" = ? where "test_model2"."deleted_at" is null and "id" = ?`,
-		cloneRelationQuery(t, query).ToSql().Save(&unkeyed),
+		tx.Query[testUpdateModel2]().ToSql().Save(&unkeyed),
 	)
 
-	ctxSaveUpdate, loggedSaveUpdate := enableUpdateQueryLog(t, query)
-	require.NoError(t, loggedSaveUpdate.Save(&unkeyed))
+	ctxSaveUpdate, loggedSaveUpdate := enableUpdateQueryLog(t, tx)
+	require.NoError(t, loggedSaveUpdate.Query[testUpdateModel2]().Save(&unkeyed))
 
 	logsSaveUpdate := databasedb.GetQueryLog(ctxSaveUpdate)
 	require.Len(t, logsSaveUpdate, 1)
@@ -196,13 +194,13 @@ func TestEloquentUpdateSQL_SaveAndIncrementLoggedSQL(t *testing.T) {
 
 	// 3. Increment compiles atomic `"counter" = "counter" + <step>` + updated_at + soft-delete scope.
 	m3 := testUpdateModel3{Counter: 10}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&m3))
+	require.NoError(t, tx.Query[testUpdateModel3]().Create(&m3))
 
 	t2 := carbon.Parse("2024-03-03 11:00:00")
 	carbon.SetTestNow(t2)
 
-	ctxInc, loggedInc := enableUpdateQueryLog(t, query)
-	res, err := loggedInc.Model(&testUpdateModel3{}).Where("id", m3.ID).Increment("counter", 5)
+	ctxInc, loggedInc := enableUpdateQueryLog(t, tx)
+	res, err := loggedInc.Query[testUpdateModel3]().Where("id", m3.ID).Increment("counter", 5)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.RowsAffected)
 

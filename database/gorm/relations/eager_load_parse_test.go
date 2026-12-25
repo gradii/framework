@@ -15,12 +15,12 @@ type selectRecorderBuilder struct {
 	events []string
 }
 
-func (s *selectRecorderBuilder) Select(columns ...string) contractsorm.Query {
+func (s *selectRecorderBuilder) Select(columns ...string) contractsorm.EngineQuery {
 	s.events = append(s.events, "select:"+joinStrings(columns))
 	return s
 }
 
-func (s *selectRecorderBuilder) Where(query any, args ...any) contractsorm.Query {
+func (s *selectRecorderBuilder) Where(query any, args ...any) contractsorm.EngineQuery {
 	s.events = append(s.events, "where")
 	return s
 }
@@ -37,7 +37,7 @@ func joinStrings(parts []string) string {
 }
 
 func TestParseEagerLoad(t *testing.T) {
-	cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query { return q })
+	cb := contractsorm.RelationCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q })
 
 	type expected struct {
 		relation    string
@@ -85,7 +85,7 @@ func TestParseEagerLoad(t *testing.T) {
 		},
 		{
 			name: "func map literal",
-			args: []any{map[string]func(contractsorm.Query) contractsorm.Query{"Roles": func(q contractsorm.Query) contractsorm.Query { return q }}},
+			args: []any{map[string]func(contractsorm.EngineQuery) contractsorm.EngineQuery{"Roles": func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q }}},
 			want: []expected{{relation: "Roles", callbackSet: true}},
 		},
 		{
@@ -227,7 +227,7 @@ func TestCreateSelectWithConstraint(t *testing.T) {
 		entries, err := ParseEagerLoad([]any{
 			"Roles:id,name",
 			map[string]contractsorm.RelationCallback{
-				"Roles": func(q contractsorm.Query) contractsorm.Query {
+				"Roles": func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return q.Where("active", 1)
 				},
 			},
@@ -255,7 +255,7 @@ func TestDirectNestedEntries(t *testing.T) {
 func TestCombineConstraintsOrder(t *testing.T) {
 	t.Run("['Posts' => cb, 'Posts:id,user_id'] runs later select first then earlier cb", func(t *testing.T) {
 		rec := &selectRecorderBuilder{}
-		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
+		cb := contractsorm.RelationCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			rec.events = append(rec.events, "cb")
 			return q
 		})
@@ -272,7 +272,7 @@ func TestCombineConstraintsOrder(t *testing.T) {
 
 	t.Run("['Posts:id,user_id', 'Posts' => cb] runs later cb first then earlier select", func(t *testing.T) {
 		rec := &selectRecorderBuilder{}
-		cb := contractsorm.RelationCallback(func(q contractsorm.Query) contractsorm.Query {
+		cb := contractsorm.RelationCallback(func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			rec.events = append(rec.events, "cb")
 			return q
 		})

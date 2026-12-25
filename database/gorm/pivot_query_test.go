@@ -390,9 +390,9 @@ func TestQueryPivotQuery_SubqueriesQualifiedAndBare(t *testing.T) {
 	t.Run("qualified bare=false Where/WhereIn/WhereNotIn with closure and OrmBuilder", func(t *testing.T) {
 		pq := pivotScopedQuery(t, "rel_user_roles")
 		subBuilder := subqBase(t, &subqItem{}).Select("kind").Where("amount", ">", 10)
-		pq.Where("scope", func(s contractsorm.Query) contractsorm.Query {
+		pq.Where("scope", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("allowed_scopes").Select("name").Where("active", true)
-		}).WhereIn("role_code", subBuilder).WhereNotIn("tier", func(s contractsorm.Query) contractsorm.Query {
+		}).WhereIn("role_code", subBuilder).WhereNotIn("tier", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("blocked_tiers").Select("tier").Where("reason", "revoked")
 		})
 
@@ -408,11 +408,11 @@ func TestQueryPivotQuery_SubqueriesQualifiedAndBare(t *testing.T) {
 	t.Run("bare=true replay Where/WhereIn/WhereNotIn with subqueries", func(t *testing.T) {
 		base := newRelQueryWith(t, &relUser{}).Table("rel_user_roles").(*OrmBuilder)
 		pq := newBareQueryPivotQuery(base.queryGrammar, base, "rel_user_roles")
-		pq.Where("scope", ">=", func(s contractsorm.Query) contractsorm.Query {
+		pq.Where("scope", ">=", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("allowed_scopes").Select("min_scope").Where("enabled", 1)
-		}).WhereIn("role_id", func(s contractsorm.Query) contractsorm.Query {
+		}).WhereIn("role_id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("active_roles").Select("id").Where("group", "ops")
-		}).WhereNotIn("role_id", func(s contractsorm.Query) contractsorm.Query {
+		}).WhereNotIn("role_id", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return s.Table("retired_roles").Select("id")
 		})
 
@@ -428,7 +428,7 @@ func TestQueryPivotQuery_SubqueriesQualifiedAndBare(t *testing.T) {
 	t.Run("Where invalid operator with closure subquery never invokes closure", func(t *testing.T) {
 		invoked := false
 		pq := pivotScopedQuery(t, "rel_user_roles")
-		pq.Where("scope", "INVALID_OP", func(s contractsorm.Query) contractsorm.Query {
+		pq.Where("scope", "INVALID_OP", func(s contractsorm.EngineQuery) contractsorm.EngineQuery {
 			invoked = true
 			return s.Table("allowed_scopes").Select("name")
 		})

@@ -198,7 +198,7 @@ func TestEagerLimitOnLegacyMySQLPartitionsByTheAliasedColumn(t *testing.T) {
 	recorder.returnRows("from `lg_users`", []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
 	recorder.returnRows("from `lg_countries`", []string{"id"}, []driver.Value{int64(1)}, []driver.Value{int64(2)})
 	recorder.returnRows("from `lg_tusers`", []string{"country_id", "id"}, []driver.Value{int64(1), int64(1)}, []driver.Value{int64(2), int64(2)})
-	limitTwo := func(q contractsorm.Query) contractsorm.Query { return q.Limit(2) }
+	limitTwo := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Limit(2) }
 
 	// Each read starts from its own copy, the way Orm.Query() hands one out: a read leaves the
 	// query's With entries in place, so a shared query would carry Roles into the country read.
@@ -257,7 +257,7 @@ func TestEagerLimitOnLegacyMySQLRunsOnARealServer(t *testing.T) {
 		insert into lg_tposts (user_id, title) values (1, 'p1'), (1, 'p2'), (1, 'p3'), (2, 'q1'), (2, 'q2')`)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = pool.Exec(drop) })
-	limitTwo := func(q contractsorm.Query) contractsorm.Query { return q.Limit(2) }
+	limitTwo := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Limit(2) }
 	query := mysqlQueryOnVersion(t, "5.7.44", pool)
 
 	var users []lgUser

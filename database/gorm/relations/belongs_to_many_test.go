@@ -357,14 +357,14 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		apply  func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation
+		apply  func(b contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation
 		clause string
 		extra  []any
 	}{
 		{
 			name: "wherePivot closure subquery",
-			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
-				return r.WherePivot("type", func(sub contractsorm.Query) contractsorm.Query {
+			apply: func(_ contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.WherePivot("type", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Table("allowed_types").Select("name").Where("active", 1)
 				})
 			},
@@ -373,7 +373,7 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 		},
 		{
 			name: "orWherePivot builder subquery",
-			apply: func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+			apply: func(b contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
 				sub := b.Table("allowed_types").Select("name").Where("tier", "gold")
 				return r.OrWherePivot("type", "=", sub)
 			},
@@ -382,8 +382,8 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 		},
 		{
 			name: "wherePivotIn closure subquery",
-			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
-				return r.WherePivotIn("type", func(sub contractsorm.Query) contractsorm.Query {
+			apply: func(_ contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.WherePivotIn("type", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Table("allowed_types").Select("name").Where("active", 1)
 				})
 			},
@@ -392,7 +392,7 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 		},
 		{
 			name: "wherePivotNotIn builder subquery",
-			apply: func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+			apply: func(b contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
 				sub := b.Table("blocked_types").Select("name").Where("reason", "spam")
 				return r.WherePivotNotIn("type", sub)
 			},
@@ -401,8 +401,8 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 		},
 		{
 			name: "orWherePivotIn closure subquery",
-			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
-				return r.OrWherePivotIn("type", func(sub contractsorm.Query) contractsorm.Query {
+			apply: func(_ contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.OrWherePivotIn("type", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Table("allowed_types").Select("name").Where("tier", "silver")
 				})
 			},
@@ -411,8 +411,8 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 		},
 		{
 			name: "orWherePivotNotIn closure subquery",
-			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
-				return r.OrWherePivotNotIn("type", func(sub contractsorm.Query) contractsorm.Query {
+			apply: func(_ contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.OrWherePivotNotIn("type", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Table("blocked_types").Select("name").Where("code", 9)
 				})
 			},
@@ -421,8 +421,8 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 		},
 		{
 			name: "Expression column with wherePivotIn subquery",
-			apply: func(_ contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
-				return r.WherePivotIn(expression, func(sub contractsorm.Query) contractsorm.Query {
+			apply: func(_ contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+				return r.WherePivotIn(expression, func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.Table("allowed_keys").Select("key").Where("enabled", true)
 				})
 			},
@@ -431,7 +431,7 @@ func TestMany2Many_WherePivotAndWherePivotInSubqueries(t *testing.T) {
 		},
 		{
 			name: "Expression column with wherePivotNotIn builder subquery",
-			apply: func(b contractsorm.Query, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
+			apply: func(b contractsorm.EngineQuery, r contractsorm.BelongsToManyRelation) contractsorm.BelongsToManyRelation {
 				sub := b.Table("blocked_keys").Select("key").Where("code", 7)
 				return r.WherePivotNotIn(expression, sub)
 			},

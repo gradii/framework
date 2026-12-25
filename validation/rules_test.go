@@ -10,8 +10,11 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 
+	contractsdatabase "github.com/gradii/framework/contracts/database"
 	contractsvalidation "github.com/gradii/framework/contracts/validation"
-	mocksorm "github.com/gradii/framework/mocks/database/orm"
+	databasedb "github.com/gradii/framework/database/db"
+	mocksdb "github.com/gradii/framework/mocks/database/db"
+	mocksdriver "github.com/gradii/framework/mocks/database/driver"
 	mocksfoundation "github.com/gradii/framework/mocks/foundation"
 )
 
@@ -3931,8 +3934,8 @@ func TestDatabaseRuleValues(t *testing.T) {
 type DBRulesTestSuite struct {
 	suite.Suite
 	mockApp   *mocksfoundation.Application
-	mockOrm   *mocksorm.Orm
-	mockQuery *mocksorm.Query
+	mockDB    *mocksdb.DB
+	mockQuery *mocksdb.Query
 }
 
 func TestDBRulesTestSuite(t *testing.T) {
@@ -3940,8 +3943,8 @@ func TestDBRulesTestSuite(t *testing.T) {
 }
 
 func (s *DBRulesTestSuite) SetupTest() {
-	s.mockOrm = mocksorm.NewOrm(s.T())
-	s.mockQuery = mocksorm.NewQuery(s.T())
+	s.mockDB = mocksdb.NewDB(s.T())
+	s.mockQuery = mocksdb.NewQuery(s.T())
 	s.mockApp = mocksfoundation.NewApplication(s.T())
 
 	previousApp := registeredApp
@@ -3954,10 +3957,9 @@ func (s *DBRulesTestSuite) SetupTest() {
 // --- exists rule tests ---
 
 func (s *DBRulesTestSuite) TestRuleExists_SingleColumn_Found() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
 
@@ -3971,10 +3973,9 @@ func (s *DBRulesTestSuite) TestRuleExists_SingleColumn_Found() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_SingleColumn_NotFound() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "notfound@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(false, nil).Once()
 
@@ -3988,10 +3989,9 @@ func (s *DBRulesTestSuite) TestRuleExists_SingleColumn_NotFound() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_DefaultColumn() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
 
@@ -4005,10 +4005,9 @@ func (s *DBRulesTestSuite) TestRuleExists_DefaultColumn() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_MultipleColumns_OR() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().OrWhere("username", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
@@ -4023,10 +4022,9 @@ func (s *DBRulesTestSuite) TestRuleExists_MultipleColumns_OR() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_MultipleColumns_ThreeFields() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "value").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().OrWhere("username", "value").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().OrWhere("phone", "value").Return(s.mockQuery).Once()
@@ -4042,16 +4040,20 @@ func (s *DBRulesTestSuite) TestRuleExists_MultipleColumns_ThreeFields() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_ConnectionTable() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Connection("mysql").Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	type ctxKey string
+	reqCtx := context.WithValue(context.Background(), ctxKey("k"), "v")
+	connDB := mocksdb.NewDB(s.T())
+	ctxDB := mocksdb.NewDB(s.T())
+
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Connection("mysql").Return(connDB).Once()
+	connDB.EXPECT().WithContext(reqCtx).Return(ctxDB).Once()
+	ctxDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
 
 	ctx := &RuleContext{
-		Ctx:        context.Background(),
+		Ctx:        reqCtx,
 		Attribute:  "email",
 		Value:      "test@example.com",
 		Parameters: []string{"mysql.users", "email"},
@@ -4060,7 +4062,7 @@ func (s *DBRulesTestSuite) TestRuleExists_ConnectionTable() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_OrmNil() {
-	s.mockApp.EXPECT().MakeOrm().Return(nil).Once()
+	s.mockApp.EXPECT().MakeDB().Return(nil).Once()
 
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
@@ -4072,7 +4074,7 @@ func (s *DBRulesTestSuite) TestRuleExists_OrmNil() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_NoParameters() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
 		Attribute:  "email",
@@ -4085,10 +4087,9 @@ func (s *DBRulesTestSuite) TestRuleExists_NoParameters() {
 // --- unique rule tests ---
 
 func (s *DBRulesTestSuite) TestRuleUnique_IsUnique() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
 
@@ -4102,10 +4103,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_IsUnique() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_NotUnique() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "taken@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(1), nil).Once()
 
@@ -4119,10 +4119,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_NotUnique() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_DefaultColumn() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
 
@@ -4136,10 +4135,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_DefaultColumn() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_WithExcept() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().WhereNotIn("id", []any{"5"}).Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
@@ -4154,10 +4152,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_WithExcept() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_WithCustomIdColumnAndExcept() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().WhereNotIn("user_id", []any{"5"}).Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
@@ -4172,10 +4169,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_WithCustomIdColumnAndExcept() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_WithMultipleExcepts() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().WhereNotIn("id", []any{"1", "2", "3"}).Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
@@ -4190,10 +4186,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_WithMultipleExcepts() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_WithDefaultIdColumn() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().WhereNotIn("id", []any{"5"}).Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
@@ -4208,16 +4203,20 @@ func (s *DBRulesTestSuite) TestRuleUnique_WithDefaultIdColumn() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_ConnectionTable() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Connection("pgsql").Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("users").Return(s.mockQuery).Once()
+	type ctxKey string
+	reqCtx := context.WithValue(context.Background(), ctxKey("k"), "v")
+	connDB := mocksdb.NewDB(s.T())
+	ctxDB := mocksdb.NewDB(s.T())
+
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Connection("pgsql").Return(connDB).Once()
+	connDB.EXPECT().WithContext(reqCtx).Return(ctxDB).Once()
+	ctxDB.EXPECT().Table("users").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("email", "test@example.com").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
 
 	ctx := &RuleContext{
-		Ctx:        context.Background(),
+		Ctx:        reqCtx,
 		Attribute:  "email",
 		Value:      "test@example.com",
 		Parameters: []string{"pgsql.users", "email"},
@@ -4226,10 +4225,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_ConnectionTable() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_IntegerValueBindsAsString() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("coupons").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("coupons").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("code", "0").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(false, nil).Once()
 
@@ -4243,10 +4241,9 @@ func (s *DBRulesTestSuite) TestRuleExists_IntegerValueBindsAsString() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_BoolValueBindsAsString() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Twice()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Twice()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Twice()
-	s.mockQuery.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Twice()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Twice()
+	s.mockDB.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
 	s.mockQuery.EXPECT().Where("code", "0").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("code", "1").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
@@ -4265,10 +4262,9 @@ func (s *DBRulesTestSuite) TestRuleExists_BoolValueBindsAsString() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_ArrayValueChecksEveryElement() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Twice()
-	s.mockQuery.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
 	s.mockQuery.EXPECT().Where("code", "SAVE50").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("code", "NOPE").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
@@ -4284,10 +4280,9 @@ func (s *DBRulesTestSuite) TestRuleExists_ArrayValueChecksEveryElement() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_NumericArrayElementBindsAsString() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("coupons").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("coupons").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("code", "0").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(false, nil).Once()
 
@@ -4301,10 +4296,9 @@ func (s *DBRulesTestSuite) TestRuleExists_NumericArrayElementBindsAsString() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_NamedByteSliceIsOneBinding() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Once()
-	s.mockQuery.EXPECT().Table("coupons").Return(s.mockQuery).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("coupons").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("code", "SAVE50").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
 
@@ -4318,7 +4312,7 @@ func (s *DBRulesTestSuite) TestRuleExists_NamedByteSliceIsOneBinding() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_UnsupportedValueShape() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
 
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
@@ -4330,7 +4324,7 @@ func (s *DBRulesTestSuite) TestRuleExists_UnsupportedValueShape() {
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_EmptyArray() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
 
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
@@ -4342,10 +4336,9 @@ func (s *DBRulesTestSuite) TestRuleExists_EmptyArray() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_NumberAndBoolBindAsString() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Twice()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Twice()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Twice()
-	s.mockQuery.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Twice()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Twice()
+	s.mockDB.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
 	s.mockQuery.EXPECT().Where("code", "0").Return(s.mockQuery).Twice()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(1), nil).Once()
@@ -4363,10 +4356,9 @@ func (s *DBRulesTestSuite) TestRuleUnique_NumberAndBoolBindAsString() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_ArrayValueChecksEveryElement() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().WithContext(mock.Anything).Return(s.mockOrm).Once()
-	s.mockOrm.EXPECT().Query().Return(s.mockQuery).Twice()
-	s.mockQuery.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("coupons").Return(s.mockQuery).Twice()
 	s.mockQuery.EXPECT().Where("code", "0").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Where("code", "1").Return(s.mockQuery).Once()
 	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Twice()
@@ -4381,7 +4373,7 @@ func (s *DBRulesTestSuite) TestRuleUnique_ArrayValueChecksEveryElement() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_UnsupportedValueShape() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
 
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
@@ -4393,7 +4385,7 @@ func (s *DBRulesTestSuite) TestRuleUnique_UnsupportedValueShape() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_EmptyArray() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
 
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
@@ -4405,7 +4397,7 @@ func (s *DBRulesTestSuite) TestRuleUnique_EmptyArray() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_OrmNil() {
-	s.mockApp.EXPECT().MakeOrm().Return(nil).Once()
+	s.mockApp.EXPECT().MakeDB().Return(nil).Once()
 
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
@@ -4417,7 +4409,7 @@ func (s *DBRulesTestSuite) TestRuleUnique_OrmNil() {
 }
 
 func (s *DBRulesTestSuite) TestRuleUnique_NoParameters() {
-	s.mockApp.EXPECT().MakeOrm().Return(s.mockOrm).Once()
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
 	ctx := &RuleContext{
 		Ctx:        context.Background(),
 		Attribute:  "email",
@@ -4425,6 +4417,136 @@ func (s *DBRulesTestSuite) TestRuleUnique_NoParameters() {
 		Parameters: []string{},
 	}
 	s.False(ruleUnique(ctx))
+}
+
+func (s *DBRulesTestSuite) TestRuleExists_NilHandlesAndUnconfiguredDB() {
+	s.Run("nil Connection", func() {
+		s.SetupTest()
+		s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+		s.mockDB.EXPECT().Connection("mysql").Return(nil).Once()
+
+		s.False(ruleExists(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"mysql.users", "email"},
+		}))
+	})
+
+	s.Run("nil WithContext", func() {
+		s.SetupTest()
+		s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+		s.mockDB.EXPECT().WithContext(mock.Anything).Return(nil).Once()
+
+		s.False(ruleExists(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"users", "email"},
+		}))
+	})
+
+	s.Run("nil Table", func() {
+		s.SetupTest()
+		s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+		s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+		s.mockDB.EXPECT().Table("users").Return(nil).Once()
+
+		s.False(ruleExists(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"users", "email"},
+		}))
+	})
+
+	s.Run("unconfigured concrete DB", func() {
+		s.SetupTest()
+		pool := contractsdatabase.Pool{
+			Writers: []contractsdatabase.Config{{Driver: "custom_test_driver", Connection: "default", Database: ""}},
+		}
+		driver := mocksdriver.NewDriver(s.T())
+		driver.EXPECT().Pool().Return(pool)
+		driver.EXPECT().Grammar().Return(nil)
+
+		unconfiguredDB, err := databasedb.NewDB(context.Background(), nil, driver, nil, nil, nil)
+		s.Require().NoError(err)
+		s.False(unconfiguredDB.HasConnection())
+
+		s.mockApp.EXPECT().MakeDB().Return(unconfiguredDB).Once()
+
+		s.False(ruleExists(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"users", "email"},
+		}))
+	})
+}
+
+func (s *DBRulesTestSuite) TestRuleUnique_NilHandlesAndUnconfiguredDB() {
+	s.Run("nil Connection", func() {
+		s.SetupTest()
+		s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+		s.mockDB.EXPECT().Connection("pgsql").Return(nil).Once()
+
+		s.False(ruleUnique(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"pgsql.users", "email"},
+		}))
+	})
+
+	s.Run("nil WithContext", func() {
+		s.SetupTest()
+		s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+		s.mockDB.EXPECT().WithContext(mock.Anything).Return(nil).Once()
+
+		s.False(ruleUnique(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"users", "email"},
+		}))
+	})
+
+	s.Run("nil Table", func() {
+		s.SetupTest()
+		s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+		s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+		s.mockDB.EXPECT().Table("users").Return(nil).Once()
+
+		s.False(ruleUnique(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"users", "email"},
+		}))
+	})
+
+	s.Run("unconfigured concrete DB", func() {
+		s.SetupTest()
+		pool := contractsdatabase.Pool{
+			Writers: []contractsdatabase.Config{{Driver: "custom_test_driver", Connection: "default", Database: ""}},
+		}
+		driver := mocksdriver.NewDriver(s.T())
+		driver.EXPECT().Pool().Return(pool)
+		driver.EXPECT().Grammar().Return(nil)
+
+		unconfiguredDB, err := databasedb.NewDB(context.Background(), nil, driver, nil, nil, nil)
+		s.Require().NoError(err)
+		s.False(unconfiguredDB.HasConnection())
+
+		s.mockApp.EXPECT().MakeDB().Return(unconfiguredDB).Once()
+
+		s.False(ruleUnique(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      "test@example.com",
+			Parameters: []string{"users", "email"},
+		}))
+	})
 }
 
 // ===== Deprecated Rule Aliases =====

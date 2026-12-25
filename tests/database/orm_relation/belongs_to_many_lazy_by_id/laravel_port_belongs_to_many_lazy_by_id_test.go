@@ -81,10 +81,10 @@ func (belongsToManyLazyByIdArticle) TableName() string { return "articles" }
 
 // belongsToManyLazyByIdSchema mirrors the corpus's createSchema(): the pivot carries Laravel's
 // foreign keys onto articles.aid and users.id (the harness enables the foreign_keys pragma).
-func belongsToManyLazyByIdSchema(t *testing.T, query contractsorm.Query) {
+func belongsToManyLazyByIdSchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement, email varchar not null unique)`,
 		`create table articles (aid integer primary key autoincrement, title varchar not null)`,
 		`create table article_user (article_id integer not null, user_id integer not null, foreign key (article_id) references articles (aid), foreign key (user_id) references users (id))`,
@@ -95,18 +95,18 @@ func belongsToManyLazyByIdSchema(t *testing.T, query contractsorm.Query) {
 // through the relation writer. The pivot's insertion order differs from the key order lazyById
 // walks, which is the point of the corpus test. Laravel bulk-inserts the articles through the query
 // builder; the port creates them row by row — same rows, same ids.
-func belongsToManyLazyByIdSeedData(t *testing.T, query contractsorm.Query) {
+func belongsToManyLazyByIdSeedData(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
 	user := belongsToManyLazyByIdUser{ID: 1, Email: "taylorotwell@gmail.com"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, tx.Query[belongsToManyLazyByIdUser]().Create(&user))
 
 	for aid := uint(1); aid <= 3; aid++ {
 		article := belongsToManyLazyByIdArticle{ID: aid, Title: "Another title"}
-		require.NoError(t, cloneRelationQuery(t, query).Create(&article))
+		require.NoError(t, tx.Query[belongsToManyLazyByIdArticle]().Create(&article))
 	}
 
-	_, err := cloneRelationQuery(t, query).Relation(&user, "Articles").Sync([]any{3, 1, 2})
+	_, err := tx.Many2Many[belongsToManyLazyByIdArticle](&user, "Articles").Sync([]any{3, 1, 2})
 	require.NoError(t, err)
 }
 
@@ -114,22 +114,20 @@ func belongsToManyLazyByIdSeedData(t *testing.T, query contractsorm.Query) {
 
 // TestBelongsToManyLazyById_BelongsToLazyById ports testBelongsToLazyById.
 func TestBelongsToManyLazyById_BelongsToLazyById(t *testing.T) {
-	query := newRelationQuery(t)
-	belongsToManyLazyByIdSchema(t, query)
-	belongsToManyLazyByIdSeedData(t, query)
+	tx := newRelationQuery(t)
+	belongsToManyLazyByIdSchema(t, tx)
+	belongsToManyLazyByIdSeedData(t, tx)
 
 	// Laravel: $user = User::query()->first().
-	user := belongsToManyLazyByIdUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&user).First(&user))
+	user, err := tx.Query[belongsToManyLazyByIdUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, user)
 	require.Equal(t, uint(1), user.ID)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	article := belongsToManyLazyByIdArticle{}
 	i := 0
-	require.NoError(t, withContext.WithContext(ctx).Related(&user, "Articles").LazyById(1, &article, func(index int) error {
+	require.NoError(t, tx.WithContext(ctx).Many2Many[belongsToManyLazyByIdArticle](user, "Articles").LazyById(1, func(article *belongsToManyLazyByIdArticle, index int) error {
 		i++
 		require.Equal(t, i, int(article.ID))
 		require.Equal(t, i-1, index)

@@ -18,14 +18,12 @@ import (
 //   2. tests/Integration/Database/EloquentModelLoadMissingTest.php (2 tests)
 //   3. tests/Integration/Database/EloquentCollectionLoadMissingTest.php (11 tests)
 
-func lazyWithQueryLog(t *testing.T, query contractsorm.Query) (contractsorm.Query, context.Context) {
+func lazyWithQueryLog(t *testing.T, query *contractsorm.Tx) (*contractsorm.Tx, context.Context) {
 	t.Helper()
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withCtx, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must implement QueryWithContext")
 
-	return withCtx.WithContext(ctx), ctx
+	return query.WithContext(ctx), ctx
 }
 
 // =============================================================================
@@ -87,30 +85,30 @@ func TestEloquentLazyEagerLoading_ItBasic(t *testing.T) {
 	)
 
 	one := lelModel1{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&one))
+	require.NoError(t, query.Query[lelModel1]().Create(&one))
 
 	two := lelModel2{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Twos").Create(&two))
+	require.NoError(t, query.HasMany[lelModel2](&one, "Twos").Create(&two))
 
 	three := lelModel3{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&one, "Threes").Create(&three))
+	require.NoError(t, query.HasMany[lelModel3](&one, "Threes").Create(&three))
 
 	// Model1 carries protected $with = ['twos'] in PHP, so finding it eager-loads Twos while
 	// leaving Threes unloaded. Use a bounded context so a connection-pool leak in Find+With fails
 	// promptly instead of hanging for the full test binary timeout.
 	findCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	findQuery := cloneRelationQuery(t, query).(contractsorm.QueryWithContext).WithContext(findCtx)
 
-	var model lelModel1
-	require.NoError(t, findQuery.With("Twos").Find(&model, one.ID))
+	model, err := query.WithContext(findCtx).Query[lelModel1]().With("Twos").Find(one.ID)
+	require.NoError(t, err)
+	require.NotNil(t, model)
 
 	assert.NotNil(t, model.Twos)
 	assert.Len(t, model.Twos, 1)
 	assert.Nil(t, model.Threes)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.Load(&model, "Threes"))
+	require.NoError(t, logged.Query[lelModel1]().Load(model, "Threes"))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 1)
@@ -174,7 +172,7 @@ func (mlmPost) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-func mlmSetup(t *testing.T) contractsorm.Query {
+func mlmSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	query := newRelationQuery(t)
@@ -186,28 +184,30 @@ func mlmSetup(t *testing.T) contractsorm.Query {
 	)
 
 	post := mlmPost{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&post))
+	require.NoError(t, query.Query[mlmPost]().Create(&post))
 
 	hello := "Hello <u:1> <u:2>"
 	c1 := mlmComment{ParentID: nil, PostID: 1, Content: &hello}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&c1))
+	require.NoError(t, query.Query[mlmComment]().Create(&c1))
 
 	parentID := uint64(1)
 	c2 := mlmComment{ParentID: &parentID, PostID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&c2))
+	require.NoError(t, query.Query[mlmComment]().Create(&c2))
 
 	u1 := mlmUser{Name: "Taylor"}
 	u2 := mlmUser{Name: "Otwell"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&u1))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&u2))
+	require.NoError(t, query.Query[mlmUser]().Create(&u1))
+	require.NoError(t, query.Query[mlmUser]().Create(&u2))
 
-	var firstComment mlmComment
-	require.NoError(t, cloneRelationQuery(t, query).OrderBy("id").First(&firstComment))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&firstComment, "MentionsUsers").(contractsorm.BelongsToManyRelation).Attach([]any{1, 2}))
+	firstComment, err := query.Query[mlmComment]().OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, firstComment)
+	require.NoError(t, query.Many2Many[mlmUser](firstComment, "MentionsUsers").Attach([]any{1, 2}))
 
-	var firstPost mlmPost
-	require.NoError(t, cloneRelationQuery(t, query).OrderBy("id").First(&firstPost))
-	_, err := cloneRelationQuery(t, query).Model(&firstPost).Where("id", firstPost.ID).Update("first_comment_id", 1)
+	firstPost, err := query.Query[mlmPost]().OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, firstPost)
+	_, err = query.Query[mlmPost]().Where("id", firstPost.ID).Update("first_comment_id", 1)
 	require.NoError(t, err)
 
 	return query
@@ -216,12 +216,13 @@ func mlmSetup(t *testing.T) contractsorm.Query {
 func TestEloquentModelLoadMissing_LoadMissing(t *testing.T) {
 	query := mlmSetup(t)
 
-	var post mlmPost
-	require.NoError(t, cloneRelationQuery(t, query).With("Comments").OrderBy("id").First(&post))
+	post, err := query.Query[mlmPost]().With("Comments").OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, post)
 	require.Len(t, post.Comments, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&post, "Comments.Parent"))
+	require.NoError(t, logged.Query[mlmPost]().LoadMissing(post, "Comments.Parent"))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 1, "Comments is already loaded, so only Parent must be queried")
@@ -234,12 +235,12 @@ func TestEloquentModelLoadMissing_LoadMissing(t *testing.T) {
 func TestEloquentModelLoadMissing_LoadMissingNoUnnecessaryAttributeMutatorAccess(t *testing.T) {
 	query := mlmSetup(t)
 
-	var posts []mlmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&mlmPost{}).Get(&posts))
+	posts, err := query.Query[mlmPost]().Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 1)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "FirstComment.Parent"))
+	require.NoError(t, logged.Query[mlmPost]().LoadMissingMany(&posts, "FirstComment.Parent"))
 
 	// FirstComment resolves to Comment 1 whose parent_id is NULL, so only 1 query (loading
 	// FirstComment) executes and Parent short-circuits on empty FK keys with 0 queries.
@@ -353,7 +354,7 @@ func (clmPostSubSubRelation) TableName() string { return "post_sub_sub_relations
 func clmUintPtr(v uint64) *uint64 { return &v }
 
 // clmSetup mirrors EloquentCollectionLoadMissingTest::afterRefreshingDatabase().
-func clmSetup(t *testing.T) contractsorm.Query {
+func clmSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	query := newRelationQuery(t)
@@ -368,31 +369,31 @@ func clmSetup(t *testing.T) contractsorm.Query {
 	)
 
 	user := clmUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[clmUser]().Create(&user))
 
 	p1 := clmPost{UserID: 1}
 	p2 := clmPost{UserID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&p1))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&p2))
+	require.NoError(t, query.Query[clmPost]().Create(&p1))
+	require.NoError(t, query.Query[clmPost]().Create(&p2))
 
 	c1 := clmComment{ParentID: nil, PostID: clmUintPtr(1)}
 	c2 := clmComment{ParentID: clmUintPtr(1), PostID: clmUintPtr(1)}
 	c3 := clmComment{ParentID: clmUintPtr(2), PostID: clmUintPtr(1)}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&c1))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&c2))
-	require.NoError(t, cloneRelationQuery(t, query).Create(&c3))
+	require.NoError(t, query.Query[clmComment]().Create(&c1))
+	require.NoError(t, query.Query[clmComment]().Create(&c2))
+	require.NoError(t, query.Query[clmComment]().Create(&c3))
 
 	rev := clmRevision{CommentID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&rev))
+	require.NoError(t, query.Query[clmRevision]().Create(&rev))
 
 	pr := clmPostRelation{PostID: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&pr))
+	require.NoError(t, query.Query[clmPostRelation]().Create(&pr))
 
 	psr := clmPostSubRelation{PostRelationID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&psr))
+	require.NoError(t, query.Query[clmPostSubRelation]().Create(&psr))
 
 	pssr := clmPostSubSubRelation{PostSubRelationID: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&pssr))
+	require.NoError(t, query.Query[clmPostSubSubRelation]().Create(&pssr))
 
 	return query
 }
@@ -400,12 +401,12 @@ func clmSetup(t *testing.T) contractsorm.Query {
 func TestEloquentCollectionLoadMissing_LoadMissing(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("Comments", "User").OrderBy("id").Get(&posts))
+	posts, err := query.Query[clmPost]().With("Comments", "User").OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "Comments.Parent.Revisions:revisions.comment_id", "User:id"))
+	require.NoError(t, logged.Query[clmPost]().LoadMissingMany(&posts, "Comments.Parent.Revisions:revisions.comment_id", "User:id"))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 2, "Comments and User are already loaded; only Parent and Revisions must run")
@@ -421,14 +422,14 @@ func TestEloquentCollectionLoadMissing_LoadMissing(t *testing.T) {
 func TestEloquentCollectionLoadMissing_LoadMissingWithClosure(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("Comments").OrderBy("id").Get(&posts))
+	posts, err := query.Query[clmPost]().With("Comments").OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "Comments.Parent", func(q contractsorm.Query) contractsorm.Query {
+	require.NoError(t, logged.Query[clmPost]().LoadMissingMany(&posts, "Comments.Parent", contractsorm.Rel[clmComment](func(q contractsorm.Query[clmComment]) contractsorm.Query[clmComment] {
 		return q.Select("id")
-	}))
+	})))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 1)
@@ -443,12 +444,12 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithClosure(t *testing.T) {
 func TestEloquentCollectionLoadMissing_LoadMissingWithDuplicateRelationName(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("Comments").OrderBy("id").Get(&posts))
+	posts, err := query.Query[clmPost]().With("Comments").OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "Comments.Parent.Parent"))
+	require.NoError(t, logged.Query[clmPost]().LoadMissingMany(&posts, "Comments.Parent.Parent"))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 2)
@@ -467,9 +468,10 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithDuplicateRelationName(t *t
 func TestEloquentCollectionLoadMissing_LoadMissingWithoutInitialLoad(t *testing.T) {
 	query := clmSetup(t)
 
-	var user clmUser
-	require.NoError(t, cloneRelationQuery(t, query).OrderBy("id").First(&user))
-	require.NoError(t, cloneRelationQuery(t, query).LoadMissing(&user, "Posts.PostRelation.PostSubRelations.PostSubSubRelations"))
+	user, err := query.Query[clmUser]().OrderBy("id").First()
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	require.NoError(t, query.Query[clmUser]().LoadMissing(user, "Posts.PostRelation.PostSubRelations.PostSubSubRelations"))
 
 	require.Len(t, user.Posts, 2)
 	assert.Nil(t, user.Posts[0].PostRelation)
@@ -483,12 +485,12 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithoutInitialLoad(t *testing.
 func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArraySyntax(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("User").OrderBy("id").Get(&posts))
+	posts, err := query.Query[clmPost]().With("User").OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "User", map[string]any{
+	require.NoError(t, logged.Query[clmPost]().LoadMissingMany(&posts, "User", map[string]any{
 		"Comments": []string{"Parent"},
 	}))
 
@@ -506,12 +508,12 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArraySyntax(t *testi
 func TestEloquentCollectionLoadMissing_LoadMissingWithMultipleDotNotationRelations(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("Comments").OrderBy("id").Get(&posts))
+	posts, err := query.Query[clmPost]().With("Comments").OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "Comments.Parent", "User.Posts"))
+	require.NoError(t, logged.Query[clmPost]().LoadMissingMany(&posts, "Comments.Parent", "User.Posts"))
 
 	logs := databasedb.GetQueryLog(ctx)
 	assert.Len(t, logs, 3, "Comments is already loaded; Parent, User, and User.Posts must run 3 queries")
@@ -527,12 +529,12 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithMultipleDotNotationRelatio
 func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArrayWithColon(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("Comments").OrderBy("id").Get(&posts))
+	posts, err := query.Query[clmPost]().With("Comments").OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "Comments", map[string]any{
+	require.NoError(t, logged.Query[clmPost]().LoadMissingMany(&posts, "Comments", map[string]any{
 		"Comments": []string{"Parent:id"},
 	}))
 
@@ -549,12 +551,13 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArrayWithColon(t *te
 func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArray(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []*clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("Comments").OrderBy("id").Get(&posts))
-	require.Len(t, posts, 2)
+	postsSlice, err := query.Query[clmPost]().With("Comments").OrderBy("id").Get()
+	require.NoError(t, err)
+	require.Len(t, postsSlice, 2)
+	posts := []*clmPost{&postsSlice[0], &postsSlice[1]}
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "Comments", map[string]any{
+	require.NoError(t, cloneEngineQuery(t, logged).LoadMissing(&posts, "Comments", map[string]any{
 		"Comments": []string{"Parent"},
 	}))
 
@@ -570,16 +573,16 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArray(t *testing.T) 
 func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArrayWithClosure(t *testing.T) {
 	query := clmSetup(t)
 
-	var posts []clmPost
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmPost{}).With("Comments").OrderBy("id").Get(&posts))
+	posts, err := query.Query[clmPost]().With("Comments").OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, posts, 2)
 
 	logged, ctx := lazyWithQueryLog(t, query)
-	require.NoError(t, logged.LoadMissing(&posts, "Comments", map[string]any{
+	require.NoError(t, logged.Query[clmPost]().LoadMissingMany(&posts, "Comments", map[string]any{
 		"Comments": map[string]any{
-			"Parent": func(q contractsorm.Query) contractsorm.Query {
+			"Parent": contractsorm.Rel[clmComment](func(q contractsorm.Query[clmComment]) contractsorm.Query[clmComment] {
 				return q.Select("id")
-			},
+			}),
 		},
 	}))
 
@@ -596,11 +599,12 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithNestedArrayWithClosure(t *
 func TestEloquentCollectionLoadMissing_LoadMissingWithMultipleNestedArrays(t *testing.T) {
 	query := clmSetup(t)
 
-	var users []*clmUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmUser{}).OrderBy("id").Get(&users))
-	require.Len(t, users, 1)
+	usersSlice, err := query.Query[clmUser]().OrderBy("id").Get()
+	require.NoError(t, err)
+	require.Len(t, usersSlice, 1)
+	users := []*clmUser{&usersSlice[0]}
 
-	require.NoError(t, cloneRelationQuery(t, query).LoadMissing(&users, "Posts", map[string]any{
+	require.NoError(t, cloneEngineQuery(t, query).LoadMissing(&users, "Posts", map[string]any{
 		"Posts": map[string]any{
 			"PostRelation": map[string]any{
 				"PostSubRelations": []string{"PostSubSubRelations"},
@@ -621,11 +625,11 @@ func TestEloquentCollectionLoadMissing_LoadMissingWithMultipleNestedArrays(t *te
 func TestEloquentCollectionLoadMissing_LoadMissingWithMultipleNestedArraysCombinedWithDotNotation(t *testing.T) {
 	query := clmSetup(t)
 
-	var users []clmUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&clmUser{}).OrderBy("id").Get(&users))
+	users, err := query.Query[clmUser]().OrderBy("id").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 
-	require.NoError(t, cloneRelationQuery(t, query).LoadMissing(&users, "Posts", map[string]any{
+	require.NoError(t, query.Query[clmUser]().LoadMissingMany(&users, "Posts", map[string]any{
 		"Posts": map[string]any{
 			"PostRelation": []string{"PostSubRelations.PostSubSubRelations"},
 		},

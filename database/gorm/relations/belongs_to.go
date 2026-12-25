@@ -1,6 +1,9 @@
 package relations
 
-import contractsorm "github.com/gradii/framework/contracts/database/orm"
+import (
+	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	"github.com/gradii/framework/errors"
+)
 
 // belongsToRelationQuery is the leaf for the BelongsTo / MorphTo kinds — Eloquent's BelongsTo on
 // the relation object. Laravel's MorphTo extends BelongsTo (overriding only the read internals
@@ -12,17 +15,29 @@ import contractsorm "github.com/gradii/framework/contracts/database/orm"
 // convention).
 type belongsToRelationQuery struct{ *relationQuery }
 
+func (b *belongsToRelationQuery) associateBuilder() Builder {
+	if b.info.Kind == KindMorphTo {
+		if err := b.BuilderErr(); errors.Is(err, errors.OrmRelationModelMismatch) || errors.Is(err, errors.OrmMorphTypeUnknown) {
+			if clean, ok := BuilderOf(b.Builder.NewQuery()); ok {
+				return clean
+			}
+		}
+	}
+
+	return b.Builder
+}
+
 func (b *belongsToRelationQuery) Associate(owner any) error {
-	return b.Builder.AssociateRelation(b.parent, b.name, owner)
+	return b.associateBuilder().AssociateRelation(b.parent, b.name, owner)
 }
 
 func (b *belongsToRelationQuery) Dissociate() error {
-	return b.Builder.DissociateRelation(b.parent, b.name)
+	return b.associateBuilder().DissociateRelation(b.parent, b.name)
 }
 
 // Disassociate is the MorphTo spelling of Dissociate — Eloquent's MorphTo::disassociate.
 func (b *belongsToRelationQuery) Disassociate() error {
-	return b.Builder.DissociateRelation(b.parent, b.name)
+	return b.associateBuilder().DissociateRelation(b.parent, b.name)
 }
 
 // GetChild gets the child model that holds the foreign key: the parent the relation was resolved

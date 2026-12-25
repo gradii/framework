@@ -36,17 +36,17 @@ type subqueryScopeOwner struct {
 func (subqueryScopeOwner) TableName() string { return "rel_deep_owners" }
 
 func (subqueryScopeOwner) Relations() map[string]contractsorm.Relation {
-	mountActive := func(q contractsorm.Query) contractsorm.Query {
-		return q.ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) })
+	mountActive := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) })
 	}
 	return map[string]contractsorm.Relation{
 		"Mids": contractsorm.HasMany{Related: &relDeepMid{}, ForeignKey: "owner_id", OnQuery: mountActive},
 		"TrashedMids": contractsorm.HasMany{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return mountActive(q).WithTrashed() }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return mountActive(q).WithTrashed() }},
 		"OnlyTrashedMids": contractsorm.HasMany{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return mountActive(q).OnlyTrashed() }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return mountActive(q).OnlyTrashed() }},
 		"NamedRmMids": contractsorm.HasMany{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return mountActive(q).RemoveScope("active") }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return mountActive(q).RemoveScope("active") }},
 	}
 }
 
@@ -62,7 +62,7 @@ func subquerySelectSQL(t *testing.T, q *OrmBuilder, dest any) string {
 // WithTrashed() inside the closure drops the SoftDeletingScope, so the default "is null" is gone
 // while the related model's own user scope stays - oracle probe5 G3.
 func TestSubqueryScopeRemoval_CallbackWithTrashedDropsTheSoftDeletePredicate(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WithTrashed()
 	}).(*OrmBuilder)
 
@@ -71,7 +71,7 @@ func TestSubqueryScopeRemoval_CallbackWithTrashedDropsTheSoftDeletePredicate(t *
 
 // OnlyTrashed() inside the closure replaces the default predicate with "is not null" - oracle G3.
 func TestSubqueryScopeRemoval_CallbackOnlyTrashedEmitsIsNotNull(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OnlyTrashed()
 	}).(*OrmBuilder)
 
@@ -80,7 +80,7 @@ func TestSubqueryScopeRemoval_CallbackOnlyTrashedEmitsIsNotNull(t *testing.T) {
 
 // RemoveScope(SoftDeletingScope) inside the closure drops only that predicate - oracle G1.
 func TestSubqueryScopeRemoval_CallbackRemoveScopeSoftDeleting(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.RemoveScope(contractsorm.SoftDeletingScope)
 	}).(*OrmBuilder)
 
@@ -89,7 +89,7 @@ func TestSubqueryScopeRemoval_CallbackRemoveScopeSoftDeleting(t *testing.T) {
 
 // Removing both built-in soft delete and mounted scope inside the closure drops every scope - oracle G1.
 func TestSubqueryScopeRemoval_CallbackRemovesBothScopes(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope("active")
 	}).(*OrmBuilder)
 
@@ -99,7 +99,7 @@ func TestSubqueryScopeRemoval_CallbackRemovesBothScopes(t *testing.T) {
 // RemoveScope("active") inside the closure drops only the named user scope, keeping the
 // SoftDeletingScope predicate - oracle G2.
 func TestSubqueryScopeRemoval_CallbackNamedUserScopeRemoval(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.RemoveScope("active")
 	}).(*OrmBuilder)
 
@@ -141,7 +141,7 @@ func TestSubqueryScopeRemoval_SoftDeletePredicatePrecedesTheUserScope(t *testing
 // onlyTrashed() reaches the count subquery too - oracle probe5 G1 (withCount).
 func TestSubqueryScopeRemoval_WithCountCallbackOnlyTrashed(t *testing.T) {
 	q := newRelQueryWith(t, &relDeepOwner{}).
-		WithCount(contractsorm.RelationCount{Name: "Mids", Callback: func(q contractsorm.Query) contractsorm.Query {
+		WithCount(contractsorm.RelationCount{Name: "Mids", Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.OnlyTrashed()
 		}}).(*OrmBuilder)
 
@@ -165,8 +165,8 @@ func (relOwnerOnlyTrashed) TableName() string { return "rel_deep_owners" }
 func (relOwnerOnlyTrashed) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Mids": contractsorm.HasMany{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }).OnlyTrashed()
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }).OnlyTrashed()
 			}},
 	}
 }
@@ -174,7 +174,7 @@ func (relOwnerOnlyTrashed) Relations() map[string]contractsorm.Relation {
 // orWhereHas carries the closure's onlyTrashed() into the exists body exactly as whereHas does -
 // oracle (/tmp/r13v/probe.php and scope_removal_probe5.php G1).
 func TestSubqueryScopeRemoval_OrWhereHasCarriesTheClosureRemoval(t *testing.T) {
-	q := toQuery(newRelQueryWith(t, &relDeepOwner{}).Where("x", 1)).OrWhereHas("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q := toQuery(newRelQueryWith(t, &relDeepOwner{}).Where("x", 1)).OrWhereHas("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OnlyTrashed()
 	}).(*OrmBuilder)
 
@@ -184,12 +184,12 @@ func TestSubqueryScopeRemoval_OrWhereHasCarriesTheClosureRemoval(t *testing.T) {
 // whereDoesntHave: the negation wraps the same exists body, so the removal still governs it - oracle
 // /tmp/r13v/probe.php.
 func TestSubqueryScopeRemoval_WhereDoesntHaveCarriesTheClosureRemoval(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).WhereDoesntHave("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relDeepOwner{}).WhereDoesntHave("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OnlyTrashed()
 	}).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where not exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is not null and "active" = ?)`, subquerySelectSQL(t, q, &[]relDeepOwner{}))
 
-	q2 := newRelQueryWith(t, &relDeepOwner{}).WhereDoesntHave("Mids", func(q contractsorm.Query) contractsorm.Query {
+	q2 := newRelQueryWith(t, &relDeepOwner{}).WhereDoesntHave("Mids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.RemoveScope("active")
 	}).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where not exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null)`, subquerySelectSQL(t, q2, &[]relDeepOwner{}))
@@ -200,12 +200,12 @@ func TestSubqueryScopeRemoval_WhereDoesntHaveCarriesTheClosureRemoval(t *testing
 func TestSubqueryScopeRemoval_WithCountCarriesTheClosureRemovals(t *testing.T) {
 	cases := []struct {
 		name     string
-		callback func(contractsorm.Query) contractsorm.Query
+		callback func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		want     string
 	}{
-		{"withTrashed", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() },
+		{"withTrashed", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WithTrashed() },
 			`select "rel_deep_owners".*, (select count(*) from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "active" = ?) as "mids_count" from "rel_deep_owners"`},
-		{"namedRm", func(q contractsorm.Query) contractsorm.Query { return q.RemoveScope("active") },
+		{"namedRm", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.RemoveScope("active") },
 			`select "rel_deep_owners".*, (select count(*) from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is null) as "mids_count" from "rel_deep_owners"`},
 	}
 
@@ -242,10 +242,10 @@ type relLatestOwner struct {
 func (relLatestOwner) TableName() string { return "rel_deep_owners" }
 
 func (relLatestOwner) Relations() map[string]contractsorm.Relation {
-	active := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
+	active := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }
 	return map[string]contractsorm.Relation{
 		"LatestMid": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("active", active).OfMany("", "")
 			}},
 	}
@@ -259,10 +259,10 @@ type relLatestOwnerRm struct {
 func (relLatestOwnerRm) TableName() string { return "rel_deep_owners" }
 
 func (relLatestOwnerRm) Relations() map[string]contractsorm.Relation {
-	active := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
+	active := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }
 	return map[string]contractsorm.Relation{
 		"LatestMid": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("active", active).RemoveScope("active").OfMany("", "")
 			}},
 	}
@@ -276,10 +276,10 @@ type relLatestOwnerRmAll struct {
 func (relLatestOwnerRmAll) TableName() string { return "rel_deep_owners" }
 
 func (relLatestOwnerRmAll) Relations() map[string]contractsorm.Relation {
-	active := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
+	active := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }
 	return map[string]contractsorm.Relation{
 		"LatestMid": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("active", active).RemoveScope("active").RemoveScope(contractsorm.SoftDeletingScope).OfMany("", "")
 			}},
 	}
@@ -301,7 +301,7 @@ func TestOneOfManyAggregate_CarriesRelatedUserScopes(t *testing.T) {
 	q3 := newRelQueryWith(t, &relLatestOwnerRmAll{}).WhereHas("LatestMid").(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" group by "rel_deep_mids"."owner_id") as "latest_mid" on "latest_mid"."id_aggregate" = "rel_deep_mids"."id" and "latest_mid"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id")`, subquerySelectSQL(t, q3, &[]relLatestOwnerRmAll{}))
 
-	q4 := newRelQueryWith(t, &relLatestOwner{}).WhereHas("LatestMid", func(q contractsorm.Query) contractsorm.Query {
+	q4 := newRelQueryWith(t, &relLatestOwner{}).WhereHas("LatestMid", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OnlyTrashed()
 	}).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "latest_mid" on "latest_mid"."id_aggregate" = "rel_deep_mids"."id" and "latest_mid"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is not null and "active" = ?)`, subquerySelectSQL(t, q4, &[]relLatestOwner{}))
@@ -326,7 +326,7 @@ func TestOneOfManyAggregate_LazyReadCarriesRelatedUserScopes(t *testing.T) {
 	// the aggregate subquery keeps its OfMany-time snapshot (without "active").
 	built2, ok := ormBuilderOf(rel2)
 	require.True(t, ok)
-	built2.ApplyScope("active", func(query contractsorm.Query) contractsorm.Query { return query.Where("active", 1) })
+	built2.ApplyScope("active", func(query contractsorm.EngineQuery) contractsorm.EngineQuery { return query.Where("active", 1) })
 	sql2 := newRelationSQL(t, rel2, &[]relDeepMid{})
 	assert.Contains(t, sql2, `from "rel_deep_mids" where "rel_deep_mids"."owner_id" = ? and "rel_deep_mids"."owner_id" is not null and "rel_deep_mids"."deleted_at" is null group by "rel_deep_mids"."owner_id"`)
 	assert.True(t, strings.HasSuffix(sql2, `where "rel_deep_mids"."owner_id" = ? and "rel_deep_mids"."owner_id" is not null and "rel_deep_mids"."deleted_at" is null and "active" = ?`), sql2)
@@ -340,43 +340,43 @@ type relOfManySnapshotOwner struct {
 func (relOfManySnapshotOwner) TableName() string { return "rel_deep_owners" }
 
 func (relOfManySnapshotOwner) Relations() map[string]contractsorm.Relation {
-	active := func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }
-	high := func(q contractsorm.Query) contractsorm.Query { return q.Where("id", ">", 5) }
+	active := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }
+	high := func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("id", ">", 5) }
 	return map[string]contractsorm.Relation{
 		"LatestPreMount": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("active", active).LatestOfMany()
 			}},
 		"OldestPreMount": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("active", active).OldestOfMany()
 			}},
 		"LatestPostMount": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.LatestOfMany().ApplyScope("active", active)
 			}},
 		"LatestPostRemove": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("active", active).LatestOfMany().RemoveScope("active")
 			}},
 		"OfManyClosureRemove": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", active).OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("active", active).OfMany("id", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.RemoveScope("active")
 				})
 			}},
 		"OfManyClosureAdd": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("active", active).OfMany("id", "max", func(sub contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return q.ApplyScope("active", active).OfMany("id", "max", func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.ApplyScope("high", high)
 				})
 			}},
 		"OfManyMultiLevelAdd": contractsorm.HasOne{Related: &relDeepMid{}, ForeignKey: "owner_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.ApplyScope("active", active).OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "active", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
-				}, func(sub contractsorm.Query) contractsorm.Query {
+				}, func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sub.ApplyScope("high", high)
 				})
 			}},
@@ -385,7 +385,7 @@ func (relOfManySnapshotOwner) Relations() map[string]contractsorm.Relation {
 			Through:   &relDeepMid{},
 			FirstKey:  "owner_id",
 			SecondKey: "mid_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.RemoveScope(contractsorm.SoftDeletableHasManyThrough).
 					ApplyScope("active", active).
 					OfManyColumns([]contractsorm.OfManyColumn{
@@ -474,7 +474,7 @@ func TestOneOfManyConfig_ScopesSnapshotAndMerge(t *testing.T) {
 	t.Run("clone isolates oneOfMany scopes and removal names", func(t *testing.T) {
 		orig := newRelQueryWith(t, &relDeepMid{}).
 			RemoveScope("removed_before").
-			ApplyScope("active", func(q contractsorm.Query) contractsorm.Query { return q.Where("active", 1) }).
+			ApplyScope("active", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("active", 1) }).
 			LatestOfMany().(*OrmBuilder)
 
 		cloned := orig.clone()
@@ -503,12 +503,12 @@ func TestOneOfManyAggregate_WithCountCarriesRelatedUserScope(t *testing.T) {
 // withoutGlobalScope("active") drops every predicate; NamedRmMids + callback onlyTrashed keeps just
 // the "is not null".
 func TestSubqueryScopeRemoval_RelationDefaultAndCallbackRemovalsMerge(t *testing.T) {
-	q := newRelQueryWith(t, &subqueryScopeOwner{}).WhereHas("TrashedMids", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &subqueryScopeOwner{}).WhereHas("TrashedMids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.RemoveScope("active")
 	}).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id")`, subquerySelectSQL(t, q, &[]subqueryScopeOwner{}))
 
-	q2 := newRelQueryWith(t, &subqueryScopeOwner{}).WhereHas("NamedRmMids", func(q contractsorm.Query) contractsorm.Query {
+	q2 := newRelQueryWith(t, &subqueryScopeOwner{}).WhereHas("NamedRmMids", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.OnlyTrashed()
 	}).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "rel_deep_mids"."deleted_at" is not null)`, subquerySelectSQL(t, q2, &[]subqueryScopeOwner{}))
@@ -538,15 +538,17 @@ type subqMorphOwner struct {
 func (subqMorphOwner) TableName() string { return "rel_deep_owners" }
 
 func (subqMorphOwner) Relations() map[string]contractsorm.Relation {
-	mountPublished := func(q contractsorm.Query) contractsorm.Query {
-		return q.ApplyScope("published", func(q contractsorm.Query) contractsorm.Query { return q.Where("published", 1) })
+	mountPublished := func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.ApplyScope("published", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.Where("published", 1) })
 	}
 	return map[string]contractsorm.Relation{
 		"Houses": contractsorm.MorphMany{Related: &subqMorphHouse{}, Name: "houseable", OnQuery: mountPublished},
 		"TrashedHouses": contractsorm.MorphMany{Related: &subqMorphHouse{}, Name: "houseable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return mountPublished(q).WithTrashed() }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return mountPublished(q).WithTrashed() }},
 		"NamedRmHouses": contractsorm.MorphMany{Related: &subqMorphHouse{}, Name: "houseable",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return mountPublished(q).RemoveScope("published") }},
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return mountPublished(q).RemoveScope("published")
+			}},
 	}
 }
 
@@ -556,20 +558,20 @@ func (subqMorphOwner) Relations() map[string]contractsorm.Relation {
 func TestSubqueryScopeRemoval_MorphExistenceCarriesCallerRemovals(t *testing.T) {
 	cases := []struct {
 		name     string
-		callback func(contractsorm.Query) contractsorm.Query
+		callback func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		want     string
 	}{
-		{"default", func(q contractsorm.Query) contractsorm.Query { return q },
+		{"default", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q },
 			`select * from "rel_deep_owners" where exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ? and "rel_deep_houses"."deleted_at" is null and "published" = ?)`},
-		{"withTrashed", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() },
+		{"withTrashed", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WithTrashed() },
 			`select * from "rel_deep_owners" where exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ? and "published" = ?)`},
-		{"onlyTrashed", func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() },
+		{"onlyTrashed", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() },
 			`select * from "rel_deep_owners" where exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ? and "rel_deep_houses"."deleted_at" is not null and "published" = ?)`},
-		{"removeBoth", func(q contractsorm.Query) contractsorm.Query {
+		{"removeBoth", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope("published")
 		},
 			`select * from "rel_deep_owners" where exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ?)`},
-		{"namedRemoval", func(q contractsorm.Query) contractsorm.Query { return q.RemoveScope("published") },
+		{"namedRemoval", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.RemoveScope("published") },
 			`select * from "rel_deep_owners" where exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ? and "rel_deep_houses"."deleted_at" is null)`},
 	}
 
@@ -596,12 +598,12 @@ func TestSubqueryScopeRemoval_MorphRelationDefaultRemovals(t *testing.T) {
 // soft-delete predicate on the outer query only; a caller's withoutGlobalScopes() likewise leaves the
 // aggregate untouched.
 func TestOneOfManyAggregate_CallerRemovalReachesTheOuterQueryOnly(t *testing.T) {
-	q := newRelQueryWith(t, &relLatestOwner{}).WhereHas("LatestMid", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relLatestOwner{}).WhereHas("LatestMid", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WithTrashed()
 	}).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "latest_mid" on "latest_mid"."id_aggregate" = "rel_deep_mids"."id" and "latest_mid"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id" and "active" = ?)`, subquerySelectSQL(t, q, &[]relLatestOwner{}))
 
-	q2 := newRelQueryWith(t, &relLatestOwner{}).WhereHas("LatestMid", func(q contractsorm.Query) contractsorm.Query {
+	q2 := newRelQueryWith(t, &relLatestOwner{}).WhereHas("LatestMid", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope("active")
 	}).(*OrmBuilder)
 	assert.Equal(t, `select * from "rel_deep_owners" where exists (select * from "rel_deep_mids" inner join (select MAX("rel_deep_mids"."id") as "id_aggregate", "rel_deep_mids"."owner_id" from "rel_deep_mids" where "rel_deep_mids"."deleted_at" is null and "active" = ? group by "rel_deep_mids"."owner_id") as "latest_mid" on "latest_mid"."id_aggregate" = "rel_deep_mids"."id" and "latest_mid"."owner_id" = "rel_deep_mids"."owner_id" where "rel_deep_owners"."id" = "rel_deep_mids"."owner_id")`, subquerySelectSQL(t, q2, &[]relLatestOwner{}))
@@ -613,14 +615,14 @@ func TestOneOfManyAggregate_CallerRemovalReachesTheOuterQueryOnly(t *testing.T) 
 func TestSubqueryScopeRemoval_MorphExistenceSubqueryHelperCarriesRemovals(t *testing.T) {
 	cases := []struct {
 		name     string
-		callback func(contractsorm.Query) contractsorm.Query
+		callback func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		want     string
 	}{
 		{"default", nil,
 			`select * from "rel_deep_owners" where (exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ? and "rel_deep_houses"."deleted_at" is null and "published" = ?))`},
-		{"withTrashed", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() },
+		{"withTrashed", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WithTrashed() },
 			`select * from "rel_deep_owners" where (exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ? and "published" = ?))`},
-		{"onlyTrashed", func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() },
+		{"onlyTrashed", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() },
 			`select * from "rel_deep_owners" where (exists (select * from "rel_deep_houses" where "rel_deep_owners"."id" = "rel_deep_houses"."houseable_id" and "rel_deep_houses"."houseable_type" = ? and "rel_deep_houses"."deleted_at" is not null and "published" = ?))`},
 	}
 
@@ -642,14 +644,14 @@ func TestSubqueryScopeRemoval_MorphExistenceSubqueryHelperCarriesRemovals(t *tes
 func TestSubqueryScopeRemoval_MorphToExistenceSubqueryHelperCarriesRemovals(t *testing.T) {
 	cases := []struct {
 		name     string
-		callback func(contractsorm.Query) contractsorm.Query
+		callback func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		want     string
 	}{
 		{"default", nil,
 			`select * from "morph_images" where (("morph_images"."imageable_type" = ? and exists (select * from "rel_soft_morph_posts" where "morph_images"."imageable_id" = "rel_soft_morph_posts"."id" and "rel_soft_morph_posts"."deleted_at" is null)))`},
-		{"withTrashed", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() },
+		{"withTrashed", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WithTrashed() },
 			`select * from "morph_images" where (("morph_images"."imageable_type" = ? and exists (select * from "rel_soft_morph_posts" where "morph_images"."imageable_id" = "rel_soft_morph_posts"."id")))`},
-		{"onlyTrashed", func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() },
+		{"onlyTrashed", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() },
 			`select * from "morph_images" where (("morph_images"."imageable_type" = ? and exists (select * from "rel_soft_morph_posts" where "morph_images"."imageable_id" = "rel_soft_morph_posts"."id" and "rel_soft_morph_posts"."deleted_at" is not null)))`},
 	}
 
@@ -687,15 +689,15 @@ func (subqThroughOwner) Relations() map[string]contractsorm.Relation {
 	return map[string]contractsorm.Relation{
 		"Posts": contractsorm.HasManyThrough{Related: &tsdPost{}, Through: &tsdUser{}, FirstKey: "country_id", SecondKey: "user_id"},
 		"PostsRmThrough": contractsorm.HasManyThrough{Related: &tsdPost{}, Through: &tsdUser{}, FirstKey: "country_id", SecondKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 			}},
 		"PostsRmAll": contractsorm.HasManyThrough{Related: &tsdPost{}, Through: &tsdUser{}, FirstKey: "country_id", SecondKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 			}},
 		"LatestPostRm": contractsorm.HasOneThrough{Related: &tsdPost{}, Through: &tsdUser{}, FirstKey: "country_id", SecondKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.RemoveScope(contractsorm.SoftDeletableHasManyThrough).OfMany("", "")
 			}},
 	}
@@ -713,21 +715,21 @@ func TestSubqueryThroughSoftDelete_RemovalsReachTheExistenceSubquery(t *testing.
 	cases := []struct {
 		name string
 		rel  string
-		cb   func(contractsorm.Query) contractsorm.Query
+		cb   func(contractsorm.EngineQuery) contractsorm.EngineQuery
 		want string
 	}{
 		{"default", "Posts", nil, subqThroughPrefix + related + through + ")"},
-		{"callbackRemovesBothSoftDeletes", "Posts", func(q contractsorm.Query) contractsorm.Query {
+		{"callbackRemovesBothSoftDeletes", "Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 		}, subqThroughPrefix + ")"},
-		{"callbackRemovesThroughScope", "Posts", func(q contractsorm.Query) contractsorm.Query {
+		{"callbackRemovesThroughScope", "Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 		}, subqThroughPrefix + related + ")"},
-		{"callbackRemovesRelatedScope", "Posts", func(q contractsorm.Query) contractsorm.Query {
+		{"callbackRemovesRelatedScope", "Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return q.RemoveScope(contractsorm.SoftDeletingScope)
 		}, subqThroughPrefix + through + ")"},
-		{"callbackWithTrashed", "Posts", func(q contractsorm.Query) contractsorm.Query { return q.WithTrashed() }, subqThroughPrefix + through + ")"},
-		{"callbackOnlyTrashed", "Posts", func(q contractsorm.Query) contractsorm.Query { return q.OnlyTrashed() }, subqThroughPrefix + ` and "tsd_posts"."deleted_at" is not null` + through + ")"},
+		{"callbackWithTrashed", "Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.WithTrashed() }, subqThroughPrefix + through + ")"},
+		{"callbackOnlyTrashed", "Posts", func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OnlyTrashed() }, subqThroughPrefix + ` and "tsd_posts"."deleted_at" is not null` + through + ")"},
 		{"relationDefaultRemovesThroughScope", "PostsRmThrough", nil, subqThroughPrefix + related + ")"},
 		{"relationDefaultRemovesAllScopes", "PostsRmAll", nil, subqThroughPrefix + ")"},
 	}
@@ -753,7 +755,7 @@ func TestSubqueryThroughSoftDelete_WithCountCarriesTheRemoval(t *testing.T) {
 	q := newRelQueryWith(t, &subqThroughOwner{}).WithCount("Posts").(*OrmBuilder)
 	assert.Equal(t, `select "tsd_countries".*, (select count(*) from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_countries"."id" = "tsd_users"."country_id"`+related+through+`) as "posts_count" from "tsd_countries"`, subquerySelectSQL(t, q, &[]subqThroughOwner{}))
 
-	q2 := newRelQueryWith(t, &subqThroughOwner{}).WithCount(contractsorm.RelationCount{Name: "Posts", Callback: func(q contractsorm.Query) contractsorm.Query {
+	q2 := newRelQueryWith(t, &subqThroughOwner{}).WithCount(contractsorm.RelationCount{Name: "Posts", Callback: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 	}}).(*OrmBuilder)
 	assert.Equal(t, `select "tsd_countries".*, (select count(*) from "tsd_posts" inner join "tsd_users" on "tsd_users"."id" = "tsd_posts"."user_id" where "tsd_countries"."id" = "tsd_users"."country_id") as "posts_count" from "tsd_countries"`, subquerySelectSQL(t, q2, &[]subqThroughOwner{}))
@@ -774,7 +776,7 @@ func TestOneOfManyThrough_AggregateKeepsTheThroughPredicate(t *testing.T) {
 // the intermediate segment keeps its own - oracle (illuminate/database v12.55.1, real sqlite,
 // /tmp/g13b_v/probeA.php): `whereHas(mids.leaves, withTrashed())` drops only the leaf's predicate.
 func TestSubqueryScopeRemoval_NestedRelationRemovalReachesTheLeaf(t *testing.T) {
-	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids.Leaves", func(q contractsorm.Query) contractsorm.Query {
+	q := newRelQueryWith(t, &relDeepOwner{}).WhereHas("Mids.Leaves", func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return q.WithTrashed()
 	}).(*OrmBuilder)
 

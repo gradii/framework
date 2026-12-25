@@ -86,7 +86,7 @@ func (tsdCountry) Relations() map[string]contractsorm.Relation {
 		"FirstPost": contractsorm.HasOneThrough{Related: &tsdPost{}, Through: &tsdUser{}, FirstKey: "country_id", SecondKey: "user_id"},
 		"LatestPost": contractsorm.HasOneThrough{
 			Related: &tsdPost{}, Through: &tsdUser{}, FirstKey: "country_id", SecondKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery { return q.OfMany("", "") },
 		},
 		"PlainPosts": contractsorm.HasManyThrough{
 			Related: &tsdPost{}, Through: &tsdPlainUser{}, FirstKey: "country_id", SecondKey: "user_id",
@@ -138,7 +138,7 @@ func TestThroughSoftDelete_RemovalGate(t *testing.T) {
 	require.NoError(t, err)
 
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
-	callback := func(query contractsorm.Query) contractsorm.Query {
+	callback := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.RemoveScope(contractsorm.SoftDeletingScope).RemoveScope(contractsorm.SoftDeletableHasManyThrough)
 	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
@@ -253,7 +253,7 @@ func TestThroughSoftDelete_WithTrashedParentsDropsTheThroughPredicate(t *testing
 	require.NoError(t, err)
 
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
-	callback := func(query contractsorm.Query) contractsorm.Query {
+	callback := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.(contractsorm.HasOneThroughRelation).WithTrashedParents()
 	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
@@ -271,7 +271,7 @@ func TestThroughSoftDelete_NamedRelatedRemovalKeepsTheThroughPredicate(t *testin
 	require.NoError(t, err)
 
 	parents := []reflect.Value{reflect.ValueOf(&tsdCountry{ID: 1}).Elem()}
-	callback := func(query contractsorm.Query) contractsorm.Query {
+	callback := func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.RemoveScope(contractsorm.SoftDeletingScope)
 	}
 	require.NoError(t, q.loadThrough(parents, &tsdCountry{}, desc, eagerLoadEntry{Relation: "Posts", Callback: callback}, nil, true))
@@ -305,7 +305,7 @@ func TestThroughSoftDelete_MountedScopeReplacesTheThroughPredicate(t *testing.T)
 	require.NoError(t, err)
 
 	built := q.newThroughQuery(&tsdCountry{ID: 1}, desc).(*OrmBuilder)
-	statement, bindings, err := built.ApplyScope(contractsorm.SoftDeletableHasManyThrough, func(query contractsorm.Query) contractsorm.Query {
+	statement, bindings, err := built.ApplyScope(contractsorm.SoftDeletableHasManyThrough, func(query contractsorm.EngineQuery) contractsorm.EngineQuery {
 		return query.Where("tsd_users.email", "like", "kept%")
 	}).(*OrmBuilder).compileSelect()
 	require.NoError(t, err)

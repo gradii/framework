@@ -410,7 +410,7 @@ func (r *Schema) executeSchemaStatements(statements []driver.SchemaStatement) er
 				return err
 			}
 		} else if r.orm != nil {
-			if _, err := r.orm.Query().UseWritePdo().Exec(statement.SQL, statement.Bindings...); err != nil {
+			if _, err := r.orm.NewQuery().UseWritePdo().Exec(statement.SQL, statement.Bindings...); err != nil {
 				return err
 			}
 		} else {

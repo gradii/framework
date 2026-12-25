@@ -36,9 +36,9 @@ func (ehoomUser) Relations() map[string]contractsorm.Relation {
 		"LatestLogin": contractsorm.HasOne{
 			Related:    &ehoomLogin{},
 			ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ehoomLogin](func(q contractsorm.Query[ehoomLogin]) contractsorm.Query[ehoomLogin] {
 				return q.OfMany("", "")
-			},
+			}),
 		},
 		"States": contractsorm.HasMany{
 			Related:    &ehoomState{},
@@ -47,36 +47,36 @@ func (ehoomUser) Relations() map[string]contractsorm.Relation {
 		"LatestUpdatedState": contractsorm.HasOne{
 			Related:    &ehoomState{},
 			ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ehoomState](func(q contractsorm.Query[ehoomState]) contractsorm.Query[ehoomState] {
 				return q.OfMany("updated_at", "max")
-			},
+			}),
 		},
 		"OldestUpdatedState": contractsorm.HasOne{
 			Related:    &ehoomState{},
 			ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ehoomState](func(q contractsorm.Query[ehoomState]) contractsorm.Query[ehoomState] {
 				return q.OfMany("updated_at", "min")
-			},
+			}),
 		},
 		"LatestUpdatedLatestCreatedState": contractsorm.HasOne{
 			Related:    &ehoomState{},
 			ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ehoomState](func(q contractsorm.Query[ehoomState]) contractsorm.Query[ehoomState] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "updated_at", Aggregate: "max"},
 					{Column: "created_at", Aggregate: "max"},
 				})
-			},
+			}),
 		},
 		"OldestUpdatedOldestCreatedState": contractsorm.HasOne{
 			Related:    &ehoomState{},
 			ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[ehoomState](func(q contractsorm.Query[ehoomState]) contractsorm.Query[ehoomState] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "updated_at", Aggregate: "min"},
 					{Column: "created_at", Aggregate: "min"},
 				})
-			},
+			}),
 		},
 	}
 }
@@ -117,7 +117,7 @@ func (o *ehoomLoginObserver) Retrieved(contractsorm.Event) error {
 
 // --- schema ------------------------------------------------------------------
 
-func ehoomSetup(t *testing.T) contractsorm.Query {
+func ehoomSetup(t *testing.T) *contractsorm.Tx {
 	t.Helper()
 
 	query := newRelationQuery(t)
@@ -136,22 +136,22 @@ func TestEloquentHasOneOfMany_ItOnlyEagerLoadsRequiredModels(t *testing.T) {
 	query := ehoomSetup(t)
 
 	retrievedLogins := 0
-	withObserver, ok := query.(contractsorm.QueryWithObserver)
+	withObserver, ok := query.EngineQuery().(contractsorm.QueryWithObserver)
 	require.True(t, ok, "the ORM query must support Observe")
 	withObserver.Observe(&ehoomLogin{}, &ehoomLoginObserver{retrieved: &retrievedLogins})
 
 	user1 := ehoomUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user1))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user1, "LatestLogin").(contractsorm.HasOneRelation).Create(&ehoomLogin{}))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user1, "LatestLogin").(contractsorm.HasOneRelation).Create(&ehoomLogin{}))
+	require.NoError(t, query.Query[ehoomUser]().Create(&user1))
+	require.NoError(t, query.HasOne[ehoomLogin](&user1, "LatestLogin").Create(&ehoomLogin{}))
+	require.NoError(t, query.HasOne[ehoomLogin](&user1, "LatestLogin").Create(&ehoomLogin{}))
 
 	user2 := ehoomUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user2))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user2, "LatestLogin").(contractsorm.HasOneRelation).Create(&ehoomLogin{}))
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user2, "LatestLogin").(contractsorm.HasOneRelation).Create(&ehoomLogin{}))
+	require.NoError(t, query.Query[ehoomUser]().Create(&user2))
+	require.NoError(t, query.HasOne[ehoomLogin](&user2, "LatestLogin").Create(&ehoomLogin{}))
+	require.NoError(t, query.HasOne[ehoomLogin](&user2, "LatestLogin").Create(&ehoomLogin{}))
 
-	var users []ehoomUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoomUser{}).With("LatestLogin").Get(&users))
+	users, err := query.Query[ehoomUser]().With("LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 	require.NotNil(t, users[0].LatestLogin)
 	require.NotNil(t, users[1].LatestLogin)
@@ -163,7 +163,7 @@ func TestEloquentHasOneOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistin
 	query := ehoomSetup(t)
 
 	user := ehoomUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&user))
+	require.NoError(t, query.Query[ehoomUser]().Create(&user))
 
 	latestState := ehoomState{
 		State: "state",
@@ -173,7 +173,7 @@ func TestEloquentHasOneOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistin
 			UpdatedAt: carbon.NewDateTime(carbon.Parse("2023-01-03 00:00:00")),
 		},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "States").(contractsorm.HasManyRelation).Create(&latestState))
+	require.NoError(t, query.HasMany[ehoomState](&user, "States").Create(&latestState))
 
 	oldestState := ehoomState{
 		State: "state",
@@ -183,19 +183,19 @@ func TestEloquentHasOneOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistin
 			UpdatedAt: carbon.NewDateTime(carbon.Parse("2023-01-02 00:00:00")),
 		},
 	}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "States").(contractsorm.HasManyRelation).Create(&oldestState))
+	require.NoError(t, query.HasMany[ehoomState](&user, "States").Create(&oldestState))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "OldestUpdatedState"))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "OldestUpdatedOldestCreatedState"))
+	require.NoError(t, query.Query[ehoomUser]().Load(&user, "OldestUpdatedState"))
+	require.NoError(t, query.Query[ehoomUser]().Load(&user, "OldestUpdatedOldestCreatedState"))
 	require.NotNil(t, user.OldestUpdatedState)
 	require.NotNil(t, user.OldestUpdatedOldestCreatedState)
 	assert.Equal(t, oldestState.ID, user.OldestUpdatedState.ID)
 	assert.Equal(t, oldestState.ID, user.OldestUpdatedOldestCreatedState.ID)
 
-	var users []ehoomUser
-	require.NoError(t, cloneRelationQuery(t, query).Model(&ehoomUser{}).
+	users, err := query.Query[ehoomUser]().
 		With("LatestUpdatedState", "LatestUpdatedLatestCreatedState").
-		Get(&users))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, users, 1)
 	require.NotNil(t, users[0].LatestUpdatedState)
 	require.NotNil(t, users[0].LatestUpdatedLatestCreatedState)

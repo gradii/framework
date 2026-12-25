@@ -61,101 +61,121 @@ func (hasOneOfManyUser) Relations() map[string]contractsorm.Relation {
 		// latest_login(): hasOne(...)->ofMany(), the aggregate defaulting to id MAX.
 		"LatestLogin": contractsorm.HasOne{
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: contractsorm.Rel[hasOneOfManyLogin](func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
+				return q.OfMany("", "")
+			}),
 		},
 		// latest_login_with_soft_deletes(): the same shape over a soft-deleting model.
 		"LatestLoginWithSoftDeletes": contractsorm.HasOne{
 			Related: &hasOneOfManySoftLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("", "") },
+			OnQuery: contractsorm.Rel[hasOneOfManySoftLogin](func(q contractsorm.Query[hasOneOfManySoftLogin]) contractsorm.Query[hasOneOfManySoftLogin] {
+				return q.OfMany("", "")
+			}),
 		},
 		// latest_login_with_shortcut(): hasOne(...)->latestOfMany().
 		"LatestLoginWithShortcut": contractsorm.HasOne{
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany() },
+			OnQuery: contractsorm.Rel[hasOneOfManyLogin](func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
+				return q.LatestOfMany()
+			}),
 		},
 		// latest_login_with_invalid_aggregate(): ofMany('id', 'count') — Laravel rejects 'count'.
 		"LatestLoginWithInvalidAggregate": contractsorm.HasOne{
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "count") },
+			OnQuery: contractsorm.Rel[hasOneOfManyLogin](func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
+				return q.OfMany("id", "count")
+			}),
 		},
 		// latest_login_without_global_scope(): RemoveScope() before LatestOfMany() drops both
 		// mounted scopes and built-in SoftDeletingScope from the outer query and the inner
 		// aggregate subquery.
 		"LatestLoginWithoutGlobalScope": contractsorm.HasOne{
 			Related: &hasOneOfManySoftLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.ApplyScope("test", func(sq contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneOfManySoftLogin](func(q contractsorm.Query[hasOneOfManySoftLogin]) contractsorm.Query[hasOneOfManySoftLogin] {
+				return q.ApplyScope("test", func(sq contractsorm.Query[hasOneOfManySoftLogin]) contractsorm.Query[hasOneOfManySoftLogin] {
 					return sq.Where("logins.id", 0).OrderBy("logins.id")
 				}).RemoveScope("test").RemoveScope(contractsorm.SoftDeletingScope).LatestOfMany()
-			},
+			}),
 		},
 		// first_login(): ofMany('id', 'min').
 		"FirstLogin": contractsorm.HasOne{
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.OfMany("id", "MIN") },
+			OnQuery: contractsorm.Rel[hasOneOfManyLogin](func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
+				return q.OfMany("id", "MIN")
+			}),
 		},
 		// latest_login_with_foo_state(): ofMany(['id' => 'max'], join states, where states.type=foo).
 		"LatestLoginWithFooState": contractsorm.HasOne{
 			Related: &hasOneOfManyLogin{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneOfManyLogin](func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
+				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
 					return sub.Join("states", "states.user_id", "=", "logins.user_id").Where("states.type", "foo")
 				})
-			},
+			}),
 		},
 		"States": contractsorm.HasMany{Related: &hasOneOfManyState{}, ForeignKey: "user_id"},
 		// foo_state(): ofMany([], where type=foo) — the empty aggregate set defaults to id MAX.
 		"FooState": contractsorm.HasOne{
 			Related: &hasOneOfManyState{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns(nil, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("type", "foo") })
-			},
+			OnQuery: contractsorm.Rel[hasOneOfManyState](func(q contractsorm.Query[hasOneOfManyState]) contractsorm.Query[hasOneOfManyState] {
+				return q.OfManyColumns(nil, func(sub contractsorm.Query[hasOneOfManyState]) contractsorm.Query[hasOneOfManyState] {
+					return sub.Where("type", "foo")
+				})
+			}),
 		},
 		// last_updated_foo_state(): ofMany(['updated_at' => 'max', 'id' => 'max'], where type=foo).
 		"LastUpdatedFooState": contractsorm.HasOne{
 			Related: &hasOneOfManyState{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "updated_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("type", "foo") })
-			},
+			OnQuery: contractsorm.Rel[hasOneOfManyState](func(q contractsorm.Query[hasOneOfManyState]) contractsorm.Query[hasOneOfManyState] {
+				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "updated_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneOfManyState]) contractsorm.Query[hasOneOfManyState] {
+					return sub.Where("type", "foo")
+				})
+			}),
 		},
 		"Prices": contractsorm.HasMany{Related: &hasOneOfManyPrice{}, ForeignKey: "user_id"},
 		// price(): ofMany(['published_at' => 'max', 'id' => 'max'], where published_at < now()).
 		"Price": contractsorm.HasOne{
 			Related: &hasOneOfManyPrice{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("published_at", "<", time.Now()) })
-			},
+			OnQuery: contractsorm.Rel[hasOneOfManyPrice](func(q contractsorm.Query[hasOneOfManyPrice]) contractsorm.Query[hasOneOfManyPrice] {
+				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneOfManyPrice]) contractsorm.Query[hasOneOfManyPrice] {
+					return sub.Where("published_at", "<", time.Now())
+				})
+			}),
 		},
 		// price_without_key_in_aggregates(): ofMany(['published_at' => 'MAX']) — Laravel adds the
 		// key (id MAX) when the aggregate set omits it.
 		"PriceWithoutKeyInAggregates": contractsorm.HasOne{
 			Related: &hasOneOfManyPrice{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneOfManyPrice](func(q contractsorm.Query[hasOneOfManyPrice]) contractsorm.Query[hasOneOfManyPrice] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "MAX"}})
-			},
+			}),
 		},
 		// price_with_shortcut(): latestOfMany(['published_at', 'id']).
 		"PriceWithShortcut": contractsorm.HasOne{
 			Related: &hasOneOfManyPrice{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query { return q.LatestOfMany("published_at", "id") },
+			OnQuery: contractsorm.Rel[hasOneOfManyPrice](func(q contractsorm.Query[hasOneOfManyPrice]) contractsorm.Query[hasOneOfManyPrice] {
+				return q.LatestOfMany("published_at", "id")
+			}),
 		},
 		// price_without_global_scope(): the multi-aggregate price() with RemoveScope before OfMany.
 		"PriceWithoutGlobalScope": contractsorm.HasOne{
 			Related: &hasOneOfManyPrice{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
-				return q.RemoveScope(contractsorm.SoftDeletingScope).OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query) contractsorm.Query { return sub.Where("published_at", "<", time.Now()) })
-			},
+			OnQuery: contractsorm.Rel[hasOneOfManyPrice](func(q contractsorm.Query[hasOneOfManyPrice]) contractsorm.Query[hasOneOfManyPrice] {
+				return q.RemoveScope(contractsorm.SoftDeletingScope).OfManyColumns([]contractsorm.OfManyColumn{{Column: "published_at", Aggregate: "max"}, {Column: "id", Aggregate: "max"}}, func(sub contractsorm.Query[hasOneOfManyPrice]) contractsorm.Query[hasOneOfManyPrice] {
+					return sub.Where("published_at", "<", time.Now())
+				})
+			}),
 		},
 		// latest_updated_latest_created_state(): ofMany(['updated_at' => 'max', 'created_at' => 'max']) —
 		// two columns distinct from the key, so the key is appended as MAX after them.
 		"LatestUpdatedLatestCreatedState": contractsorm.HasOne{
 			Related: &hasOneOfManyState{}, ForeignKey: "user_id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: contractsorm.Rel[hasOneOfManyState](func(q contractsorm.Query[hasOneOfManyState]) contractsorm.Query[hasOneOfManyState] {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "updated_at", Aggregate: "max"},
 					{Column: "created_at", Aggregate: "max"},
 				})
-			},
+			}),
 		},
 	}
 }
@@ -217,10 +237,10 @@ type hasOneOfManyAggregateDest struct {
 // --- schema and seeding ------------------------------------------------------
 
 // hasOneOfManySchema mirrors the corpus's createSchema() in sqlite DDL.
-func hasOneOfManySchema(t *testing.T, query contractsorm.Query) {
+func hasOneOfManySchema(t *testing.T, tx *contractsorm.Tx) {
 	t.Helper()
 
-	runRelationSchema(t, query,
+	runRelationSchema(t, tx,
 		`create table users (id integer primary key autoincrement)`,
 		`create table logins (id integer primary key autoincrement, user_id integer not null, deleted_at datetime null)`,
 		`create table states (id integer primary key autoincrement, state varchar not null, type varchar not null, user_id integer not null, created_at datetime null, updated_at datetime null)`,
@@ -229,7 +249,7 @@ func hasOneOfManySchema(t *testing.T, query contractsorm.Query) {
 }
 
 // hasOneOfManySeedUser creates a users row, like HasOneOfManyTestUser::create().
-func hasOneOfManySeedUser(t *testing.T, query contractsorm.Query, id uint) hasOneOfManyUser {
+func hasOneOfManySeedUser(t *testing.T, tx *contractsorm.Tx, id uint) hasOneOfManyUser {
 	t.Helper()
 
 	// The corpus's users table carries only the auto-increment id, and the ORM compiles an
@@ -237,36 +257,36 @@ func hasOneOfManySeedUser(t *testing.T, query contractsorm.Query, id uint) hasOn
 	// (Laravel compiles `default values`). The helper therefore writes the explicit id the
 	// auto increment would assign; every assertion observes the same rows.
 	user := hasOneOfManyUser{ID: id}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&user).Create(map[string]any{"id": id}))
+	require.NoError(t, cloneEngineQuery(t, tx).Model(&user).Create(map[string]any{"id": id}))
 
 	return user
 }
 
 // hasOneOfManyCreateLogin ports $user->logins()->create().
-func hasOneOfManyCreateLogin(t *testing.T, query contractsorm.Query, user *hasOneOfManyUser) hasOneOfManyLogin {
+func hasOneOfManyCreateLogin(t *testing.T, tx *contractsorm.Tx, user *hasOneOfManyUser) hasOneOfManyLogin {
 	t.Helper()
 
 	login := hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(user, "Logins").Create(&login))
+	require.NoError(t, tx.HasMany[hasOneOfManyLogin](user, "Logins").Create(&login))
 
 	return login
 }
 
 // hasOneOfManyCreatePrice ports $user->prices()->create(['published_at' => ...]).
-func hasOneOfManyCreatePrice(t *testing.T, query contractsorm.Query, user *hasOneOfManyUser, publishedAt time.Time) hasOneOfManyPrice {
+func hasOneOfManyCreatePrice(t *testing.T, tx *contractsorm.Tx, user *hasOneOfManyUser, publishedAt time.Time) hasOneOfManyPrice {
 	t.Helper()
 
 	price := hasOneOfManyPrice{PublishedAt: publishedAt}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(user, "Prices").Create(&price))
+	require.NoError(t, tx.HasMany[hasOneOfManyPrice](user, "Prices").Create(&price))
 
 	return price
 }
 
 // hasOneOfManyCreateState ports $user->states()->create([...]).
-func hasOneOfManyCreateState(t *testing.T, query contractsorm.Query, user *hasOneOfManyUser, state hasOneOfManyState) hasOneOfManyState {
+func hasOneOfManyCreateState(t *testing.T, tx *contractsorm.Tx, user *hasOneOfManyUser, state hasOneOfManyState) hasOneOfManyState {
 	t.Helper()
 
-	require.NoError(t, cloneRelationQuery(t, query).Relation(user, "States").Create(&state))
+	require.NoError(t, tx.HasMany[hasOneOfManyState](user, "States").Create(&state))
 
 	return state
 }
@@ -274,10 +294,10 @@ func hasOneOfManyCreateState(t *testing.T, query contractsorm.Query, user *hasOn
 // --- ports of the corpus -----------------------------------------------------
 
 func TestHasOneOfMany_CorrectLatestOfManyQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
 	// Laravel pins the SQL $user->latest_login()->getQuery()->toSql() renders; the oracle prints
 	//   select "logins".* from "logins" inner join (select MAX("logins"."id") as "id_aggregate",
@@ -285,19 +305,18 @@ func TestHasOneOfMany_CorrectLatestOfManyQuery(t *testing.T) {
 	//   null group by "logins"."user_id") as "latest_login" on "latest_login"."id_aggregate" =
 	//   "logins"."id" and "latest_login"."user_id" = "logins"."user_id" where "logins"."user_id" = ?
 	//   and "logins"."user_id" is not null
-	// The Go form of $user->latest_login() is Query.Related; ToSql renders the statement without
+	// The Go form of $user->latest_login() is tx.HasOne; ToSql renders the statement without
 	// executing it.
-	dest := &hasOneOfManyLogin{}
-	statement := cloneRelationQuery(t, query).Related(&user, "LatestLogin").ToSql().Get(dest)
+	statement := tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").ToSql().Get()
 	assert.Equal(t, `select "logins".* from "logins" inner join (select MAX("logins"."id") as "id_aggregate", "logins"."user_id" from "logins" where "logins"."user_id" = ? and "logins"."user_id" is not null group by "logins"."user_id") as "latest_login" on "latest_login"."id_aggregate" = "logins"."id" and "latest_login"."user_id" = "logins"."user_id" where "logins"."user_id" = ? and "logins"."user_id" is not null`, statement)
 }
 
 func TestHasOneOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
 	// Laravel pins $relation->getOneOfManySubQuery()->toSql() after addEagerConstraints([$user]);
 	// the oracle prints
@@ -310,11 +329,9 @@ func TestHasOneOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t *testi
 	// measured with the oracle for the same read (keys [1]): the in-list sits inside the
 	// aggregate subquery and the outer query carries no constraint.
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	found := []hasOneOfManyUser{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneOfManyUser{}).With("LatestLogin").Get(&found))
+	found, err := tx.WithContext(ctx).Query[hasOneOfManyUser]().With("LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLogin)
 
@@ -324,23 +341,21 @@ func TestHasOneOfMany_EagerLoadingAppliesConstraintsToInnerJoinSubQuery(t *testi
 }
 
 func TestHasOneOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScope(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 	live := hasOneOfManySoftLogin{UserID: user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&live))
+	require.NoError(t, tx.Query[hasOneOfManySoftLogin]().Create(&live))
 	deletedLatest := hasOneOfManySoftLogin{UserID: user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&deletedLatest))
-	_, err := cloneRelationQuery(t, query).Delete(&deletedLatest)
+	require.NoError(t, tx.Query[hasOneOfManySoftLogin]().Create(&deletedLatest))
+	_, err := tx.Query[hasOneOfManySoftLogin]().Delete(&deletedLatest)
 	require.NoError(t, err)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok, "the ORM query must support WithContext")
 
-	var found []hasOneOfManyUser
-	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneOfManyUser{}).With("LatestLoginWithoutGlobalScope").Get(&found))
+	found, err := tx.WithContext(ctx).Query[hasOneOfManyUser]().With("LatestLoginWithoutGlobalScope").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLoginWithoutGlobalScope)
 	assert.Equal(t, deletedLatest.ID, found[0].LatestLoginWithoutGlobalScope.ID,
@@ -352,25 +367,25 @@ func TestHasOneOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalS
 }
 
 func TestHasOneOfMany_GlobalScopeIsNotAppliedWhenRelationIsDefinedWithoutGlobalScopeWithComplexQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
 	// Laravel pins price_without_global_scope()->getQuery()->toSql(); the oracle prints the nested
 	// aggregate joins below — no orderBy survives, and the closure's own where runs inside every
 	// level.
-	statement := cloneRelationQuery(t, query).Related(&user, "PriceWithoutGlobalScope").ToSql().Get(&hasOneOfManyPrice{})
+	statement := tx.HasOne[hasOneOfManyPrice](&user, "PriceWithoutGlobalScope").ToSql().Get()
 	assert.Equal(t, `select "prices".* from "prices" inner join (select max("prices"."id") as "id_aggregate", min("prices"."published_at") as "published_at_aggregate", "prices"."user_id" from "prices" inner join (select max("prices"."published_at") as "published_at_aggregate", "prices"."user_id" from "prices" where "published_at" < ? and "prices"."user_id" = ? and "prices"."user_id" is not null group by "prices"."user_id") as "price_without_global_scope" on "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "prices"."user_id" where "published_at" < ? group by "prices"."user_id") as "price_without_global_scope" on "price_without_global_scope"."id_aggregate" = "prices"."id" and "price_without_global_scope"."published_at_aggregate" = "prices"."published_at" and "price_without_global_scope"."user_id" = "prices"."user_id" where "prices"."user_id" = ? and "prices"."user_id" is not null`, statement)
 }
 
 func TestHasOneOfMany_QualifyingSubSelectColumn(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
-	relation, ok := cloneRelationQuery(t, query).Related(&user, "LatestLogin").(interface {
+	relation, ok := tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").Unwrap().(interface {
 		QualifySubSelectColumn(column string) string
 	})
 	require.True(t, ok, "LatestLogin relation must expose QualifySubSelectColumn")
@@ -379,107 +394,106 @@ func TestHasOneOfMany_QualifyingSubSelectColumn(t *testing.T) {
 }
 
 func TestHasOneOfMany_ItFailsWhenUsingInvalidAggregate(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
-	user := hasOneOfManySeedUser(t, query, 1)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
 	// Oracle: constructing the relation throws InvalidArgumentException with the message below
 	// (ofMany('id', 'count') — 'count' is not MIN/MAX). The Go ORM rejects the same aggregate: the
 	// deferred error surfaces when the relation query is compiled, and Load is this harness's form
 	// of the $user->latest_login_with_invalid_aggregate() accessor call.
-	err := cloneRelationQuery(t, query).Load(&user, "LatestLoginWithInvalidAggregate")
+	err := tx.Query[hasOneOfManyUser]().Load(&user, "LatestLoginWithInvalidAggregate")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errors.OrmRelationInvalidOfManyAggregate)
 	assert.ErrorContains(t, err, "Invalid aggregate [count] used within ofMany relation. Available aggregates: MIN, MAX")
 }
 
 func TestHasOneOfMany_ItGetsCorrectResults(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user) // the previous login: the relation must skip it
-	latestLogin := hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user) // the previous login: the relation must skip it
+	latestLogin := hasOneOfManyCreateLogin(t, tx, &user)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, latestLogin.ID, user.LatestLogin.ID)
 }
 
 func TestHasOneOfMany_ItGetsCorrectResultsUsingShortcutMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
-	latestLogin := hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
+	latestLogin := hasOneOfManyCreateLogin(t, tx, &user)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithShortcut"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLoginWithShortcut"))
 	require.NotNil(t, user.LatestLoginWithShortcut)
 	assert.Equal(t, latestLogin.ID, user.LatestLoginWithShortcut.ID)
 }
 
 func TestHasOneOfMany_ItGetsCorrectResultsUsingShortcutReceivingMultipleColumnsMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreatePrice(t, query, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	price := hasOneOfManyCreatePrice(t, query, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreatePrice(t, tx, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	price := hasOneOfManyCreatePrice(t, tx, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
 
 	// latestOfMany(['published_at', 'id']) takes both columns with MAX (oracle: the nested
 	// id_aggregate/published_at_aggregate joins), so the tied published_at values resolve to the
 	// highest id.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "PriceWithShortcut"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "PriceWithShortcut"))
 	require.NotNil(t, user.PriceWithShortcut)
 	assert.Equal(t, price.ID, user.PriceWithShortcut.ID)
 }
 
 func TestHasOneOfMany_KeyIsAddedToAggregatesWhenMissing(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreatePrice(t, query, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	price := hasOneOfManyCreatePrice(t, query, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreatePrice(t, tx, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	price := hasOneOfManyCreatePrice(t, tx, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
 
 	// ofMany(['published_at' => 'MAX']) omits the key, so Laravel appends it with MAX and the tied
 	// published_at values resolve to the highest id.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "PriceWithoutKeyInAggregates"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "PriceWithoutKeyInAggregates"))
 	require.NotNil(t, user.PriceWithoutKeyInAggregates)
 	assert.Equal(t, price.ID, user.PriceWithoutKeyInAggregates.ID)
 }
 
 func TestHasOneOfMany_ItGetsWithConstraintsCorrectResults(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	previousLogin := hasOneOfManyCreateLogin(t, query, &user)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	previousLogin := hasOneOfManyCreateLogin(t, tx, &user)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
 	// Laravel: $user->latest_login()->whereKey($previousLogin)->getResults() is null — the one-of-many
-	// join leaves only the latest login for the constraint to match. A read that matches nothing
-	// leaves the destination at its zero value.
-	found := hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(previousLogin.ID).First(&found))
-	assert.Zero(t, found.ID)
+	// join leaves only the latest login for the constraint to match.
+	found, err := tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").WhereKey(previousLogin.ID).First()
+	require.NoError(t, err)
+	assert.Nil(t, found)
 }
 
 func TestHasOneOfMany_ItEagerLoadsCorrectModels(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
-	latestLogin := hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
+	latestLogin := hasOneOfManyCreateLogin(t, tx, &user)
 
 	// Laravel: with('latest_login')->first(). The port reads through Get: First(&struct) leaves its
 	// single-row cursor open while retrieved() runs the eager query, which deadlocks on the
 	// harness's one-connection pool, while Get drains its cursor before the eager query runs. The
 	// observable is the same — the one user row, with the relation attached.
-	found := []hasOneOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).With("LatestLogin").Get(&found))
+	found, err := tx.Query[hasOneOfManyUser]().With("LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 
 	// Laravel asserts relationLoaded('latest_login'); in Go the eager load shows as the field
@@ -489,244 +503,254 @@ func TestHasOneOfMany_ItEagerLoadsCorrectModels(t *testing.T) {
 }
 
 func TestHasOneOfMany_ItJoinsOtherTableInSubQuery(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithFooState"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLoginWithFooState"))
 	assert.Nil(t, user.LatestLoginWithFooState)
 
 	// Laravel unsets the relation and reads the property again; every Load re-reads, so the second
 	// Load is the re-read.
 	state := hasOneOfManyState{Type: "foo", State: "draft"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "States").Create(&state))
+	require.NoError(t, tx.HasMany[hasOneOfManyState](&user, "States").Create(&state))
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithFooState"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLoginWithFooState"))
 	assert.NotNil(t, user.LatestLoginWithFooState)
 }
 
 func TestHasOneOfMany_HasNested(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	previousLogin := hasOneOfManyCreateLogin(t, query, &user)
-	latestLogin := hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	previousLogin := hasOneOfManyCreateLogin(t, tx, &user)
+	latestLogin := hasOneOfManyCreateLogin(t, tx, &user)
 
-	found, err := cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	found, err := tx.Query[hasOneOfManyUser]().
+		WhereHasRel[hasOneOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
 		return q.Where("logins.id", latestLogin.ID)
-	}).Exists()
+	}).
+		Exists()
 	require.NoError(t, err)
 	assert.True(t, found)
 
-	found, err = cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	found, err = tx.Query[hasOneOfManyUser]().
+		WhereHasRel[hasOneOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
 		return q.Where("logins.id", previousLogin.ID)
-	}).Exists()
+	}).
+		Exists()
 	require.NoError(t, err)
 	assert.False(t, found)
 }
 
 func TestHasOneOfMany_WithHasNested(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	previousLogin := hasOneOfManyCreateLogin(t, query, &user)
-	latestLogin := hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	previousLogin := hasOneOfManyCreateLogin(t, tx, &user)
+	latestLogin := hasOneOfManyCreateLogin(t, tx, &user)
 
 	// Laravel: withWhereHas('latest_login', id = latest)->first() matches and loads the relation.
-	found := []hasOneOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WithWhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	found, err := tx.Query[hasOneOfManyUser]().
+		WithWhereHasRel[hasOneOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
 		return q.Where("logins.id", latestLogin.ID)
-	}).Get(&found))
+	}).
+		Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLogin)
 	assert.Equal(t, latestLogin.ID, found[0].LatestLogin.ID)
 
 	// Laravel: withWhereHas('latest_login', id = previous)->exists() is false.
-	exists, err := cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WithWhereHas("LatestLogin", func(q contractsorm.Query) contractsorm.Query {
+	exists, err := tx.Query[hasOneOfManyUser]().
+		WithWhereHasRel[hasOneOfManyLogin]("LatestLogin", func(q contractsorm.Query[hasOneOfManyLogin]) contractsorm.Query[hasOneOfManyLogin] {
 		return q.Where("logins.id", previousLogin.ID)
-	}).Exists()
+	}).
+		Exists()
 	require.NoError(t, err)
 	assert.False(t, exists)
 }
 
 func TestHasOneOfMany_HasCount(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
 	// Laravel: withCount('latest_login')->first()->latest_login_count is 1 — the count subquery
 	// counts the one-of-many rows.
 	found := hasOneOfManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WithCount("LatestLogin").First(&found))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().WithCount("LatestLogin").Limit(1).Scan(&found))
 	assert.Equal(t, 1, found.LatestLoginCount)
 }
 
 func TestHasOneOfMany_Exists(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	previousLogin := hasOneOfManyCreateLogin(t, query, &user)
-	latestLogin := hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	previousLogin := hasOneOfManyCreateLogin(t, tx, &user)
+	latestLogin := hasOneOfManyCreateLogin(t, tx, &user)
 
-	exists, err := cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(previousLogin.ID).Exists()
+	exists, err := tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").WhereKey(previousLogin.ID).Exists()
 	require.NoError(t, err)
 	assert.False(t, exists)
 
-	exists, err = cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(latestLogin.ID).Exists()
+	exists, err = tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").WhereKey(latestLogin.ID).Exists()
 	require.NoError(t, err)
 	assert.True(t, exists)
 }
 
 func TestHasOneOfMany_IsMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 	login := hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "LatestLogin").Create(&login))
+	require.NoError(t, tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").Create(&login))
 	second := hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "LatestLogin").Create(&second))
+	require.NoError(t, tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").Create(&second))
 
 	// Laravel: $relation->is($model) compares the relation result's key with the model's key; the
 	// port loads the relation (a fresh read per call) and compares the loaded model's key.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.NotEqual(t, login.ID, user.LatestLogin.ID)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, second.ID, user.LatestLogin.ID)
 }
 
 func TestHasOneOfMany_IsNotMethod(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 	login := hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "LatestLogin").Create(&login))
+	require.NoError(t, tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").Create(&login))
 	second := hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "LatestLogin").Create(&second))
+	require.NoError(t, tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").Create(&second))
 
 	// Laravel: isNot($model) is the negation of is($model), so the same two key comparisons.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.NotEqual(t, login.ID, user.LatestLogin.ID)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLogin"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLogin"))
 	require.NotNil(t, user.LatestLogin)
 	assert.Equal(t, second.ID, user.LatestLogin.ID)
 }
 
 func TestHasOneOfMany_Get(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	previousLogin := hasOneOfManyCreateLogin(t, query, &user)
-	latestLogin := hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	previousLogin := hasOneOfManyCreateLogin(t, tx, &user)
+	latestLogin := hasOneOfManyCreateLogin(t, tx, &user)
 
-	logins := []hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "LatestLogin").Get(&logins))
+	logins, err := tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").Get()
+	require.NoError(t, err)
 	require.Len(t, logins, 1)
 	assert.Equal(t, latestLogin.ID, logins[0].ID)
 
-	logins = []hasOneOfManyLogin{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "LatestLogin").WhereKey(previousLogin.ID).Get(&logins))
+	logins, err = tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").WhereKey(previousLogin.ID).Get()
+	require.NoError(t, err)
 	assert.Empty(t, logins)
 }
 
 func TestHasOneOfMany_Count(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
-	count, err := cloneRelationQuery(t, query).Related(&user, "LatestLogin").Count()
+	count, err := tx.HasOne[hasOneOfManyLogin](&user, "LatestLogin").Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
 }
 
 func TestHasOneOfMany_Aggregate(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	firstLogin := hasOneOfManyCreateLogin(t, query, &user)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	firstLogin := hasOneOfManyCreateLogin(t, tx, &user)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
 	// Laravel re-reads the user (first()) and lazy-loads first_login.
-	found := hasOneOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&found).First(&found))
-	require.NoError(t, cloneRelationQuery(t, query).Load(&found, "FirstLogin"))
+	found, err := tx.Query[hasOneOfManyUser]().First()
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(found, "FirstLogin"))
 
 	require.NotNil(t, found.FirstLogin)
 	assert.Equal(t, firstLogin.ID, found.FirstLogin.ID)
 }
 
 func TestHasOneOfMany_JoinConstraints(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 	draft := hasOneOfManyState{Type: "foo", State: "draft"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "States").Create(&draft))
+	require.NoError(t, tx.HasMany[hasOneOfManyState](&user, "States").Create(&draft))
 	currentForState := hasOneOfManyState{Type: "foo", State: "active"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "States").Create(&currentForState))
+	require.NoError(t, tx.HasMany[hasOneOfManyState](&user, "States").Create(&currentForState))
 	baz := hasOneOfManyState{Type: "bar", State: "baz"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "States").Create(&baz))
+	require.NoError(t, tx.HasMany[hasOneOfManyState](&user, "States").Create(&baz))
 
 	// Laravel re-reads the user (first()) and lazy-loads foo_state; the closure the relation gives
 	// OfMany restricts the aggregate subquery to type = foo first, so the newest foo state wins over the
-	// newer bar one. The Go form of the lazy load is Query.Related.
-	found := hasOneOfManyState{}
-	require.NoError(t, cloneRelationQuery(t, query).Related(&user, "FooState").First(&found))
+	// newer bar one. The Go form of the lazy load is tx.HasOne.
+	found, err := tx.HasOne[hasOneOfManyState](&user, "FooState").First()
+	require.NoError(t, err)
+	require.NotNil(t, found)
 	assert.Equal(t, currentForState.ID, found.ID)
 }
 
 func TestHasOneOfMany_MultipleAggregates(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreatePrice(t, query, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	price := hasOneOfManyCreatePrice(t, query, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreatePrice(t, tx, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	price := hasOneOfManyCreatePrice(t, tx, &user, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
 
 	// price() aggregates max(published_at) then max(id) (oracle: the nested id_aggregate /
 	// published_at_aggregate joins), so the tied published_at values resolve to the highest id.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "Price"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "Price"))
 	require.NotNil(t, user.Price)
 	assert.Equal(t, price.ID, user.Price.ID)
 }
 
 func TestHasOneOfMany_EagerLoadingWithMultipleAggregates(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user1 := hasOneOfManySeedUser(t, query, 1)
-	user2 := hasOneOfManySeedUser(t, query, 2)
+	user1 := hasOneOfManySeedUser(t, tx, 1)
+	user2 := hasOneOfManySeedUser(t, tx, 2)
 
-	_ = hasOneOfManyCreatePrice(t, query, &user1, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	user1Price := hasOneOfManyCreatePrice(t, query, &user1, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	_ = hasOneOfManyCreatePrice(t, query, &user1, time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
+	_ = hasOneOfManyCreatePrice(t, tx, &user1, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	user1Price := hasOneOfManyCreatePrice(t, tx, &user1, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	_ = hasOneOfManyCreatePrice(t, tx, &user1, time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
 
-	user2Price := hasOneOfManyCreatePrice(t, query, &user2, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
-	_ = hasOneOfManyCreatePrice(t, query, &user2, time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
+	user2Price := hasOneOfManyCreatePrice(t, tx, &user2, time.Date(2021, 5, 1, 0, 0, 0, 0, time.UTC))
+	_ = hasOneOfManyCreatePrice(t, tx, &user2, time.Date(2021, 4, 1, 0, 0, 0, 0, time.UTC))
 
 	// Laravel: with('price')->get(); the tie between the two 2021-05-01 rows resolves to the
 	// highest id per user through the nested aggregate joins.
-	users := []hasOneOfManyUser{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).With("Price").Get(&users))
+	users, err := tx.Query[hasOneOfManyUser]().With("Price").Get()
+	require.NoError(t, err)
 	require.Len(t, users, 2)
 
 	require.NotNil(t, users[0].Price)
@@ -736,78 +760,78 @@ func TestHasOneOfMany_EagerLoadingWithMultipleAggregates(t *testing.T) {
 }
 
 func TestHasOneOfMany_WithExists(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
 	found := hasOneOfManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WithExists("LatestLogin").First(&found))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().WithExists("LatestLogin").Limit(1).Scan(&found))
 	assert.False(t, found.LatestLoginExists)
 
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WithExists("LatestLogin").First(&found))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().WithExists("LatestLogin").Limit(1).Scan(&found))
 	assert.True(t, found.LatestLoginExists)
 }
 
 func TestHasOneOfMany_WithExistsWithConstraintsInJoinSubSelect(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
 	found := hasOneOfManyAggregateDest{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WithExists("FooState").First(&found))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().WithExists("FooState").Limit(1).Scan(&found))
 	assert.False(t, found.FooStateExists)
 
 	state := hasOneOfManyState{Type: "foo", State: "bar"}
-	require.NoError(t, cloneRelationQuery(t, query).Relation(&user, "States").Create(&state))
+	require.NoError(t, tx.HasMany[hasOneOfManyState](&user, "States").Create(&state))
 
-	require.NoError(t, cloneRelationQuery(t, query).Model(&hasOneOfManyUser{}).WithExists("FooState").First(&found))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().WithExists("FooState").Limit(1).Scan(&found))
 	assert.True(t, found.FooStateExists)
 }
 
 func TestHasOneOfMany_WithSoftDeletes(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
-	_ = hasOneOfManyCreateLogin(t, query, &user)
+	user := hasOneOfManySeedUser(t, tx, 1)
+	_ = hasOneOfManyCreateLogin(t, tx, &user)
 
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestLoginWithSoftDeletes"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestLoginWithSoftDeletes"))
 	assert.NotNil(t, user.LatestLoginWithSoftDeletes)
 }
 
 func TestHasOneOfMany_WithConstraintNotInAggregate(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
-	_ = hasOneOfManyCreateState(t, query, &user, hasOneOfManyState{Type: "foo", State: "bar", UpdatedAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)})
-	newFoo := hasOneOfManyCreateState(t, query, &user, hasOneOfManyState{Type: "foo", State: "active", UpdatedAt: time.Date(2021, 1, 1, 12, 0, 0, 0, time.UTC)})
-	_ = hasOneOfManyCreateState(t, query, &user, hasOneOfManyState{Type: "bar", State: "active", UpdatedAt: time.Date(2021, 1, 1, 12, 0, 0, 0, time.UTC)})
+	_ = hasOneOfManyCreateState(t, tx, &user, hasOneOfManyState{Type: "foo", State: "bar", UpdatedAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)})
+	newFoo := hasOneOfManyCreateState(t, tx, &user, hasOneOfManyState{Type: "foo", State: "active", UpdatedAt: time.Date(2021, 1, 1, 12, 0, 0, 0, time.UTC)})
+	_ = hasOneOfManyCreateState(t, tx, &user, hasOneOfManyState{Type: "bar", State: "active", UpdatedAt: time.Date(2021, 1, 1, 12, 0, 0, 0, time.UTC)})
 
 	// last_updated_foo_state() aggregates max(updated_at) then max(id) over the type=foo states
 	// (oracle: two nested aggregate joins with the closure's where on every level), so newFoo wins.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LastUpdatedFooState"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LastUpdatedFooState"))
 	require.NotNil(t, user.LastUpdatedFooState)
 	assert.Equal(t, newFoo.ID, user.LastUpdatedFooState.ID)
 }
 
 func TestHasOneOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistinctFromId(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
-	expectedState := hasOneOfManyCreateState(t, query, &user, hasOneOfManyState{
+	expectedState := hasOneOfManyCreateState(t, tx, &user, hasOneOfManyState{
 		State: "state", Type: "type",
 		CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
 		UpdatedAt: time.Date(2023, 1, 3, 0, 0, 0, 0, time.UTC),
 	})
-	_ = hasOneOfManyCreateState(t, query, &user, hasOneOfManyState{
+	_ = hasOneOfManyCreateState(t, tx, &user, hasOneOfManyState{
 		State: "state", Type: "type",
 		CreatedAt: time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC),
 		UpdatedAt: time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC),
@@ -816,7 +840,7 @@ func TestHasOneOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistinctFromId
 	// ofMany(['updated_at' => 'max', 'created_at' => 'max']) needs the nested two-aggregate join
 	// the oracle compiles, with the key appended as MAX; max(updated_at) already separates the two
 	// rows.
-	require.NoError(t, cloneRelationQuery(t, query).Load(&user, "LatestUpdatedLatestCreatedState"))
+	require.NoError(t, tx.Query[hasOneOfManyUser]().Load(&user, "LatestUpdatedLatestCreatedState"))
 	require.NotNil(t, user.LatestUpdatedLatestCreatedState)
 	assert.Equal(t, expectedState.ID, user.LatestUpdatedLatestCreatedState.ID)
 }
@@ -827,24 +851,22 @@ func TestHasOneOfMany_ItGetsCorrectResultUsingAtLeastTwoAggregatesDistinctFromId
 // The round-9 verify flagged this as having no dedicated eager Go pin (only the load-path
 // TestHasOneOfMany_WithSoftDeletes existed).
 func TestHasOneOfMany_WithSoftDeletesEagerExcludesTheDeletedLatestLogin(t *testing.T) {
-	query := newRelationQuery(t)
-	hasOneOfManySchema(t, query)
+	tx := newRelationQuery(t)
+	hasOneOfManySchema(t, tx)
 
-	user := hasOneOfManySeedUser(t, query, 1)
+	user := hasOneOfManySeedUser(t, tx, 1)
 
 	live := hasOneOfManySoftLogin{UserID: user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&live))
+	require.NoError(t, tx.Query[hasOneOfManySoftLogin]().Create(&live))
 	dead := hasOneOfManySoftLogin{UserID: user.ID}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&dead))
-	_, err := cloneRelationQuery(t, query).Delete(&dead)
+	require.NoError(t, tx.Query[hasOneOfManySoftLogin]().Create(&dead))
+	_, err := tx.Query[hasOneOfManySoftLogin]().Delete(&dead)
 	require.NoError(t, err)
 
 	ctx := databasedb.EnableQueryLog(context.Background())
-	withContext, ok := cloneRelationQuery(t, query).(contractsorm.QueryWithContext)
-	require.True(t, ok)
 
-	found := []hasOneOfManyUser{}
-	require.NoError(t, withContext.WithContext(ctx).Model(&hasOneOfManyUser{}).With("LatestLoginWithSoftDeletes").Get(&found))
+	found, err := tx.WithContext(ctx).Query[hasOneOfManyUser]().With("LatestLoginWithSoftDeletes").Get()
+	require.NoError(t, err)
 	require.Len(t, found, 1)
 	require.NotNil(t, found[0].LatestLoginWithSoftDeletes)
 	assert.Equal(t, live.ID, found[0].LatestLoginWithSoftDeletes.ID, "the soft-deleted newest login must be excluded")

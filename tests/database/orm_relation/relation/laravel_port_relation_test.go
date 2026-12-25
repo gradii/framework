@@ -155,31 +155,33 @@ func TestRelation_TouchMethodUpdatesRelatedTimestamps(t *testing.T) {
 	// end state over a real schema: one constrained update reaches exactly the parent's related
 	// row, and another parent's row stays untouched.
 	first := relationTouchPhone{ForeignKey: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&first))
+	require.NoError(t, query.Query[relationTouchPhone]().Create(&first))
 	second := relationTouchPhone{ForeignKey: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&second))
+	require.NoError(t, query.Query[relationTouchPhone]().Create(&second))
 	for _, phone := range []relationTouchPhone{first, second} {
-		_, err := cloneRelationQuery(t, query).Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", phone.ID)
+		_, err := query.Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", phone.ID)
 		require.NoError(t, err)
 	}
 
 	parent := relationTouchUser{ID: 1}
 	stampLowerBound := carbon.Now().ToDateTimeString()
-	result, err := cloneRelationQuery(t, query).Related(&parent, "Phone").Touch()
+	result, err := query.HasOne[relationTouchPhone](&parent, "Phone").Touch()
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	stampUpperBound := carbon.Now().ToDateTimeString()
 	assert.EqualValues(t, 1, result.RowsAffected, "one constrained update reaches exactly the parent's related row")
 
-	reloaded := relationTouchPhone{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", first.ID).First(&reloaded))
+	reloaded, err := query.Query[relationTouchPhone]().Where("id", first.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.NotNil(t, reloaded.UpdatedAt)
 	assert.NotEqual(t, "2020-01-01 00:00:00", reloaded.UpdatedAt.ToDateTimeString(), "the related row's updated_at is stamped fresh")
 	assert.GreaterOrEqual(t, reloaded.UpdatedAt.ToDateTimeString(), stampLowerBound, "the stamp is the touch's fresh timestamp, not an older or zero value")
 	assert.LessOrEqual(t, reloaded.UpdatedAt.ToDateTimeString(), stampUpperBound, "the stamp is the touch's fresh timestamp, not a future one")
 
-	untouched := relationTouchPhone{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", second.ID).First(&untouched))
+	untouched, err := query.Query[relationTouchPhone]().Where("id", second.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, untouched)
 	require.NotNil(t, untouched.UpdatedAt)
 	assert.Equal(t, "2020-01-01 00:00:00", untouched.UpdatedAt.ToDateTimeString(), "another parent's row is outside the relation constraint")
 }
@@ -191,8 +193,8 @@ func TestRelation_CanDisableParentTouchingForAllModels(t *testing.T) {
 		`create table phones (id integer primary key autoincrement, foreign_key integer not null, created_at datetime null, updated_at datetime null)`,
 	)
 	first := RelationTouchScopedPhone{ForeignKey: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&first))
-	_, err := cloneRelationQuery(t, query).Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", first.ID)
+	require.NoError(t, query.Query[RelationTouchScopedPhone]().Create(&first))
+	_, err := query.Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", first.ID)
 	require.NoError(t, err)
 	parent := relationTouchScopedUser{ID: 1}
 
@@ -203,7 +205,7 @@ func TestRelation_CanDisableParentTouchingForAllModels(t *testing.T) {
 	require.NoError(t, databaseorm.WithoutTouching(func() error {
 		assert.True(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "withoutTouching reaches every model that embeds the base Model")
 
-		result, err := cloneRelationQuery(t, query).Related(&parent, "Phone").Touch()
+		result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		assert.EqualValues(t, 0, result.RowsAffected, "the suppressed relation touch runs no update")
@@ -213,12 +215,13 @@ func TestRelation_CanDisableParentTouchingForAllModels(t *testing.T) {
 
 	assert.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "the scope restores the state when it ends")
 
-	reloaded := RelationTouchScopedPhone{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", first.ID).First(&reloaded))
+	reloaded, err := query.Query[RelationTouchScopedPhone]().Where("id", first.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloaded)
 	require.NotNil(t, reloaded.UpdatedAt)
 	assert.Equal(t, "2020-01-01 00:00:00", reloaded.UpdatedAt.ToDateTimeString(), "the suppressed touch left the related row untouched")
 
-	result, err := cloneRelationQuery(t, query).Related(&parent, "Phone").Touch()
+	result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.EqualValues(t, 1, result.RowsAffected, "outside the scope the relation touch runs again")
@@ -232,12 +235,12 @@ func TestRelation_CanDisableTouchingForSpecificModel(t *testing.T) {
 		`create table another_phones (id integer primary key autoincrement, foreign_key integer not null, created_at datetime null, updated_at datetime null)`,
 	)
 	first := RelationTouchScopedPhone{ForeignKey: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&first))
+	require.NoError(t, query.Query[RelationTouchScopedPhone]().Create(&first))
 	second := relationTouchAnotherPhone{ForeignKey: 2}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&second))
-	_, err := cloneRelationQuery(t, query).Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", first.ID)
+	require.NoError(t, query.Query[relationTouchAnotherPhone]().Create(&second))
+	_, err := query.Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", first.ID)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(`update another_phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", second.ID)
+	_, err = query.Exec(`update another_phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", second.ID)
 	require.NoError(t, err)
 	parent := relationTouchScopedUser{ID: 1}
 	anotherParent := relationTouchScopedUser{ID: 2}
@@ -251,12 +254,12 @@ func TestRelation_CanDisableTouchingForSpecificModel(t *testing.T) {
 		assert.True(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "the entered class ignores touches")
 		assert.False(t, databaseorm.IsIgnoringTouch(&relationTouchAnotherPhone{}), "an unrelated class keeps its touches")
 
-		result, err := cloneRelationQuery(t, query).Related(&parent, "Phone").Touch()
+		result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		assert.EqualValues(t, 0, result.RowsAffected, "the suppressed class's relation touch runs no update")
 
-		other, err := cloneRelationQuery(t, query).Related(&anotherParent, "Another").Touch()
+		other, err := query.HasOne[relationTouchAnotherPhone](&anotherParent, "Another").Touch()
 		require.NoError(t, err)
 		require.NotNil(t, other)
 		assert.EqualValues(t, 1, other.RowsAffected, "the unrelated class's relation touch still runs")
@@ -267,8 +270,9 @@ func TestRelation_CanDisableTouchingForSpecificModel(t *testing.T) {
 	assert.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
 	assert.False(t, databaseorm.IsIgnoringTouch(&relationTouchAnotherPhone{}))
 
-	reloadedOther := relationTouchAnotherPhone{}
-	require.NoError(t, cloneRelationQuery(t, query).Where("id", second.ID).First(&reloadedOther))
+	reloadedOther, err := query.Query[relationTouchAnotherPhone]().Where("id", second.ID).First()
+	require.NoError(t, err)
+	require.NotNil(t, reloadedOther)
 	require.NotNil(t, reloadedOther.UpdatedAt)
 	assert.NotEqual(t, "2020-01-01 00:00:00", reloadedOther.UpdatedAt.ToDateTimeString(), "the unrelated row was stamped inside the scope")
 }
@@ -281,12 +285,12 @@ func TestRelation_ParentModelIsNotTouchedWhenChildModelIsIgnored(t *testing.T) {
 		`create table phones_child (id integer primary key autoincrement, foreign_key integer not null, created_at datetime null, updated_at datetime null)`,
 	)
 	first := RelationTouchScopedPhone{ForeignKey: 1}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&first))
+	require.NoError(t, query.Query[RelationTouchScopedPhone]().Create(&first))
 	child := relationTouchChildPhone{RelationTouchScopedPhone: RelationTouchScopedPhone{ForeignKey: 1}}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&child))
-	_, err := cloneRelationQuery(t, query).Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", first.ID)
+	require.NoError(t, query.Query[relationTouchChildPhone]().Create(&child))
+	_, err := query.Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", first.ID)
 	require.NoError(t, err)
-	_, err = cloneRelationQuery(t, query).Exec(`update phones_child set updated_at = ? where id = ?`, "2020-01-01 00:00:00", child.ID)
+	_, err = query.Exec(`update phones_child set updated_at = ? where id = ?`, "2020-01-01 00:00:00", child.ID)
 	require.NoError(t, err)
 	parent := relationTouchScopedUser{ID: 1}
 
@@ -299,12 +303,12 @@ func TestRelation_ParentModelIsNotTouchedWhenChildModelIsIgnored(t *testing.T) {
 		assert.True(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
 		assert.True(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}), "the suppression reaches the embedding child")
 
-		result, err := cloneRelationQuery(t, query).Related(&parent, "Phone").Touch()
+		result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		assert.EqualValues(t, 0, result.RowsAffected, "the base class's relation touch runs no update")
 
-		childResult, err := cloneRelationQuery(t, query).Related(&parent, "PhoneChild").Touch()
+		childResult, err := query.HasOne[relationTouchChildPhone](&parent, "PhoneChild").Touch()
 		require.NoError(t, err)
 		require.NotNil(t, childResult)
 		assert.EqualValues(t, 0, childResult.RowsAffected, "the child class's relation touch runs no update")

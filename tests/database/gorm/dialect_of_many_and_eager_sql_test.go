@@ -185,7 +185,7 @@ func (domeUser) Relations() map[string]contractsorm.Relation {
 			Related:  &domeImage{},
 			Name:     "imageable",
 			LocalKey: "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.LatestOfMany()
 			},
 		},
@@ -206,7 +206,7 @@ func (domeUser) Relations() map[string]contractsorm.Relation {
 			Related:    &domePost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.LatestOfMany()
 			},
 		},
@@ -214,7 +214,7 @@ func (domeUser) Relations() map[string]contractsorm.Relation {
 			Related:    &domePost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OldestOfMany()
 			},
 		},
@@ -222,7 +222,7 @@ func (domeUser) Relations() map[string]contractsorm.Relation {
 			Related:    &domePost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns([]contractsorm.OfManyColumn{
 					{Column: "updated_at", Aggregate: "max"},
 					{Column: "id", Aggregate: "max"},
@@ -233,10 +233,10 @@ func (domeUser) Relations() map[string]contractsorm.Relation {
 			Related:    &domePost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns(
 					[]contractsorm.OfManyColumn{{Column: "id", Aggregate: "max"}},
-					func(sub contractsorm.Query) contractsorm.Query {
+					func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Where("category", "tech")
 					},
 				)
@@ -246,13 +246,13 @@ func (domeUser) Relations() map[string]contractsorm.Relation {
 			Related:    &domePost{},
 			ForeignKey: "user_id",
 			LocalKey:   "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.OfManyColumns(
 					[]contractsorm.OfManyColumn{
 						{Column: "updated_at", Aggregate: "max"},
 						{Column: "id", Aggregate: "max"},
 					},
-					func(sub contractsorm.Query) contractsorm.Query {
+					func(sub contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return sub.Where("category", "tech")
 					},
 				)
@@ -287,7 +287,7 @@ func (domeCountry) Relations() map[string]contractsorm.Relation {
 			SecondKey:      "user_id",
 			LocalKey:       "id",
 			SecondLocalKey: "id",
-			OnQuery: func(q contractsorm.Query) contractsorm.Query {
+			OnQuery: func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 				return q.LatestOfMany()
 			},
 		},
@@ -916,7 +916,7 @@ func TestDialectEagerSQL_PerParentGroupLimitAcrossDialects(t *testing.T) {
 
 				var users []domeUser
 				require.NoError(t, query.
-					With("Posts", func(rel contractsorm.Query) contractsorm.Query {
+					With("Posts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						// Relation-level Limit(2) leads the callback chain per the documented Go promotion
 						// rule (contracts/database/orm/relation_query.go) so GroupLimit is activated before
 						// promoted builder methods fold Where and OrderBy into the window rewrite.
@@ -960,7 +960,7 @@ func TestDialectEagerSQL_PerParentGroupLimitAcrossDialects(t *testing.T) {
 
 				var users []domeUser
 				require.NoError(t, query.
-					With("Roles", func(rel contractsorm.Query) contractsorm.Query {
+					With("Roles", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Limit(2)
 					}).
 					Get(&users))
@@ -1005,7 +1005,7 @@ func TestDialectEagerSQL_PerParentGroupLimitAcrossDialects(t *testing.T) {
 
 				var countries []domeCountry
 				require.NoError(t, query.
-					With("ThroughPosts", func(rel contractsorm.Query) contractsorm.Query {
+					With("ThroughPosts", func(rel contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return rel.Limit(2)
 					}).
 					Get(&countries))

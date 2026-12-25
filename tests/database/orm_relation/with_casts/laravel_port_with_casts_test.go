@@ -122,7 +122,7 @@ func (withCastsUniqueTime) TableName() string { return "unique_times" }
 // withCastsSchema mirrors the corpus's createSchema() in sqlite DDL; the oracle compiles Laravel's
 // version to the same two tables plus create unique index "unique_times_time_unique" on
 // "unique_times" ("time").
-func withCastsSchema(t *testing.T, query contractsorm.Query) {
+func withCastsSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -139,18 +139,20 @@ func TestWithCasts_WithFirstOrNew(t *testing.T) {
 	// Laravel: Time::query()->withCasts(['time' => 'string'])->firstOrNew(['time' => '07:30']) on the
 	// empty table — oracle: select * from "times" where ("time" = ?) limit 1. Not found, so the
 	// instance carries the attributes it was looked up with.
-	time1 := withCastsTime{}
-	require.NoError(t, cloneRelationQuery(t, query).FirstOrNew(&time1, map[string]any{"time": "07:30"}))
+	time1, err := query.Query[withCastsTime]().FirstOrNew(map[string]any{"time": "07:30"})
+	require.NoError(t, err)
+	require.NotNil(t, time1)
 
 	// Laravel: Time::query()->insert(['time' => '07:30']) — oracle: insert into "times" ("time")
 	// values (?); a map Create writes just the map's columns, so the row's stamps stay NULL like the
 	// oracle's raw row.
-	require.NoError(t, cloneRelationQuery(t, query).Model(&withCastsTime{}).Create(map[string]any{"time": "07:30"}))
+	require.NoError(t, query.Query[withCastsTime]().Unwrap().Create(map[string]any{"time": "07:30"}))
 
 	// The same firstOrNew now finds the stored row — oracle: select * from "times" where
 	// ("time" = ?) limit 1, one row.
-	time2 := withCastsTime{}
-	require.NoError(t, cloneRelationQuery(t, query).FirstOrNew(&time2, map[string]any{"time": "07:30"}))
+	time2, err := query.Query[withCastsTime]().FirstOrNew(map[string]any{"time": "07:30"})
+	require.NoError(t, err)
+	require.NotNil(t, time2)
 	require.NotZero(t, time2.ID, "the second firstOrNew must find the inserted row for the read to happen")
 
 	// Laravel: assertSame('07:30', $time1->time) — the not-found instance carries the attribute.
@@ -167,11 +169,13 @@ func TestWithCasts_WithFirstOrCreate(t *testing.T) {
 	// twice. The first call misses (oracle: select ... limit 1) and saves (oracle: insert into
 	// "times" ("time", "updated_at", "created_at") values (?, ?, ?)); the second finds the row the
 	// first one created (oracle: select ... limit 1) and must carry the same id.
-	time1 := withCastsTime{}
-	require.NoError(t, cloneRelationQuery(t, query).FirstOrCreate(&time1, map[string]any{"time": "07:30"}))
+	time1, err := query.Query[withCastsTime]().FirstOrCreate(map[string]any{"time": "07:30"})
+	require.NoError(t, err)
+	require.NotNil(t, time1)
 
-	time2 := withCastsTime{}
-	require.NoError(t, cloneRelationQuery(t, query).FirstOrCreate(&time2, map[string]any{"time": "07:30"}))
+	time2, err := query.Query[withCastsTime]().FirstOrCreate(map[string]any{"time": "07:30"})
+	require.NoError(t, err)
+	require.NotNil(t, time2)
 
 	require.NotZero(t, time1.ID, "the first firstOrCreate must have created a row")
 	assert.Equal(t, time1.ID, time2.ID)
@@ -187,18 +191,20 @@ func TestWithCasts_WithCreateOrFirst(t *testing.T) {
 	// inserts first, no lookup — and the second's insert is rejected by the unique index, so it
 	// re-selects with select * from "unique_times" where ("time" = ?) limit 1; time1 is
 	// wasRecentlyCreated true, time2 false, both carry id 1 and one row is stored.
-	time1 := withCastsUniqueTime{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&time1).CreateOrFirst(&time1, map[string]any{"time": "07:30"}))
+	time1, err := query.Query[withCastsUniqueTime]().CreateOrFirst(map[string]any{"time": "07:30"})
+	require.NoError(t, err)
+	require.NotNil(t, time1)
 
-	time2 := withCastsUniqueTime{}
-	require.NoError(t, cloneRelationQuery(t, query).Model(&time2).CreateOrFirst(&time2, map[string]any{"time": "07:30"}))
+	time2, err := query.Query[withCastsUniqueTime]().CreateOrFirst(map[string]any{"time": "07:30"})
+	require.NoError(t, err)
+	require.NotNil(t, time2)
 
 	require.NotZero(t, time1.ID, "the first createOrFirst must have created a row")
 	// Laravel: assertSame($time1->id, $time2->id).
 	assert.Equal(t, time1.ID, time2.ID)
 	assert.Equal(t, "07:30", string(time2.Time), "the re-selected row reads back under the string cast")
 
-	count, err := cloneRelationQuery(t, query).Model(&withCastsUniqueTime{}).Count()
+	count, err := query.Query[withCastsUniqueTime]().Count()
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count, "the rejected second insert must not leave a row")
 }

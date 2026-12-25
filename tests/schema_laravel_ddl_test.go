@@ -82,7 +82,7 @@ func (s *SchemaSuite) TestSQLiteConstraintScopeRestoresAfterCancellation() {
 		s.T().Skip("SQLite is unavailable")
 	}
 	connection := query.DB()
-	pool, err := query.Query().DB()
+	pool, err := query.Tx().DB()
 	s.Require().NoError(err)
 	pool.SetMaxOpenConns(1)
 	defer pool.SetMaxOpenConns(100)
@@ -165,7 +165,7 @@ func (s *SchemaSuite) TestSQLiteRebuildPreservesDataConstraintsAndConnectionStat
 	}
 	schema := newSchema(query, s.driverToTestQuery)
 	connection := query.DB()
-	pool, err := query.Query().DB()
+	pool, err := query.Tx().DB()
 	s.Require().NoError(err)
 	pool.SetMaxOpenConns(1)
 	defer pool.SetMaxOpenConns(100)

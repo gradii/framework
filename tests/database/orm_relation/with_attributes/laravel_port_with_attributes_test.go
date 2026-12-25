@@ -30,7 +30,7 @@ import (
 // The "a key" column is the Go-side addition the typed model needs — Laravel's make()-based tests
 // keep that attribute off the database entirely, but a Go struct field must name a real column
 // for the inserted row (the ORM writes every declared column).
-func withAttributesSchema(t *testing.T, query contractsorm.Query) {
+func withAttributesSchema(t *testing.T, query *contractsorm.Tx) {
 	t.Helper()
 
 	runRelationSchema(t, query,
@@ -65,15 +65,14 @@ func TestWithAttributes_AddsAttributes(t *testing.T) {
 	query := newRelationQuery(t)
 	withAttributesSchema(t, query)
 
-	model := withAttributesModel{}
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&model).
+	model, err := query.Query[withAttributesModel]().
 		WithAttributes(map[string]any{"a key": "the value"}).
-		Make(&model))
-
+		Make()
+	require.NoError(t, err)
+	require.NotNil(t, model)
 	require.Equal(t, "the value", model.AKey)
 
-	count, err := cloneRelationQuery(t, query).Model(&withAttributesModel{}).Count()
+	count, err := query.Query[withAttributesModel]().Count()
 	require.NoError(t, err)
 	require.Equal(t, int64(0), count, "make() writes nothing")
 }
@@ -93,25 +92,22 @@ func TestWithAttributes_AddsWheres(t *testing.T) {
 
 	// Two rows: only the first carries the attribute's value.
 	matching := withAttributesModel{AKey: "the value"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&matching))
+	require.NoError(t, query.Query[withAttributesModel]().Create(&matching))
 	other := withAttributesModel{AKey: "other"}
-	require.NoError(t, cloneRelationQuery(t, query).Create(&other))
+	require.NoError(t, query.Query[withAttributesModel]().Create(&other))
 
-	model := withAttributesModel{}
 	require.Equal(t,
 		`select * from "with_attributes_models" where "with_attributes_models"."a key" = ?`,
-		cloneRelationQuery(t, query).
-			Model(&model).
+		query.Query[withAttributesModel]().
 			WithAttributes(map[string]any{"a key": "the value"}).
 			ToSql().
-			Get(&model),
+			Get(),
 	)
 
-	var rows []withAttributesModel
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&withAttributesModel{}).
+	rows, err := query.Query[withAttributesModel]().
 		WithAttributes(map[string]any{"a key": "the value"}).
-		Get(&rows))
+		Get()
+	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "the value", rows[0].AKey)
 }
@@ -133,16 +129,16 @@ func TestWithAttributes_AddsWithCasts(t *testing.T) {
 	query := newRelationQuery(t)
 	withAttributesSchema(t, query)
 
-	model := withAttributesModel{}
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&model).
+	model, err := query.Query[withAttributesModel]().
 		WithAttributes(map[string]any{
 			"is_admin":   true,
 			"first_name": "FIRST",
 			"last_name":  "LAST",
 			"type":       withAttributesEnumInternal,
 		}).
-		Make(&model))
+		Make()
+	require.NoError(t, err)
+	require.NotNil(t, model)
 
 	assert.True(t, model.IsAdmin)
 	assert.Equal(t, withAttributesEnumInternal, model.Type)
@@ -162,8 +158,7 @@ func TestWithAttributes_AddsWithCastsViaDb(t *testing.T) {
 	withAttributesSchema(t, query)
 
 	created := withAttributesModel{}
-	require.NoError(t, cloneRelationQuery(t, query).
-		Model(&created).
+	require.NoError(t, query.Query[withAttributesModel]().
 		WithAttributes(map[string]any{
 			"is_admin":   true,
 			"first_name": "FIRST",
@@ -172,8 +167,9 @@ func TestWithAttributes_AddsWithCastsViaDb(t *testing.T) {
 		}).
 		Create(&created))
 
-	var model withAttributesModel
-	require.NoError(t, cloneRelationQuery(t, query).First(&model))
+	model, err := query.Query[withAttributesModel]().First()
+	require.NoError(t, err)
+	require.NotNil(t, model)
 
 	assert.True(t, model.IsAdmin)
 	assert.Equal(t, withAttributesEnumInternal, model.Type)

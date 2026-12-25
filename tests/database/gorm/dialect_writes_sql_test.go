@@ -178,12 +178,12 @@ type dwRole struct {
 
 func (dwRole) TableName() string { return "dw_roles" }
 
-func dwApplyGlobalScopes(q contractsorm.Query) contractsorm.Query {
+func dwApplyGlobalScopes(q contractsorm.EngineQuery) contractsorm.EngineQuery {
 	return q.
-		ApplyScope("avatar", func(sc contractsorm.Query) contractsorm.Query {
+		ApplyScope("avatar", func(sc contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sc.Where("avatar", "avatar_scope")
 		}).
-		ApplyScope("name", func(sc contractsorm.Query) contractsorm.Query {
+		ApplyScope("name", func(sc contractsorm.EngineQuery) contractsorm.EngineQuery {
 			return sc.Where("name", "name_scope")
 		})
 }
@@ -990,7 +990,7 @@ func TestDialectWrites_DeleteRestoreForceDeleteAndShortcuts(t *testing.T) {
 		for _, spec := range dwAllDialects() {
 			t.Run(spec.key, func(t *testing.T) {
 				q, rec := newRecordingDialectQuery(t, spec.dialect(), spec.driver, &dwUser{})
-				scoped := q.ApplyScope("avatar", func(sc contractsorm.Query) contractsorm.Query {
+				scoped := q.ApplyScope("avatar", func(sc contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return sc.Where("avatar", "kept")
 				}).Where("id", 9)
 
@@ -1058,9 +1058,9 @@ func TestDialectWrites_DeleteRestoreForceDeleteAndShortcuts(t *testing.T) {
 
 				trashedWithPosts := dwApplyGlobalScopes(q.Clone()).
 					OnlyTrashed().
-					WhereHas("Posts", func(sub contractsorm.Query) contractsorm.Query {
+					WhereHas("Posts", contractsorm.Rel[dwPost](func(sub contractsorm.Query[dwPost]) contractsorm.Query[dwPost] {
 						return sub.Where("title", "stale")
-					})
+					}))
 				assert.Equal(t, w.onlyTrashedWhere, trashedWithPosts.ToSql().ForceDelete(&dwUser{}))
 				assert.Equal(t, w.onlyTrashedRaw, trashedWithPosts.ToRawSql().ForceDelete(&dwUser{}))
 
@@ -1273,7 +1273,7 @@ func TestDialectWrites_BelongsToManyPivotWrites(t *testing.T) {
 
 			t.Run("attach", func(t *testing.T) {
 				q, rec := newRecordingDialectQuery(t, spec.dialect(), spec.driver, &dwNoTsUser{})
-				rel := q.Related(parent, "Roles").(contractsorm.BelongsToManyRelation)
+				rel := contractsorm.NewTx(q).BelongsToMany[dwRole](parent, "Roles")
 
 				require.NoError(t, rel.Attach([]any{10, 20}))
 				stmts := dwStatements(rec)
@@ -1284,7 +1284,7 @@ func TestDialectWrites_BelongsToManyPivotWrites(t *testing.T) {
 
 			t.Run("attach_with_pivot", func(t *testing.T) {
 				q, rec := newRecordingDialectQuery(t, spec.dialect(), spec.driver, &dwNoTsUser{})
-				rel := q.Related(parent, "Roles").(contractsorm.BelongsToManyRelation)
+				rel := contractsorm.NewTx(q).BelongsToMany[dwRole](parent, "Roles")
 
 				require.NoError(t, rel.AttachWithPivot(map[any]map[string]any{
 					20: {"note": "editor"},
@@ -1305,7 +1305,7 @@ func TestDialectWrites_BelongsToManyPivotWrites(t *testing.T) {
 					[]driver.Value{int64(7), int64(10)},
 					[]driver.Value{int64(7), int64(20)},
 				)
-				rel := q.Related(parent, "Roles").(contractsorm.BelongsToManyRelation)
+				rel := contractsorm.NewTx(q).BelongsToMany[dwRole](parent, "Roles")
 
 				res, err := rel.Sync([]any{20, 30})
 				require.NoError(t, err)
@@ -1324,7 +1324,7 @@ func TestDialectWrites_BelongsToManyPivotWrites(t *testing.T) {
 
 			t.Run("detach_ids_and_all", func(t *testing.T) {
 				q, rec := newRecordingDialectQuery(t, spec.dialect(), spec.driver, &dwNoTsUser{})
-				rel := q.Related(parent, "Roles").(contractsorm.BelongsToManyRelation)
+				rel := contractsorm.NewTx(q).BelongsToMany[dwRole](parent, "Roles")
 
 				_, err := rel.Detach(10, 20)
 				require.NoError(t, err)
@@ -1341,7 +1341,7 @@ func TestDialectWrites_BelongsToManyPivotWrites(t *testing.T) {
 
 			t.Run("update_existing_pivot", func(t *testing.T) {
 				q, rec := newRecordingDialectQuery(t, spec.dialect(), spec.driver, &dwNoTsUser{})
-				rel := q.Related(parent, "Roles").(contractsorm.BelongsToManyRelation)
+				rel := contractsorm.NewTx(q).BelongsToMany[dwRole](parent, "Roles")
 
 				_, err := rel.UpdateExistingPivot(10, map[string]any{"note": "lead"})
 				require.NoError(t, err)
