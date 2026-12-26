@@ -1,13 +1,17 @@
 package schema
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 
 	contractsdatabase "github.com/gradii/framework/contracts/database"
+	contractsdb "github.com/gradii/framework/contracts/database/db"
 	contractsdriver "github.com/gradii/framework/contracts/database/driver"
+	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	contractsschema "github.com/gradii/framework/contracts/database/schema"
 	"github.com/gradii/framework/errors"
 	mocksconfig "github.com/gradii/framework/mocks/config"
@@ -392,4 +396,180 @@ func (r *SchemaTestSuite) TestNilOrmAndNilDBGuards() {
 		r.False(s.legacyHasTable("users"))
 		r.False(s.HasType("status_enum"))
 	})
+}
+
+type testMigrationPlannerGrammar struct {
+	contractsdriver.Grammar
+	transactional                 bool
+	foreignKeysOutsideTransaction bool
+}
+
+func (g *testMigrationPlannerGrammar) SchemaExecutionPolicy(contractsdriver.Blueprint) contractsdriver.SchemaExecutionPolicy {
+	return contractsdriver.SchemaExecutionPolicy{Transactional: g.transactional}
+}
+
+func (g *testMigrationPlannerGrammar) CompileSchemaBlueprint(contractsdriver.Blueprint, contractsdriver.SchemaCatalog) ([]contractsdriver.SchemaStatement, bool, error) {
+	return nil, false, nil
+}
+
+func (g *testMigrationPlannerGrammar) SchemaOperationPolicy(op contractsdriver.SchemaOperation) contractsdriver.SchemaExecutionPolicy {
+	if op.Kind == "foreignKeys" {
+		return contractsdriver.SchemaExecutionPolicy{ForeignKeysOutsideTransaction: g.foreignKeysOutsideTransaction}
+	}
+	return contractsdriver.SchemaExecutionPolicy{}
+}
+
+type sqlTxCarryingMockTx struct {
+	*mocksdb.Tx
+	stdTx *sql.Tx
+}
+
+func (t *sqlTxCarryingMockTx) SqlTx() *sql.Tx {
+	return t.stdTx
+}
+
+type bindableMockOrmQuery struct {
+	*mocksorm.EngineQuery
+	boundTx *sql.Tx
+	bound   contractsorm.EngineQuery
+}
+
+func (q *bindableMockOrmQuery) BindSqlTx(tx *sql.Tx) contractsorm.EngineQuery {
+	q.boundTx = tx
+	return q.bound
+}
+
+func TestSchema_RunMigration_UnifiesDBAndOrmTransactionsByDialectPolicy(t *testing.T) {
+	t.Run("PostgreSQL/SQL Server transactional DDL shares single sql.Tx between Schema and Orm", func(t *testing.T) {
+		mockDB := mocksdb.NewDB(t)
+		mockInnerTx := mocksdb.NewTx(t)
+		stdTx := new(sql.Tx)
+		txHandle := &sqlTxCarryingMockTx{Tx: mockInnerTx, stdTx: stdTx}
+
+		mockOrm := mocksorm.NewEngine(t)
+		boundQuery := mocksorm.NewEngineQuery(t)
+		origQuery := &bindableMockOrmQuery{EngineQuery: mocksorm.NewEngineQuery(t), bound: boundQuery}
+
+		s := &Schema{
+			db: mockDB,
+			grammar: &testMigrationPlannerGrammar{
+				Grammar:                       mocksdriver.NewGrammar(t),
+				transactional:                 true,
+				foreignKeysOutsideTransaction: false,
+			},
+			orm: mockOrm,
+		}
+		assert.True(t, s.supportsMigrationTransaction())
+
+		mockDB.EXPECT().Transaction(mock.Anything).RunAndReturn(func(cb func(contractsdb.Tx) error, _ ...int) error {
+			return cb(txHandle)
+		}).Once()
+
+		var events []string
+		mockOrm.EXPECT().NewQuery().Return(origQuery).Once()
+		mockOrm.EXPECT().SetQuery(boundQuery).Run(func(contractsorm.EngineQuery) {
+			events = append(events, "bind_tx")
+		}).Once()
+		mockOrm.EXPECT().SetQuery(origQuery).Run(func(contractsorm.EngineQuery) {
+			events = append(events, "restore_orig")
+		}).Once()
+
+		err := s.RunMigration(func() error {
+			events = append(events, "run_fn")
+			assert.Same(t, txHandle, s.executor)
+			assert.Same(t, stdTx, origQuery.boundTx)
+			return nil
+		})
+		assert.NoError(t, err)
+		assert.Nil(t, s.executor)
+		assert.Equal(t, []string{"bind_tx", "run_fn", "restore_orig"}, events)
+	})
+
+	t.Run("SQLite/MySQL non-transactional migration runs directly without competing Orm transaction", func(t *testing.T) {
+		mockDB := mocksdb.NewDB(t)
+		mockOrm := mocksorm.NewEngine(t)
+
+		sqliteSchema := &Schema{
+			db: mockDB,
+			grammar: &testMigrationPlannerGrammar{
+				Grammar:                       mocksdriver.NewGrammar(t),
+				transactional:                 true,
+				foreignKeysOutsideTransaction: true,
+			},
+			orm: mockOrm,
+		}
+		assert.False(t, sqliteSchema.supportsMigrationTransaction())
+
+		mysqlSchema := &Schema{
+			db:      mockDB,
+			grammar: mocksdriver.NewGrammar(t),
+			orm:     mockOrm,
+		}
+		assert.False(t, mysqlSchema.supportsMigrationTransaction())
+
+		called := false
+		assert.NoError(t, sqliteSchema.RunMigration(func() error {
+			called = true
+			assert.Nil(t, sqliteSchema.executor)
+			return nil
+		}))
+		assert.True(t, called)
+	})
+
+	t.Run("Fallback when db is nil uses Orm transaction or returns DatabaseConnectionIsNil", func(t *testing.T) {
+		emptySchema := &Schema{}
+		assert.ErrorIs(t, emptySchema.RunMigration(func() error { return nil }), errors.DatabaseConnectionIsNil)
+
+		mockOrm := mocksorm.NewEngine(t)
+		origQuery := mocksorm.NewEngineQuery(t)
+		txQuery := mocksorm.NewEngineQuery(t)
+		mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(cb func(contractsorm.EngineQuery) error) error {
+			return cb(txQuery)
+		}).Once()
+		mockOrm.EXPECT().NewQuery().Return(origQuery).Once()
+		mockOrm.EXPECT().SetQuery(txQuery).Once()
+		mockOrm.EXPECT().SetQuery(origQuery).Once()
+
+		ormOnlySchema := &Schema{orm: mockOrm}
+		ran := false
+		assert.NoError(t, ormOnlySchema.RunMigration(func() error {
+			ran = true
+			return nil
+		}))
+		assert.True(t, ran)
+	})
+}
+
+func TestSchema_SetConnection_RestoresRootOrmSingleton(t *testing.T) {
+	mockConfig := mocksconfig.NewConfig(t)
+	rootOrm := mocksorm.NewEngine(t)
+	subOrm := mocksorm.NewEngine(t)
+	mockDriver := mocksdriver.NewDriver(t)
+	mockGrammar := mocksdriver.NewGrammar(t)
+	mockProcessor := mocksdriver.NewProcessor(t)
+
+	mockConfig.EXPECT().Get("database.connections.primary.via").Return(func() (contractsdriver.Driver, error) {
+		return mockDriver, nil
+	}).Once()
+	mockConfig.EXPECT().Get("database.connections.sqlite.via").Return(func() (contractsdriver.Driver, error) {
+		return mockDriver, nil
+	}).Once()
+
+	mockDriver.EXPECT().Pool().Return(contractsdatabase.Pool{
+		Writers: []contractsdatabase.Config{{Connection: "primary", Driver: "postgres"}},
+	}).Times(3)
+	mockDriver.EXPECT().Grammar().Return(mockGrammar).Times(3)
+	mockDriver.EXPECT().Processor().Return(mockProcessor).Times(3)
+
+	s, err := NewSchema(mockConfig, nil, rootOrm, mockDriver, nil)
+	assert.NoError(t, err)
+	assert.Same(t, rootOrm, s.OrmEngine())
+
+	rootOrm.EXPECT().Connection("sqlite").Return(subOrm).Once()
+	s.SetConnection("sqlite")
+	assert.Same(t, subOrm, s.OrmEngine())
+
+	// Switching back to "primary" must restore rootOrm directly without calling subOrm.Connection("primary").
+	s.SetConnection("primary")
+	assert.Same(t, rootOrm, s.OrmEngine())
 }

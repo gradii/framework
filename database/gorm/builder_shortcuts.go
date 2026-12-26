@@ -126,7 +126,7 @@ func (r *OrmBuilder) keyValues(id any) ([]any, bool) {
 		return []any{nil}, false
 	}
 	if isColumnType(reflected.Type()) {
-		return []any{id}, false
+		return []any{normalizeBinaryKeyValue(id)}, false
 	}
 
 	switch reflected.Kind() {
@@ -160,7 +160,7 @@ func (r *OrmBuilder) keyValues(id any) ([]any, bool) {
 
 		return key, false
 	default:
-		return []any{id}, false
+		return []any{normalizeBinaryKeyValue(id)}, false
 	}
 }
 
@@ -1033,6 +1033,11 @@ func (r *OrmBuilder) Upsert(values any, uniqueBy []string, update ...any) (*cont
 	builder, _, err := query.compileBuilder(compileModeWrite, true)
 	if err != nil {
 		return nil, err
+	}
+	if from, ok := builder.State().From.(string); ok {
+		if stripped := stripTableAlias(from); stripped != from {
+			builder.From(stripped, "")
+		}
 	}
 
 	statement, bindings := builder.ToUpsertSQL(records, uniqueBy, updates)

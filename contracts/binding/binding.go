@@ -62,7 +62,7 @@ type Info struct {
 	// A brief description of the binding.
 	Description string
 	// The drivers supported for the binding, some bindings cannot be used without specific drivers.
-	// Eg: The Route facade needs goravel/gin or goravel/fiber driver.
+	// Eg: The Route facade needs gradii/gin or gradii/fiber driver.
 	Drivers []Driver
 	// Other bindings that should be installed together with this binding.
 	// They do not have to be dependencies of this binding, but we want to install them together for better developer experience.
@@ -140,7 +140,7 @@ var (
 				},
 				{
 					Name:    "Redis",
-					Package: "github.com/goravel/redis",
+					Package: "github.com/gradii/redis",
 				},
 			},
 		},
@@ -161,19 +161,19 @@ var (
 			Drivers: []Driver{
 				{
 					Name:    "Postgres",
-					Package: "github.com/goravel/postgres",
+					Package: "github.com/gradii/postgres",
 				},
 				{
 					Name:    "MySQL",
-					Package: "github.com/goravel/mysql",
+					Package: "github.com/gradii/mysql",
 				},
 				{
 					Name:    "SQLServer",
-					Package: "github.com/goravel/sqlserver",
+					Package: "github.com/gradii/sqlserver",
 				},
 				{
 					Name:    "SQLite",
-					Package: "github.com/goravel/sqlite",
+					Package: "github.com/gradii/sqlite",
 				},
 			},
 			InstallTogether: []string{
@@ -258,19 +258,19 @@ var (
 			Drivers: []Driver{
 				{
 					Name:    "Postgres",
-					Package: "github.com/goravel/postgres",
+					Package: "github.com/gradii/postgres",
 				},
 				{
 					Name:    "MySQL",
-					Package: "github.com/goravel/mysql",
+					Package: "github.com/gradii/mysql",
 				},
 				{
 					Name:    "SQLServer",
-					Package: "github.com/goravel/sqlserver",
+					Package: "github.com/gradii/sqlserver",
 				},
 				{
 					Name:    "SQLite",
-					Package: "github.com/goravel/sqlite",
+					Package: "github.com/gradii/sqlite",
 				},
 			},
 			InstallTogether: []string{
@@ -298,7 +298,7 @@ var (
 				},
 				{
 					Name:    "Redis",
-					Package: "github.com/goravel/redis",
+					Package: "github.com/gradii/redis",
 				},
 			},
 		},
@@ -328,12 +328,12 @@ var (
 				{
 					Name:        "Gin",
 					Description: "Gin is a high-performance HTTP web framework written in Go.",
-					Package:     "github.com/goravel/gin",
+					Package:     "github.com/gradii/gin",
 				},
 				{
 					Name:        "Fiber",
 					Description: "Fiber is an Express inspired web framework built on top of Fasthttp.",
-					Package:     "github.com/goravel/fiber",
+					Package:     "github.com/gradii/fiber",
 				},
 			},
 		},
@@ -374,7 +374,7 @@ var (
 				},
 				{
 					Name:    "Redis",
-					Package: "github.com/goravel/redis",
+					Package: "github.com/gradii/redis",
 				},
 			},
 		},

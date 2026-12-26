@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gradii/framework/contracts/binding"
 	"github.com/gradii/framework/contracts/database/db"
 	"github.com/gradii/framework/contracts/database/orm"
 	frameworkerrors "github.com/gradii/framework/errors"
@@ -878,4 +879,429 @@ func TestErrEngineQuery_CursorAndRelationCompleteness(t *testing.T) {
 	_ = orm.MorphToQuery[mockUser](orm.BelongsToQuery[mockUser]{})
 	_ = orm.MorphToManyQuery[mockBook](orm.BelongsToManyQuery[mockBook]{})
 	_ = orm.MorphedByManyQuery[mockBook](orm.BelongsToManyQuery[mockBook]{})
+}
+
+type cloningModelTrackingQuery struct {
+	orm.EngineQuery
+	currentModel any
+	boundType    reflect.Type
+	nextClone    *cloningModelTrackingQuery
+}
+
+func (m *cloningModelTrackingQuery) GetModel() any {
+	return m.currentModel
+}
+
+func (m *cloningModelTrackingQuery) WithTargetModel(target reflect.Type) orm.EngineQuery {
+	if m.nextClone != nil {
+		m.nextClone.boundType = target
+		return m.nextClone
+	}
+	cp := &cloningModelTrackingQuery{
+		EngineQuery:  m.EngineQuery,
+		currentModel: reflect.New(target).Interface(),
+		boundType:    target,
+	}
+	return cp
+}
+
+func TestVoidSubqueryClosuresAndCrossModelInitSubquery(t *testing.T) {
+	mockQuery := mocksorm.NewEngineQuery(t)
+
+	// 1. Same-model void closure with GetModel() == nil clones via FromQuery[T] and returns the cloned builder.
+	mockQuery.EXPECT().Where("id", "=", mock.AnythingOfType("func(orm.EngineQuery) orm.EngineQuery")).
+		RunAndReturn(func(_ any, args ...any) orm.EngineQuery {
+			require.Len(t, args, 2)
+			fn := args[1].(func(orm.EngineQuery) orm.EngineQuery)
+			clonedEngine := mocksorm.NewEngineQuery(t)
+			cloned := &cloningModelTrackingQuery{EngineQuery: clonedEngine}
+			orig := &cloningModelTrackingQuery{
+				EngineQuery:  mocksorm.NewEngineQuery(t),
+				currentModel: nil,
+				nextClone:    cloned,
+			}
+			clonedEngine.EXPECT().Select("id").Return(cloned).Once()
+
+			res := fn(orig)
+			assert.Same(t, cloned, res, "void closure must return the cloned builder produced by WithTargetModel")
+			assert.Equal(t, reflect.TypeFor[mockUser](), cloned.boundType)
+			return mockQuery
+		}).Once()
+
+	// 2. Same-model void closure with GetModel() != nil (1-arg nested Where) mutates inner directly without cloning.
+	mockQuery.EXPECT().Where(mock.AnythingOfType("func(orm.EngineQuery) orm.EngineQuery")).
+		RunAndReturn(func(arg any, _ ...any) orm.EngineQuery {
+			fn := arg.(func(orm.EngineQuery) orm.EngineQuery)
+			innerEngine := mocksorm.NewEngineQuery(t)
+			nested := &cloningModelTrackingQuery{
+				EngineQuery:  innerEngine,
+				currentModel: &mockUser{ID: 1},
+			}
+			innerEngine.EXPECT().Where("name", "Bob").Return(nested).Once()
+
+			res := fn(nested)
+			assert.Same(t, nested, res)
+			assert.Nil(t, nested.boundType)
+			return mockQuery
+		}).Once()
+
+	// 3. Cross-model void closure unconditionally binds target model U even when inner.GetModel() != nil.
+	mockQuery.EXPECT().WhereIn("id", mock.AnythingOfType("func(orm.EngineQuery) orm.EngineQuery")).
+		RunAndReturn(func(_ any, values any) orm.EngineQuery {
+			fn := values.(func(orm.EngineQuery) orm.EngineQuery)
+			clonedBookEngine := mocksorm.NewEngineQuery(t)
+			clonedBook := &cloningModelTrackingQuery{EngineQuery: clonedBookEngine}
+			outerWithModel := &cloningModelTrackingQuery{
+				EngineQuery:  mocksorm.NewEngineQuery(t),
+				currentModel: &mockUser{ID: 1},
+				nextClone:    clonedBook,
+			}
+			clonedBookEngine.EXPECT().Select("user_id").Return(clonedBook).Once()
+
+			res := fn(outerWithModel)
+			assert.Same(t, clonedBook, res, "cross-model void closure must bind mockBook via FromQuery[mockBook] and return the clone")
+			assert.Equal(t, reflect.TypeFor[mockBook](), clonedBook.boundType)
+			return mockQuery
+		}).Once()
+
+	// 4. Typed-nil void closures preserve (func(orm.EngineQuery))(nil).
+	var nilSameVoid func(orm.Query[mockUser])
+	var nilCrossVoid func(orm.Query[mockBook])
+	mockQuery.EXPECT().Where(mock.AnythingOfType("func(orm.EngineQuery)")).
+		RunAndReturn(func(arg any, _ ...any) orm.EngineQuery {
+			fn := arg.(func(orm.EngineQuery))
+			assert.Nil(t, fn)
+			return mockQuery
+		}).Times(2)
+
+	_ = orm.FromQuery[mockUser](mockQuery).
+		Where("id", "=", func(sub orm.Query[mockUser]) {
+			sub.Select("id")
+		}).
+		Where(func(sub orm.Query[mockUser]) {
+			sub.Where("name", "Bob")
+		}).
+		WhereIn("id", func(sub orm.Query[mockBook]) {
+			sub.Select("user_id")
+		}).
+		Where(nilSameVoid).
+		Where(nilCrossVoid)
+}
+
+func TestDirectTypedRelationAndJoinClosures(t *testing.T) {
+	t.Run("MorphRel, Rel, and CountOf handle typed callbacks and non-struct type arguments", func(t *testing.T) {
+		assert.Nil(t, orm.MorphRel[mockBook](nil))
+		assert.Nil(t, orm.Rel[mockBook](nil))
+
+		morphCb := orm.MorphRel[mockBook](func(q orm.Query[mockBook], morphType string) orm.Query[mockBook] {
+			return q.Where("morph_type", morphType)
+		})
+		require.NotNil(t, morphCb)
+		bookEngine := mocksorm.NewEngineQuery(t)
+		bookBound := mocksorm.NewEngineQuery(t)
+		bookEngine.EXPECT().Where("morph_type", "books").Return(bookEngine).Once()
+		bookEngine.EXPECT().Model(mock.AnythingOfType("*orm_test.mockBook")).Return(bookBound).Once()
+		assert.Same(t, bookBound, morphCb(bookEngine, "books"))
+
+		badRel := orm.Rel[*mockBook](func(_ orm.Query[*mockBook]) orm.Query[*mockBook] {
+			return orm.Query[*mockBook]{}
+		})
+		_, err := badRel(mocksorm.NewEngineQuery(t)).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+
+		badMorph := orm.MorphRel[*mockBook](func(_ orm.Query[*mockBook], _ string) orm.Query[*mockBook] {
+			return orm.Query[*mockBook]{}
+		})
+		_, err = badMorph(mocksorm.NewEngineQuery(t), "books").Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+
+		badCount := orm.CountOf[*mockBook]("Books", "cnt", nil)
+		require.NotNil(t, badCount.Callback)
+		_, err = badCount.Callback(mocksorm.NewEngineQuery(t)).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+	})
+
+	t.Run("Query[T] adapts direct typed closures across With, WhereHas, WhereHasMorph, WhereRelation, WithAggregate, Load, and Join", func(t *testing.T) {
+		mockQuery := mocksorm.NewEngineQuery(t)
+		boundQuery := mocksorm.NewEngineQuery(t)
+
+		// With("Books", func(Query[mockBook]) Query[mockBook])
+		mockQuery.EXPECT().With("Books", mock.Anything).
+			RunAndReturn(func(args ...any) orm.EngineQuery {
+				cb, ok := args[1].(orm.RelationCallback)
+				assert.True(t, ok)
+				sub := &cloningModelTrackingQuery{EngineQuery: mocksorm.NewEngineQuery(t)}
+				subClone := &cloningModelTrackingQuery{EngineQuery: mocksorm.NewEngineQuery(t)}
+				sub.nextClone = subClone
+				subClone.EngineQuery.(*mocksorm.EngineQuery).EXPECT().Where("title", "Go").Return(subClone).Once()
+				res := cb(sub)
+				assert.Same(t, subClone, res)
+				assert.Equal(t, reflect.TypeFor[mockBook](), subClone.boundType)
+				return mockQuery
+			}).Once()
+
+		// WithOnly(map[string]func(Query[mockBook])) & copy-on-write map[string]any / []any
+		typedMap := map[string]func(orm.Query[mockBook]){
+			"Books": func(sub orm.Query[mockBook]) {
+				sub.Where("published", true)
+			},
+		}
+		mockQuery.EXPECT().WithOnly(mock.AnythingOfType("map[string]orm.RelationCallback")).
+			RunAndReturn(func(args ...any) orm.EngineQuery {
+				m := args[0].(map[string]orm.RelationCallback)
+				cb := m["Books"]
+				require.NotNil(t, cb)
+				subCloneEngine := mocksorm.NewEngineQuery(t)
+				subClone := &cloningModelTrackingQuery{EngineQuery: subCloneEngine}
+				sub := &cloningModelTrackingQuery{EngineQuery: mocksorm.NewEngineQuery(t), nextClone: subClone}
+				subCloneEngine.EXPECT().Where("published", true).Return(subClone).Once()
+				assert.Same(t, subClone, cb(sub))
+				return mockQuery
+			}).Once()
+
+		var nilRelFn func(orm.Query[mockBook]) orm.Query[mockBook]
+		mockQuery.EXPECT().With("Books", nil).Return(mockQuery).Once()
+
+		// WhereHas with void typed closure + operator/count
+		mockQuery.EXPECT().WhereHas("Books", mock.AnythingOfType("orm.RelationCallback"), ">=", 2).
+			RunAndReturn(func(_ string, args ...any) orm.EngineQuery {
+				cb := args[0].(orm.RelationCallback)
+				subCloneEngine := mocksorm.NewEngineQuery(t)
+				subClone := &cloningModelTrackingQuery{EngineQuery: subCloneEngine}
+				sub := &cloningModelTrackingQuery{EngineQuery: mocksorm.NewEngineQuery(t), nextClone: subClone}
+				subCloneEngine.EXPECT().Where("active", true).Return(subClone).Once()
+				assert.Same(t, subClone, cb(sub))
+				return mockQuery
+			}).Once()
+
+		// WhereHasMorph with direct 2-arg returning and void closures
+		morphTypes := []any{&mockBook{}}
+		mockQuery.EXPECT().WhereHasMorph("Commentable", morphTypes, mock.AnythingOfType("orm.MorphRelationCallback")).
+			RunAndReturn(func(_ string, _ []any, args ...any) orm.EngineQuery {
+				mcb := args[0].(orm.MorphRelationCallback)
+				subCloneEngine := mocksorm.NewEngineQuery(t)
+				subClone := &cloningModelTrackingQuery{EngineQuery: subCloneEngine}
+				sub := &cloningModelTrackingQuery{EngineQuery: mocksorm.NewEngineQuery(t), nextClone: subClone}
+				subCloneEngine.EXPECT().Where("type", "books").Return(subClone).Once()
+				assert.Same(t, subClone, mcb(sub, "books"))
+				return mockQuery
+			}).Once()
+
+		mockQuery.EXPECT().OrWhereHasMorph("Commentable", morphTypes, mock.AnythingOfType("orm.MorphRelationCallback")).
+			RunAndReturn(func(_ string, _ []any, args ...any) orm.EngineQuery {
+				mcb := args[0].(orm.MorphRelationCallback)
+				subCloneEngine := mocksorm.NewEngineQuery(t)
+				subClone := &cloningModelTrackingQuery{EngineQuery: subCloneEngine}
+				sub := &cloningModelTrackingQuery{EngineQuery: mocksorm.NewEngineQuery(t), nextClone: subClone}
+				subCloneEngine.EXPECT().Where("kind", "books").Return(subClone).Once()
+				assert.Same(t, subClone, mcb(sub, "books"))
+				return mockQuery
+			}).Once()
+
+		// WhereRelation with direct callback and typed-nil callback
+		mockQuery.EXPECT().WhereRelation("Books", mock.AnythingOfType("orm.RelationCallback")).Return(mockQuery).Once()
+		mockQuery.EXPECT().OrWhereRelation("Books", mock.AnythingOfType("orm.RelationCallback")).
+			RunAndReturn(func(_ string, col any, _ ...any) orm.EngineQuery {
+				cb, ok := col.(orm.RelationCallback)
+				assert.True(t, ok)
+				assert.Nil(t, cb)
+				return mockQuery
+			}).Once()
+
+		// Join with void cross-model closure
+		mockQuery.EXPECT().Join("books", mock.AnythingOfType("func(orm.EngineQuery) orm.EngineQuery")).
+			RunAndReturn(func(_ string, args ...any) orm.EngineQuery {
+				fn := args[0].(func(orm.EngineQuery) orm.EngineQuery)
+				joinCloneEngine := mocksorm.NewEngineQuery(t)
+				joinClone := &cloningModelTrackingQuery{EngineQuery: joinCloneEngine}
+				joinRaw := &cloningModelTrackingQuery{EngineQuery: mocksorm.NewEngineQuery(t), nextClone: joinClone}
+				joinCloneEngine.EXPECT().WhereColumn("users.id", "books.user_id").Return(joinClone).Once()
+				assert.Same(t, joinClone, fn(joinRaw))
+				return mockQuery
+			}).Once()
+
+		// WithMax binds target model first and adapts callback
+		mockQuery.EXPECT().Model(mock.AnythingOfType("*orm_test.mockUser")).Return(boundQuery).Once()
+		boundQuery.EXPECT().WithMax("Books", "id", mock.AnythingOfType("orm.RelationCallback")).Return(boundQuery).Once()
+
+		q := orm.FromQuery[mockUser](mockQuery).
+			With("Books", func(sub orm.Query[mockBook]) orm.Query[mockBook] {
+				return sub.Where("title", "Go")
+			}).
+			WithOnly(typedMap).
+			With("Books", nilRelFn).
+			WhereHas("Books", func(sub orm.Query[mockBook]) {
+				sub.Where("active", true)
+			}, ">=", 2).
+			WhereHasMorph("Commentable", morphTypes, func(sub orm.Query[mockBook], mt string) orm.Query[mockBook] {
+				return sub.Where("type", mt)
+			}).
+			OrWhereHasMorph("Commentable", morphTypes, func(sub orm.Query[mockBook], mt string) {
+				sub.Where("kind", mt)
+			}).
+			WhereRelation("Books", func(sub orm.Query[mockBook]) orm.Query[mockBook] {
+				return sub.Where("title", "Go")
+			}).
+			OrWhereRelation("Books", nilRelFn).
+			Join("books", func(j orm.Query[mockBook]) {
+				j.WhereColumn("users.id", "books.user_id")
+			}).
+			WithMax("Books", "id", func(sub orm.Query[mockBook]) orm.Query[mockBook] {
+				return sub.Where("active", true)
+			})
+
+		// Load / LoadMorph / LoadMorphCount copy-on-write adaptation
+		u := &mockUser{ID: 1}
+		boundQuery.EXPECT().Load(u, "Books", mock.AnythingOfType("orm.RelationCallback")).Return(nil).Once()
+		require.NoError(t, q.Load(u, "Books", func(sub orm.Query[mockBook]) {
+			sub.Where("active", true)
+		}))
+
+		morphMap := map[string]any{
+			"book": map[string]func(orm.Query[mockBook]) orm.Query[mockBook]{
+				"Author": func(sub orm.Query[mockBook]) orm.Query[mockBook] {
+					return sub.Where("active", true)
+				},
+			},
+		}
+		boundQuery.EXPECT().LoadMorph(u, "Commentable", mock.Anything).
+			RunAndReturn(func(_ any, _ string, m map[string]any) error {
+				_, ok := m["book"].(map[string]orm.RelationCallback)
+				assert.True(t, ok)
+				return nil
+			}).Once()
+		boundQuery.EXPECT().LoadMorphCount(u, "Commentable", mock.Anything).
+			RunAndReturn(func(_ any, _ string, m map[string]any) error {
+				_, ok := m["book"].(map[string]orm.RelationCallback)
+				assert.True(t, ok)
+				return nil
+			}).Once()
+		require.NoError(t, q.LoadMorph(u, "Commentable", morphMap))
+		require.NoError(t, q.LoadMorphCount(u, "Commentable", morphMap))
+		_, stillOriginal := morphMap["book"].(map[string]func(orm.Query[mockBook]) orm.Query[mockBook])
+		assert.True(t, stillOriginal, "caller morphMap must not be mutated in place")
+	})
+
+	t.Run("relationChain adapts direct typed closures and Join closures", func(t *testing.T) {
+		parent := &mockUser{ID: 1}
+		resolver := mocksorm.NewRelationResolver(t)
+		relMock := mocksorm.NewHasManyRelation(t)
+
+		resolver.EXPECT().Related(parent, "Books").Return(relMock).Once()
+		relMock.EXPECT().With("Author", mock.AnythingOfType("orm.RelationCallback")).Return(relMock).Once()
+		relMock.EXPECT().WhereHas("Author", mock.AnythingOfType("orm.RelationCallback")).Return(relMock).Once()
+		relMock.EXPECT().Join("users", mock.AnythingOfType("func(orm.EngineQuery) orm.EngineQuery")).Return(relMock).Once()
+
+		rel := orm.HasManyOf[mockBook](resolver, parent, "Books").
+			With("Author", func(sub orm.Query[mockUser]) orm.Query[mockUser] {
+				return sub.Where("Name", "Alice")
+			}).
+			WhereHas("Author", func(sub orm.Query[mockUser]) {
+				sub.Where("Name", "Alice")
+			}).
+			Join("users", func(j orm.Query[mockUser]) {
+				j.WhereColumn("books.user_id", "users.id")
+			})
+		assert.Same(t, relMock, rel.Unwrap())
+	})
+
+	t.Run("all *Rel generic methods eagerly reject non-struct type parameters before checking nil callbacks", func(t *testing.T) {
+		base := orm.FromQuery[mockUser](mocksorm.NewEngineQuery(t))
+
+		_, err := base.WhereHasRel[*mockBook]("Books", nil).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = base.OrWhereHasRel[*mockBook]("Books", nil).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = base.WhereDoesntHaveRel[*mockBook]("Books").Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = base.OrWhereDoesntHaveRel[*mockBook]("Books").Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = base.WithCountRel[*mockBook]("Books", "cnt", nil).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = base.WithWhereHasRel[*mockBook]("Books").Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+
+		parent := &mockUser{ID: 1}
+		resolver := mocksorm.NewRelationResolver(t)
+		relMock := mocksorm.NewHasManyRelation(t)
+		resolver.EXPECT().Related(parent, "Books").Return(relMock).Once()
+		relMock.EXPECT().GetParent().Return(parent).Times(6)
+
+		rel := orm.HasManyOf[mockBook](resolver, parent, "Books")
+		_, err = rel.WhereHasRel[*mockUser]("Author", nil).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = rel.OrWhereHasRel[*mockUser]("Author", nil).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = rel.WhereDoesntHaveRel[*mockUser]("Author").Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = rel.OrWhereDoesntHaveRel[*mockUser]("Author").Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = rel.WithCountRel[*mockUser]("Author", "cnt", nil).Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+		_, err = rel.WithWhereHasRel[*mockUser]("Author").Count()
+		assert.ErrorIs(t, err, frameworkerrors.OrmQueryTypeMustBeStruct)
+	})
+}
+
+func TestTxWithoutEvents_SessionIsolation(t *testing.T) {
+	// Root session query must NOT have WithoutEvents called directly when QueryWithSession is supported.
+	rootEngine := mocksorm.NewEngineQuery(t)
+	freshSession := mocksorm.NewEngineQuery(t)
+	quietSession := mocksorm.NewEngineQuery(t)
+
+	sess := &sessionMockQuery{EngineQuery: rootEngine, sessionQuery: freshSession}
+	tx := orm.NewTx(sess)
+
+	freshSession.EXPECT().WithoutEvents().Return(quietSession).Once()
+	quietTx := tx.WithoutEvents()
+	require.NotNil(t, quietTx)
+	assert.Same(t, quietSession, quietTx.Unwrap())
+	assert.Same(t, sess, tx.Unwrap(), "original Tx handle must remain bound to its untouched session")
+
+	// When base.WithoutEvents() returns nil, NewTx(base) is returned rather than the original tx.
+	freshSession2 := mocksorm.NewEngineQuery(t)
+	sess.sessionQuery = freshSession2
+	freshSession2.EXPECT().WithoutEvents().Return(nil).Once()
+	fallbackTx := tx.WithoutEvents()
+	require.NotNil(t, fallbackTx)
+	assert.Same(t, freshSession2, fallbackTx.Unwrap())
+}
+
+func TestBindingOfficialGradiiDriverPackages(t *testing.T) {
+	expectPackages := func(key string) []string {
+		info, ok := binding.Bindings[key]
+		require.True(t, ok, "missing binding %s", key)
+		pkgs := make([]string, 0, len(info.Drivers))
+		for _, d := range info.Drivers {
+			pkgs = append(pkgs, d.Package)
+		}
+		return pkgs
+	}
+
+	expectedDB := []string{
+		"github.com/gradii/postgres",
+		"github.com/gradii/mysql",
+		"github.com/gradii/sqlserver",
+		"github.com/gradii/sqlite",
+	}
+	assert.Equal(t, expectedDB, expectPackages(binding.DB))
+	assert.Equal(t, expectedDB, expectPackages(binding.Orm))
+	assert.Equal(t, []string{"memory", "github.com/gradii/redis"}, expectPackages(binding.Cache))
+	assert.Equal(t, []string{"sync", "database", "github.com/gradii/redis"}, expectPackages(binding.Queue))
+	assert.Equal(t, []string{"file", "github.com/gradii/redis"}, expectPackages(binding.Session))
+	assert.Equal(t, []string{"github.com/gradii/gin", "github.com/gradii/fiber"}, expectPackages(binding.Route))
+
+	// Unforked / third-party packages remain under github.com/goravel/*.
+	assert.Equal(t, []string{
+		"github.com/goravel/openai",
+		"github.com/goravel/anthropic",
+		"github.com/goravel/gemini",
+	}, expectPackages(binding.AI))
+	assert.Equal(t, []string{
+		"local",
+		"github.com/goravel/s3",
+		"github.com/goravel/oss",
+		"github.com/goravel/cos",
+		"github.com/goravel/minio",
+	}, expectPackages(binding.Storage))
 }

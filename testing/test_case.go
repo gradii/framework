@@ -1,7 +1,7 @@
 package testing
 
 import (
-	"fmt"
+	"strings"
 
 	contractsseeder "github.com/gradii/framework/contracts/database/seeder"
 	"github.com/gradii/framework/contracts/testing"
@@ -44,10 +44,10 @@ func getCommandOptionOfSeeders(seeders []contractsseeder.Seeder) string {
 		return ""
 	}
 
-	command := " --seeder"
+	signatures := make([]string, 0, len(seeders))
 	for _, seed := range seeders {
-		command += fmt.Sprintf(" %s", seed.Signature())
+		signatures = append(signatures, seed.Signature())
 	}
 
-	return command
+	return " --seeder " + strings.Join(signatures, ",")
 }

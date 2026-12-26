@@ -32,6 +32,11 @@ import (
 	"github.com/spf13/cast"
 )
 
+type observerRegistry struct {
+	mu      sync.RWMutex
+	entries []contractsorm.ModelToObserver
+}
+
 type OrmBuilder struct {
 	config       config.Config
 	ctx          context.Context
@@ -51,6 +56,7 @@ type OrmBuilder struct {
 	txRecord          *ormTxRecord
 	queries           map[string]*OrmBuilder
 	modelToObserver   []contractsorm.ModelToObserver
+	observerStore     *observerRegistry
 	dbConfig          contractsdatabase.Config
 	mutex             *sync.Mutex
 	telemetryResolver contractstelemetry.Resolver
@@ -127,7 +133,8 @@ func NewOrmBuilder(
 		components:        components,
 		log:               log,
 		logger:            queryLogger(config, log),
-		modelToObserver:   modelToObserver,
+		observerStore:     &observerRegistry{entries: slices.Clone(modelToObserver)},
+		mutex:             &sync.Mutex{},
 		queries:           make(map[string]*OrmBuilder),
 		telemetryResolver: telemetryResolver,
 		query:             builder,
@@ -279,6 +286,27 @@ func (r *OrmBuilder) Commit() error {
 
 func (r *OrmBuilder) Context() context.Context {
 	return r.ctx
+}
+
+// SqlTx returns the underlying *sql.Tx bound to this builder when running inside a transaction,
+// or nil otherwise.
+func (r *OrmBuilder) SqlTx() *sql.Tx {
+	if r == nil {
+		return nil
+	}
+
+	return r.tx
+}
+
+// BindSqlTx returns a builder bound to tx on the effective connection without opening a new
+// transaction, allowing external subsystems such as database/schema to share a single *sql.Tx.
+func (r *OrmBuilder) BindSqlTx(tx *sql.Tx) contractsorm.EngineQuery {
+	if tx == nil {
+		return r
+	}
+	bound := r.bindConnection()
+
+	return bound.new(tx)
 }
 
 func (r *OrmBuilder) Count() (int64, error) {
@@ -1107,7 +1135,7 @@ func (r *OrmBuilder) Delete(dests ...any) (*contractsdb.Result, error) {
 		if err := query.deletingWith(origModel, d); err != nil {
 			return nil, err
 		}
-		if hasID(d) {
+		if query.hasPrimaryKey(d) {
 			if err := query.touchOwners(d); err != nil {
 				return nil, err
 			}
@@ -1153,11 +1181,11 @@ func (r *OrmBuilder) Destroy(ids ...any) (int64, error) {
 	if len(schema.PrimaryFields) == 0 {
 		return 0, errors.OrmQueryPrimaryKeyNotFound.Args(schema.Name)
 	}
-	keyCol := schema.PrimaryFields[0].DBName
 
 	structType := reflect.TypeOf(modelPtr).Elem()
 	slicePtr := reflect.New(reflect.SliceOf(structType))
 
+	keyCol := schema.PrimaryFields[0].DBName
 	readQuery := r.cloneInternal()
 	if err := readQuery.WhereIn(keyCol, flatIDs).Get(slicePtr.Interface()); err != nil {
 		return 0, err
@@ -1176,12 +1204,16 @@ func (r *OrmBuilder) Destroy(ids ...any) (int64, error) {
 		}
 	}
 
-	declared := bound.declaredTable()
+	declared := stripTableAlias(bound.declaredTable())
+	exprSource := bound.query.TableSource()
+	isExprTable := querybuilder.IsExpression(exprSource)
 	var count int64
 	for i := 0; i < slice.Len(); i++ {
 		elemPtr := slice.Index(i).Addr().Interface()
 		delQuery := bound.fresh()
-		if declared != "" {
+		if isExprTable {
+			delQuery.Table(exprSource)
+		} else if declared != "" {
 			delQuery.Table(declared)
 		}
 		delQuery.withoutEvents = bound.withoutEvents
@@ -1203,14 +1235,18 @@ func flattenDestroyIDs(ids []any) []any {
 		if item == nil {
 			continue
 		}
-		rv := reflect.ValueOf(item)
-		if (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) && rv.Type().Elem().Kind() != reflect.Uint8 {
-			for i := 0; i < rv.Len(); i++ {
-				out = append(out, flattenDestroyIDs([]any{rv.Index(i).Interface()})...)
+		if !isBinaryKey(item) {
+			rv := reflect.ValueOf(item)
+			if !isColumnType(rv.Type()) && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {
+				for i := 0; i < rv.Len(); i++ {
+					out = append(out, flattenDestroyIDs([]any{rv.Index(i).Interface()})...)
+				}
+				continue
 			}
-			continue
 		}
-		out = append(out, item)
+		if norm := normalizeBinaryKeyValue(item); norm != nil {
+			out = append(out, norm)
+		}
 	}
 
 	return out
@@ -1801,7 +1837,7 @@ func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
 		if err := query.forceDeletingWith(origModel, d); err != nil {
 			return nil, err
 		}
-		if hasID(d) {
+		if query.hasPrimaryKey(d) {
 			if err := query.touchOwners(d); err != nil {
 				return nil, err
 			}
@@ -2655,18 +2691,46 @@ func (r *OrmBuilder) Model(value any) contractsorm.EngineQuery {
 	return r
 }
 
-func (r *OrmBuilder) Observe(model any, observer contractsorm.Observer) {
-	mutex := r.mutex
-	if mutex == nil {
-		mutex = &sync.Mutex{}
-		r.mutex = mutex
+func (r *OrmBuilder) observersSnapshot() []contractsorm.ModelToObserver {
+	if r == nil {
+		return nil
 	}
-	mutex.Lock()
-	defer mutex.Unlock()
-	r.modelToObserver = append(r.modelToObserver, contractsorm.ModelToObserver{
+	if r.observerStore != nil {
+		r.observerStore.mu.RLock()
+		stored := slices.Clone(r.observerStore.entries)
+		r.observerStore.mu.RUnlock()
+		if len(r.modelToObserver) == 0 {
+			return stored
+		}
+		out := make([]contractsorm.ModelToObserver, 0, len(r.modelToObserver)+len(stored))
+		out = append(out, r.modelToObserver...)
+		out = append(out, stored...)
+		return out
+	}
+	if r.mutex != nil {
+		r.mutex.Lock()
+		defer r.mutex.Unlock()
+	}
+
+	return slices.Clone(r.modelToObserver)
+}
+
+func (r *OrmBuilder) Observe(model any, observer contractsorm.Observer) {
+	entry := contractsorm.ModelToObserver{
 		Model:    model,
 		Observer: observer,
-	})
+	}
+	if r.observerStore != nil {
+		r.observerStore.mu.Lock()
+		r.observerStore.entries = append(r.observerStore.entries, entry)
+		r.observerStore.mu.Unlock()
+		return
+	}
+	if r.mutex != nil {
+		r.mutex.Lock()
+		defer r.mutex.Unlock()
+	}
+	r.modelToObserver = append(r.modelToObserver, entry)
 }
 
 func (r *OrmBuilder) Offset(offset int) contractsorm.EngineQuery {
@@ -3216,7 +3280,7 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 		}
 	} else {
 		for _, d := range dests {
-			if hasID(d) {
+			if query.hasPrimaryKey(d) {
 				if err := query.restoringWith(origModel, d); err != nil {
 					return nil, err
 				}
@@ -3235,7 +3299,7 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 		}
 	} else {
 		for _, d := range dests {
-			if hasID(d) {
+			if query.hasPrimaryKey(d) {
 				if err := query.restoredWith(origModel, d); err != nil {
 					return nil, err
 				}
@@ -3266,11 +3330,9 @@ func (r *OrmBuilder) Save(dest any) error {
 		return errors.OrmQuerySelectAndOmitsConflict
 	}
 
-	id := databaseorm.GetID(dest)
-	update := id != nil
-
 	origModel := r.model
 	query := r.forTarget(dest)
+	update := query.hasPrimaryKey(dest)
 
 	var err error
 	if dest, err = query.savingWith(origModel, dest); err != nil {
@@ -3409,6 +3471,9 @@ func (r *OrmBuilder) WithContext(ctx context.Context) contractsorm.EngineQuery {
 	query := *r
 	query.ctx = ctx
 	query.cloneSlicesFrom(r)
+	if query.relation != nil && query.relation.parentSession != nil {
+		query.relation.parentSession = query.relation.parentSession.WithContext(ctx).(*OrmBuilder)
+	}
 	query.components = r.components.WithContext(ctx)
 	query.queryGrammar = query.components.Grammar
 	query.query = r.query.RebindGrammar(query.queryGrammar, query.components.Processor, query.dbConfig.Driver)
@@ -3621,7 +3686,7 @@ func (r *OrmBuilder) Update(column any, value ...any) (*contractsdb.Result, erro
 
 	var singleUpdate bool
 	if model := query.model; model != nil {
-		if id := databaseorm.GetID(model); id != nil {
+		if query.hasPrimaryKey(model) {
 			singleUpdate = true
 		}
 	}
@@ -4396,7 +4461,7 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.EngineQuery) 
 			nested = nested.cloneInternal()
 		}
 
-		if nestedModel := nested.parentModel(); nestedModel != nil && nestedModel != r.parentModel() {
+		if nestedModel := nested.parentModel(); nestedModel != nil && !equalModelValue(nestedModel, r.parentModel()) {
 			stampClosureModel(nested.query.State().Wheres, nestedModel)
 		}
 		for _, entry := range nested.eagerLoad {
@@ -4861,7 +4926,7 @@ func (r *OrmBuilder) addNestedWhereQuery(callback func(contractsorm.EngineQuery)
 		nested = nested.cloneInternal()
 	}
 
-	if nestedModel := nested.parentModel(); nestedModel != nil && nestedModel != r.parentModel() {
+	if nestedModel := nested.parentModel(); nestedModel != nil && !equalModelValue(nestedModel, r.parentModel()) {
 		stampClosureModel(nested.query.State().Wheres, nestedModel)
 	}
 
@@ -5033,7 +5098,7 @@ func (r *OrmBuilder) dispatch(event contractsorm.EventType, model, dest any, ins
 }
 
 func (r *OrmBuilder) deletingWith(origModel, dest any) error {
-	if !hasID(dest) {
+	if !r.hasPrimaryKey(dest) {
 		return nil
 	}
 
@@ -5043,7 +5108,7 @@ func (r *OrmBuilder) deletingWith(origModel, dest any) error {
 }
 
 func (r *OrmBuilder) deletedWith(origModel, dest any) error {
-	if !hasID(dest) {
+	if !r.hasPrimaryKey(dest) {
 		return nil
 	}
 
@@ -5292,7 +5357,7 @@ func (r *OrmBuilder) Pipe(callback func(contractsorm.EngineQuery) any) any {
 }
 
 func (r *OrmBuilder) forceDeletingWith(origModel, dest any) error {
-	if !hasID(dest) {
+	if !r.hasPrimaryKey(dest) {
 		return nil
 	}
 
@@ -5302,7 +5367,7 @@ func (r *OrmBuilder) forceDeletingWith(origModel, dest any) error {
 }
 
 func (r *OrmBuilder) forceDeletedWith(origModel, dest any) error {
-	if !hasID(dest) {
+	if !r.hasPrimaryKey(dest) {
 		return nil
 	}
 
@@ -5321,7 +5386,7 @@ func (r *OrmBuilder) getObserver(dest any) contractsorm.Observer {
 		destType = destType.Elem()
 	}
 
-	for _, observer := range r.modelToObserver {
+	for _, observer := range r.observersSnapshot() {
 		modelType := reflect.TypeOf(observer.Model)
 		if modelType.Kind() == reflect.Pointer {
 			modelType = modelType.Elem()
@@ -5354,7 +5419,7 @@ func (r *OrmBuilder) new(tx *sql.Tx) *OrmBuilder {
 }
 
 func (r *OrmBuilder) fresh() *OrmBuilder {
-	query := NewOrmBuilder(r.ctx, r.config, r.dbConfig, r.writer, r.tx, r.grammar, r.log, r.modelToObserver, r.telemetryResolver, r.components)
+	query := NewOrmBuilder(r.ctx, r.config, r.dbConfig, r.writer, r.tx, r.grammar, r.log, r.observersSnapshot(), r.telemetryResolver, r.components)
 	query.connection = r.connection
 	if r.tx != nil && r.txManager != nil {
 		query.txManager = r.txManager
@@ -5389,9 +5454,10 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 	if nextQueries == nil {
 		nextQueries = make(map[string]*OrmBuilder)
 	}
+	observers := r.observersSnapshot()
 	if !ok || !query.ConnectionIsCurrent() {
 		var err error
-		query, _, err = BuildQuery(r.ctx, r.config, connection, r.log, r.modelToObserver, r.telemetryResolver)
+		query, _, err = BuildQuery(r.ctx, r.config, connection, r.log, observers, r.telemetryResolver)
 		if err != nil {
 			return nil, err
 		}
@@ -5401,7 +5467,9 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 
 	rebound := *query
 	rebound.ctx = r.ctx
-	rebound.modelToObserver = slices.Clone(r.modelToObserver)
+	rebound.mutex = &sync.Mutex{}
+	rebound.modelToObserver = nil
+	rebound.observerStore = &observerRegistry{entries: observers}
 	rebound.components = rebound.components.WithContext(r.ctx)
 	rebound.queryGrammar = rebound.components.Grammar
 	rebound.copyStateFrom(r)
@@ -5427,6 +5495,9 @@ func (r *OrmBuilder) copyStateFrom(src *OrmBuilder) {
 }
 
 func (r *OrmBuilder) cloneSlicesFrom(src *OrmBuilder) {
+	r.mutex = &sync.Mutex{}
+	r.modelToObserver = nil
+	r.observerStore = &observerRegistry{entries: src.observersSnapshot()}
 	if src.queries != nil {
 		r.queries = maps.Clone(src.queries)
 	}
@@ -5471,7 +5542,7 @@ func (r *OrmBuilder) retrievedWith(origModel, dest any) error {
 }
 
 func (r *OrmBuilder) saveWith(origModel, value any) (bool, error) {
-	if databaseorm.GetID(value) == nil {
+	if !r.hasPrimaryKey(value) {
 		return r.execInsert(value)
 	}
 
@@ -5842,8 +5913,23 @@ func isSlice(dest any) bool {
 	return destKind == reflect.Slice || destKind == reflect.Array
 }
 
-func hasID(dest any) bool {
-	return databaseorm.GetID(dest) != nil
+func (r *OrmBuilder) primaryKeyValueOf(model any) any {
+	if model == nil || isSlice(model) {
+		return nil
+	}
+	if column, values := r.modelKey(model); column != "" {
+		if len(values) > 0 {
+			return values[0]
+		}
+
+		return nil
+	}
+
+	return databaseorm.GetID(model)
+}
+
+func (r *OrmBuilder) hasPrimaryKey(model any) bool {
+	return r.primaryKeyValueOf(model) != nil
 }
 
 // hasSelectColumns reports whether the query has any selections (either column names or raw expressions).

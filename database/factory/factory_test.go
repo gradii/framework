@@ -10,6 +10,7 @@ import (
 
 	"github.com/gradii/framework/contracts/database/factory"
 	databaseorm "github.com/gradii/framework/database/orm"
+	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
 )
 
@@ -136,4 +137,95 @@ func TestMakeMapsNestedAttributes(t *testing.T) {
 	assert.Equal(t, &MappedAddress{Name: "Home"}, model.Address)
 	assert.Equal(t, []*MappedAddress{{Name: "Alice"}, {Name: "Bob"}}, model.Friends)
 	assert.Equal(t, map[string][]string{"roles": {"staff", "editor"}}, model.Tags)
+}
+
+type NilDefinitionModel struct {
+	Name string
+}
+
+func (*NilDefinitionModel) Factory() factory.Factory { return &NilDefinitionFactory{} }
+
+type NilDefinitionFactory struct{}
+
+func (*NilDefinitionFactory) Definition() map[string]any { return nil }
+
+type NilFactoryModel struct {
+	Name string
+}
+
+func (*NilFactoryModel) Factory() factory.Factory { return nil }
+
+type SharedMapFactory struct {
+	shared map[string]any
+}
+
+func (s *SharedMapFactory) Definition() map[string]any { return s.shared }
+
+type SharedMapModel struct {
+	Name string
+	Role string
+}
+
+var sharedDefinition = map[string]any{"Name": "Default", "Role": "member"}
+
+func (*SharedMapModel) Factory() factory.Factory {
+	return &SharedMapFactory{shared: sharedDefinition}
+}
+
+func TestMakeNilDefinitionMergesOverrideAttributesWithoutPanic(t *testing.T) {
+	var model NilDefinitionModel
+	require.NoError(t, NewFactoryImpl(nil).Make(&model, map[string]any{"Name": "Alice"}))
+	assert.Equal(t, "Alice", model.Name)
+
+	// Without override attributes, nil Definition still reports missing attributes.
+	var missing NilDefinitionModel
+	assert.ErrorIs(t, NewFactoryImpl(nil).Make(&missing), errors.OrmFactoryMissingAttributes)
+}
+
+func TestGetRawAttributesClonesDefinitionBeforeMerging(t *testing.T) {
+	var m1, m2 SharedMapModel
+	require.NoError(t, NewFactoryImpl(nil).Make(&m1, map[string]any{"Role": "admin"}))
+	require.NoError(t, NewFactoryImpl(nil).Make(&m2))
+
+	assert.Equal(t, "admin", m1.Role)
+	assert.Equal(t, "member", m2.Role)
+	assert.Equal(t, "member", sharedDefinition["Role"])
+}
+
+func TestMakeSupportsPointerSlicesAndArrays(t *testing.T) {
+	var ptrModels []*MappedModel
+	require.NoError(t, NewFactoryImpl(nil).Count(3).Make(&ptrModels, map[string]any{"Label": "ptr-item"}))
+	require.Len(t, ptrModels, 3)
+	for i := range ptrModels {
+		require.NotNil(t, ptrModels[i])
+		assert.Equal(t, "ptr-item", ptrModels[i].Label)
+	}
+	assert.NotSame(t, ptrModels[0], ptrModels[1])
+
+	var arrModels [2]MappedModel
+	require.NoError(t, NewFactoryImpl(nil).Make(&arrModels, map[string]any{"Label": "arr-item"}))
+	assert.Equal(t, "arr-item", arrModels[0].Label)
+	assert.Equal(t, "arr-item", arrModels[1].Label)
+
+	var ptrArrModels [2]*MappedModel
+	require.NoError(t, NewFactoryImpl(nil).Count(1).Make(&ptrArrModels, map[string]any{"Label": "ptr-arr"}))
+	require.NotNil(t, ptrArrModels[0])
+	assert.Equal(t, "ptr-arr", ptrArrModels[0].Label)
+	assert.Nil(t, ptrArrModels[1])
+}
+
+func TestFactoryNilAndInvalidDestinationGuards(t *testing.T) {
+	fac := NewFactoryImpl(nil)
+
+	assert.ErrorIs(t, fac.Make(nil), errors.OrmQueryModelNotPointer)
+	assert.ErrorIs(t, fac.Make(MappedModel{}), errors.OrmQueryModelNotPointer)
+	var typedNil *MappedModel
+	assert.ErrorIs(t, fac.Make(typedNil), errors.OrmQueryModelNotPointer)
+
+	var nilFacModel NilFactoryModel
+	assert.ErrorIs(t, fac.Make(&nilFacModel, map[string]any{"Name": "x"}), errors.OrmFactoryMissingAttributes)
+
+	var model MappedModel
+	assert.ErrorIs(t, fac.Create(&model), errors.OrmInstanceNotInitialized)
+	assert.ErrorIs(t, fac.CreateQuietly(&model), errors.OrmInstanceNotInitialized)
 }

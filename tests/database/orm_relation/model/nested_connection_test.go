@@ -360,4 +360,33 @@ func TestModel_NestedEagerLoadInheritsChildConnectionAndPreservesConnectionOverr
 	rolledBackCount, err := orm.Connection("second_connection").Query[nestedConnParent]().Where("name", "tx_second_conn_parent").Count()
 	require.NoError(t, err)
 	assert.Zero(t, rolledBackCount)
+
+	// 5. S-C1: Cross-connection MorphTo Associate & Dissociate must persist parent updates on the
+	//    parent's connection ("second_connection"), NEVER on the related child's connection ("conn2")
+	//    or the parent model's overridden Connection() ("conn1").
+	childOnConn2 := &nestedConnChild{ID: 77, Name: "conn2_target_77"}
+	require.NoError(t, orm.Connection("conn2").Query[nestedConnChild]().Create(childOnConn2))
+
+	require.NoError(t, orm.Connection("second_connection").MorphTo[nestedConnChild](explicitOverModelConn, "Target").Dissociate())
+	afterDissocSecond, err := orm.Connection("second_connection").Query[nestedConnParent]().Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, afterDissocSecond)
+	assert.Zero(t, afterDissocSecond.TargetID)
+	assert.Empty(t, afterDissocSecond.TargetType)
+
+	// conn1 row 1 must remain untouched.
+	untouchedConn1, err := orm.Connection("conn1").Query[nestedConnParent]().Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, untouchedConn1)
+	assert.Equal(t, uint64(1), untouchedConn1.TargetID)
+
+	require.NoError(t, orm.Connection("second_connection").MorphTo[nestedConnChild](afterDissocSecond, "Target").Associate(childOnConn2))
+	afterAssocSecond, err := orm.Connection("second_connection").Query[nestedConnParent]().With("Target").Find(1)
+	require.NoError(t, err)
+	require.NotNil(t, afterAssocSecond)
+	assert.Equal(t, uint64(77), afterAssocSecond.TargetID)
+	assert.Equal(t, "nested_child", afterAssocSecond.TargetType)
+	assocTarget, ok := afterAssocSecond.Target.(*nestedConnChild)
+	require.True(t, ok)
+	assert.Equal(t, "conn2_target_77", assocTarget.Name)
 }

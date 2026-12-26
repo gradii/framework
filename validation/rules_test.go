@@ -3,9 +3,11 @@ package validation
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"mime/multipart"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
@@ -3868,13 +3870,22 @@ type rawCode []byte
 func TestDatabaseScalar(t *testing.T) {
 	type sample struct{ A int }
 
+	var nilStrPtr *string
+	var nilUUIDPtr *uuid.UUID
+	nonNilStr := "SAVE50"
+	parsedUUID := uuid.MustParse("550e8400-e29b-41d4-a716-446655440000")
+	rawBytes16 := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+
 	tests := []struct {
 		name   string
 		value  any
 		want   any
 		wantOK bool
 	}{
-		{"nil", nil, nil, true},
+		{"nil", nil, nil, false},
+		{"typed nil string pointer", nilStrPtr, nil, false},
+		{"typed nil uuid pointer", nilUUIDPtr, nil, false},
+		{"non-nil string pointer", &nonNilStr, "SAVE50", true},
 		{"true", true, "1", true},
 		{"false", false, "0", true},
 		{"string", "SAVE50", "SAVE50", true},
@@ -3886,6 +3897,11 @@ func TestDatabaseScalar(t *testing.T) {
 		{"float64", float64(1.25), "1.25", true},
 		{"byte slice", []byte("SAVE50"), "SAVE50", true},
 		{"named byte slice", rawCode("SAVE50"), "SAVE50", true},
+		{"uuid.UUID Valuer", parsedUUID, parsedUUID.String(), true},
+		{"*uuid.UUID Valuer", &parsedUUID, parsedUUID.String(), true},
+		{"raw [16]byte array", rawBytes16, rawBytes16[:], true},
+		{"valid sql.NullString", sql.NullString{String: "SAVE50", Valid: true}, "SAVE50", true},
+		{"null sql.NullString", sql.NullString{Valid: false}, nil, false},
 		{"any slice", []any{1}, nil, false},
 		{"array", [2]int{1, 2}, nil, false},
 		{"map", map[string]any{"k": 1}, nil, false},
@@ -3903,18 +3919,29 @@ func TestDatabaseScalar(t *testing.T) {
 }
 
 func TestDatabaseRuleValues(t *testing.T) {
+	var nilStrPtr *string
+	parsedUUID := uuid.MustParse("550e8400-e29b-41d4-a716-446655440000")
+	otherUUID := uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+	rawBytes16 := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+
 	tests := []struct {
 		name   string
 		value  any
 		want   []any
 		wantOK bool
 	}{
-		{"nil", nil, []any{nil}, true},
+		{"nil", nil, nil, false},
+		{"typed nil pointer", nilStrPtr, nil, false},
 		{"string", "SAVE50", []any{"SAVE50"}, true},
 		{"int", 0, []any{"0"}, true},
 		{"byte slice", []byte("SAVE50"), []any{"SAVE50"}, true},
 		{"named byte slice", rawCode("SAVE50"), []any{"SAVE50"}, true},
+		{"uuid.UUID single scalar", parsedUUID, []any{parsedUUID.String()}, true},
+		{"*uuid.UUID single scalar", &parsedUUID, []any{parsedUUID.String()}, true},
+		{"slice of uuid.UUID", []uuid.UUID{parsedUUID, otherUUID}, []any{parsedUUID.String(), otherUUID.String()}, true},
+		{"raw [16]byte single scalar", rawBytes16, []any{rawBytes16[:]}, true},
 		{"slice", []any{0, true, "x"}, []any{"0", "1", "x"}, true},
+		{"slice with nil element", []any{"a", nil}, nil, false},
 		{"array", [2]any{"a", 1}, []any{"a", "1"}, true},
 		{"empty slice", []any{}, []any{}, true},
 		// One unsupported element drops the whole value, so the rule fails.
@@ -4309,6 +4336,56 @@ func (s *DBRulesTestSuite) TestRuleExists_NamedByteSliceIsOneBinding() {
 		Parameters: []string{"coupons", "code"},
 	}
 	s.True(ruleExists(ctx))
+}
+
+func (s *DBRulesTestSuite) TestRuleExists_And_Unique_RejectNilWithoutQueryingDB() {
+	var nilPtr *string
+	for _, val := range []any{nil, nilPtr, sql.NullString{Valid: false}} {
+		s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Twice()
+		s.False(ruleExists(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      val,
+			Parameters: []string{"users", "email"},
+		}))
+		s.False(ruleUnique(&RuleContext{
+			Ctx:        context.Background(),
+			Attribute:  "email",
+			Value:      val,
+			Parameters: []string{"users", "email"},
+		}))
+	}
+}
+
+func (s *DBRulesTestSuite) TestRuleExists_And_Unique_UUIDAndByteArrayBindAsSingleScalar() {
+	id := uuid.MustParse("550e8400-e29b-41d4-a716-446655440000")
+	raw := [16]byte(id)
+
+	// exists with uuid.UUID: 1 scalar query, NOT 16 uint8 queries
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockQuery.EXPECT().Where("id", id.String()).Return(s.mockQuery).Once()
+	s.mockQuery.EXPECT().Exists().Return(true, nil).Once()
+	s.True(ruleExists(&RuleContext{
+		Ctx:        context.Background(),
+		Attribute:  "id",
+		Value:      id,
+		Parameters: []string{"users", "id"},
+	}))
+
+	// unique with raw [16]byte: 1 scalar query with []byte
+	s.mockApp.EXPECT().MakeDB().Return(s.mockDB).Once()
+	s.mockDB.EXPECT().WithContext(mock.Anything).Return(s.mockDB).Once()
+	s.mockDB.EXPECT().Table("users").Return(s.mockQuery).Once()
+	s.mockQuery.EXPECT().Where("raw_id", raw[:]).Return(s.mockQuery).Once()
+	s.mockQuery.EXPECT().Count().Return(int64(0), nil).Once()
+	s.True(ruleUnique(&RuleContext{
+		Ctx:        context.Background(),
+		Attribute:  "raw_id",
+		Value:      raw,
+		Parameters: []string{"users", "raw_id"},
+	}))
 }
 
 func (s *DBRulesTestSuite) TestRuleExists_UnsupportedValueShape() {

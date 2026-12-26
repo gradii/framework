@@ -39,13 +39,16 @@ func (s *TestCaseSuite) TestHttp() {
 }
 
 func (s *TestCaseSuite) TestSeed() {
-	s.mockApp.EXPECT().MakeArtisan().Return(s.mockArtisan).Times(3)
+	s.mockApp.EXPECT().MakeArtisan().Return(s.mockArtisan).Times(4)
 
 	s.mockArtisan.On("Call", "--no-ansi db:seed").Return(nil).Once()
 	s.testCase.Seed()
 
 	s.mockArtisan.On("Call", "--no-ansi db:seed --seeder mock").Return(nil).Once()
 	s.testCase.Seed(&MockSeeder{})
+
+	s.mockArtisan.On("Call", "--no-ansi db:seed --seeder mock,mock2").Return(nil).Once()
+	s.testCase.Seed(&MockSeeder{}, &MockSeeder2{})
 
 	s.Panics(func() {
 		s.mockArtisan.On("Call", "--no-ansi db:seed").Return(assert.AnError).Once()
@@ -54,10 +57,13 @@ func (s *TestCaseSuite) TestSeed() {
 }
 
 func (s *TestCaseSuite) TestRefreshDatabase() {
-	s.mockApp.EXPECT().MakeArtisan().Return(s.mockArtisan).Times(2)
+	s.mockApp.EXPECT().MakeArtisan().Return(s.mockArtisan).Times(3)
 
 	s.mockArtisan.On("Call", "--no-ansi migrate:refresh").Return(nil).Once()
 	s.testCase.RefreshDatabase()
+
+	s.mockArtisan.On("Call", "--no-ansi migrate:refresh --seeder mock,mock2").Return(nil).Once()
+	s.testCase.RefreshDatabase(&MockSeeder{}, &MockSeeder2{})
 
 	s.Panics(func() {
 		s.mockArtisan.On("Call", "--no-ansi migrate:refresh").Return(assert.AnError).Once()
@@ -72,5 +78,15 @@ func (m *MockSeeder) Signature() string {
 }
 
 func (m *MockSeeder) Run() error {
+	return nil
+}
+
+type MockSeeder2 struct{}
+
+func (m *MockSeeder2) Signature() string {
+	return "mock2"
+}
+
+func (m *MockSeeder2) Run() error {
 	return nil
 }

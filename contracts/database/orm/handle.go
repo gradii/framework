@@ -363,9 +363,10 @@ func (tx *Tx) WithoutEvents() *Tx {
 	if tx == nil || isNilValue(tx.query) {
 		return nil
 	}
-	next := tx.query.WithoutEvents()
+	base := tx.freshEngineQuery()
+	next := base.WithoutEvents()
 	if isNilValue(next) {
-		return tx
+		return NewTx(base)
 	}
 
 	return NewTx(next)

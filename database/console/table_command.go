@@ -9,6 +9,7 @@ import (
 	"github.com/gradii/framework/contracts/console/command"
 	"github.com/gradii/framework/contracts/database/driver"
 	"github.com/gradii/framework/contracts/database/schema"
+	"github.com/gradii/framework/errors"
 )
 
 type TableCommand struct {
@@ -51,9 +52,17 @@ func (r *TableCommand) Extend() command.Extend {
 // Handle Execute the console command.
 func (r *TableCommand) Handle(ctx console.Context) error {
 	ctx.NewLine()
-	r.schema = r.schema.Connection(ctx.Option("database"))
+	if r.schema == nil {
+		ctx.Error(errors.DatabaseConnectionIsNil.Error())
+		return nil
+	}
+	schema := r.schema.Connection(ctx.Option("database"))
+	if schema == nil {
+		ctx.Error(errors.DatabaseConnectionIsNil.Error())
+		return nil
+	}
 	table := ctx.Argument(0)
-	tables, err := r.schema.GetTables()
+	tables, err := schema.GetTables()
 	if err != nil {
 		ctx.Error(fmt.Sprintf("Failed to get tables: %s", err.Error()))
 		return nil
@@ -75,7 +84,7 @@ func (r *TableCommand) Handle(ctx console.Context) error {
 	}
 	for i := range tables {
 		if tables[i].Name == table {
-			r.display(ctx, tables[i])
+			r.display(ctx, schema, tables[i])
 			return nil
 		}
 	}
@@ -86,18 +95,18 @@ func (r *TableCommand) Handle(ctx console.Context) error {
 	return nil
 }
 
-func (r *TableCommand) display(ctx console.Context, table driver.Table) {
-	columns, err := r.schema.GetColumns(table.Name)
+func (r *TableCommand) display(ctx console.Context, schema schema.Schema, table driver.Table) {
+	columns, err := schema.GetColumns(table.Name)
 	if err != nil {
 		ctx.Error(fmt.Sprintf("Failed to get columns: %s", err.Error()))
 		return
 	}
-	indexes, err := r.schema.GetIndexes(table.Name)
+	indexes, err := schema.GetIndexes(table.Name)
 	if err != nil {
 		ctx.Error(fmt.Sprintf("Failed to get indexes: %s", err.Error()))
 		return
 	}
-	foreignKeys, err := r.schema.GetForeignKeys(table.Name)
+	foreignKeys, err := schema.GetForeignKeys(table.Name)
 	if err != nil {
 		ctx.Error(fmt.Sprintf("Failed to get foreign keys: %s", err.Error()))
 		return

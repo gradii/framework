@@ -51,7 +51,7 @@ func ApplyAssociate(b Builder, info RelationInfo, parent, owner any, isMorph boo
 		return err
 	}
 
-	return b.NewQuery().Save(parent)
+	return b.ParentWriteSession(parent).Save(parent)
 }
 
 // MutateAssociate is the pure-mutation half of ApplyAssociate. Writes owner's PK into parent's
@@ -137,7 +137,7 @@ func ApplyDissociate(b Builder, info RelationInfo, parent any, isMorph bool) err
 		columns = []string{info.References[0].ForeignColumn}
 	}
 
-	return b.NewQuery().WithZero(columns...).Save(parent)
+	return b.ParentWriteSession(parent).WithZero(columns...).Save(parent)
 }
 
 // MutateDissociate is the pure-mutation half of ApplyDissociate.
@@ -382,9 +382,13 @@ func TouchIfTouching(b Builder, info RelationInfo, parent any, parentVal any) er
 	if err != nil {
 		return err
 	}
+	parentWrite, ok := BuilderOf(b.ParentWriteSession(parent))
+	if !ok {
+		parentWrite = b
+	}
 	now := carbon.Now().StdTime()
-	wheres := []RowWhere{{Query: fmt.Sprintf("%s = ?", b.Ident(pkColumn)), Args: []any{parentVal}}}
-	if _, err := b.UpdateRows(table, wheres, nil, map[string]any{"updated_at": now}); err != nil {
+	wheres := []RowWhere{{Query: fmt.Sprintf("%s = ?", parentWrite.Ident(pkColumn)), Args: []any{parentVal}}}
+	if _, err := parentWrite.UpdateRows(table, wheres, nil, map[string]any{"updated_at": now}); err != nil {
 		return err
 	}
 	// Mirror the change into the in-memory parent struct so subsequent reads see the bump.

@@ -1571,7 +1571,7 @@ func (r *OrmBuilder) distinctMorphTypes(parent any, desc *relationDescriptor, de
 	if err := r.err(); err != nil {
 		baseQuery.withError(err)
 	}
-	if parent == r.parentModel() {
+	if equalModelValue(parent, r.parentModel()) {
 		baseQuery.explicitConnection = r.explicitConnection
 	}
 	var base contractsorm.EngineQuery = baseQuery

@@ -122,18 +122,3 @@ func RateLimiter() http.RateLimiter {
 
 	return strings.ReplaceAll(content, "DummyPackage", pkg)
 }
-
-func (s Stubs) ViewFacade(pkg string) string {
-	content := `package DummyPackage
-
-import (
-	"github.com/gradii/framework/contracts/http"
-)
-
-func View() http.View {
-	return App().MakeView()
-}
-`
-
-	return strings.ReplaceAll(content, "DummyPackage", pkg)
-}

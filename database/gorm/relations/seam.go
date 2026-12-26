@@ -90,6 +90,12 @@ func dictionaryKeyValue(v any) any {
 				return valuerKeyValue(addr.Interface().(driver.Valuer))
 			}
 
+			if rv.Kind() == reflect.Array && rv.Type().Elem().Kind() == reflect.Uint8 {
+				buf := make([]byte, rv.Len())
+				reflect.Copy(reflect.ValueOf(buf), rv)
+				return buf
+			}
+
 			return v
 		}
 		v = rv.Elem().Interface()

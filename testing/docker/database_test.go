@@ -183,6 +183,13 @@ func (s *DatabaseTestSuite) TestSeed() {
 	mockSeeder.EXPECT().Signature().Return("mock").Once()
 	s.NoError(s.database.Seed(mockSeeder))
 
+	s.mockArtisan.EXPECT().Call("db:seed --seeder mock1,mock2").Return(nil).Once()
+	mockSeeder1 := mocksseeder.NewSeeder(s.T())
+	mockSeeder1.EXPECT().Signature().Return("mock1").Once()
+	mockSeeder2 := mocksseeder.NewSeeder(s.T())
+	mockSeeder2.EXPECT().Signature().Return("mock2").Once()
+	s.NoError(s.database.Seed(mockSeeder1, mockSeeder2))
+
 	s.mockArtisan.EXPECT().Call("db:seed").Return(assert.AnError).Once()
 	s.EqualError(s.database.Seed(), assert.AnError.Error())
 }

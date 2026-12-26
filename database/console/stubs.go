@@ -90,7 +90,7 @@ type DummyFactory struct {
 
 // Definition Define the model's default state.
 func (f *DummyFactory) Definition() map[string]any {
-     return nil
+	return map[string]any{}
 }
 `
 }

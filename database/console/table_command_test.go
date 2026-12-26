@@ -166,4 +166,21 @@ func TestTableCommand(t *testing.T) {
 			assert.NoError(t, command.Handle(mockContext))
 		})
 	}
+
+	t.Run("does not mutate singleton r.schema when switching connection", func(t *testing.T) {
+		rootSchema := mocksschema.NewSchema(t)
+		otherSchema := mocksschema.NewSchema(t)
+		ctx := mocksconsole.NewContext(t)
+
+		ctx.EXPECT().NewLine().Once()
+		ctx.EXPECT().Option("database").Return("analytics").Once()
+		rootSchema.EXPECT().Connection("analytics").Return(otherSchema).Once()
+		ctx.EXPECT().Argument(0).Return("users").Once()
+		otherSchema.EXPECT().GetTables().Return(nil, assert.AnError).Once()
+		ctx.EXPECT().Error(fmt.Sprintf("Failed to get tables: %s", assert.AnError.Error())).Once()
+
+		command := NewTableCommand(mocksconfig.NewConfig(t), rootSchema)
+		assert.NoError(t, command.Handle(ctx))
+		assert.Same(t, rootSchema, command.schema)
+	})
 }

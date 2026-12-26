@@ -64,12 +64,12 @@ func (r *OrmBuilder) insertRecords(value any) ([]map[string]any, error) {
 
 		return nil, errors.DatabaseUnsupportedType.Args(reflected.Type().String(), "map[string]any")
 	case reflect.Struct:
-		record, err := r.structRecord(value)
+		record, zeros, err := r.structRecordWithZeros(value)
 		if err != nil {
 			return nil, err
 		}
 
-		return []map[string]any{r.filterInsertColumns(record)}, nil
+		return []map[string]any{r.filterInsertColumnsWithZeros(record, zeros)}, nil
 	default:
 		return nil, errors.DatabaseUnsupportedType.Args(reflected.Type().String(), "struct, map, or a slice of them")
 	}
@@ -84,6 +84,9 @@ func (r *OrmBuilder) insertRecords(value any) ([]map[string]any, error) {
 // none. A caller who names the table satisfies the model's table requirement, so schema resolution
 // does not have to demand TableName() as well.
 func (r *OrmBuilder) declaredTable() string {
+	if r == nil || r.query == nil {
+		return ""
+	}
 	source := r.query.TableSource()
 	if source == nil {
 		return ""
@@ -97,10 +100,10 @@ func (r *OrmBuilder) declaredTable() string {
 	return querybuilder.ExpressionValue(source)
 }
 
-func (r *OrmBuilder) structRecord(value any) (map[string]any, error) {
+func (r *OrmBuilder) structRecordWithZeros(value any) (map[string]any, map[string]bool, error) {
 	reflected := indirectValue(reflect.ValueOf(value))
 	if !reflected.IsValid() || reflected.Kind() != reflect.Struct {
-		return nil, errors.DatabaseUnsupportedType.Args(reflect.TypeOf(value).String(), "struct")
+		return nil, nil, errors.DatabaseUnsupportedType.Args(reflect.TypeOf(value).String(), "struct")
 	}
 	// Value models cannot be written back, but their SQL record still needs
 	// populated automatic fields. Slice elements keep their original address.
@@ -112,11 +115,11 @@ func (r *OrmBuilder) structRecord(value any) (map[string]any, error) {
 
 	schema, err := parseSchemaWithTable(value, r.declaredTable())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err := r.applyStructUniqueIds(reflected, schema, value); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Eloquent stamps the automatic timestamps only while the model uses timestamps (performInsert's
@@ -127,14 +130,15 @@ func (r *OrmBuilder) structRecord(value any) (map[string]any, error) {
 	timestamps := r.usesTimestamps(value)
 	if timestamps {
 		if err := r.applyInsertTimestamps(reflected, schema); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	record := make(map[string]any, len(schema.Fields))
+	zeros := make(map[string]bool, len(schema.Fields))
 	for _, field := range schema.Fields {
-		fieldValue, _ := field.BindingValueOf(r.ctx, reflected)
-		if !timestamps && (field.AutoCreateTime != 0 || field.AutoUpdateTime != 0) && zeroTimestamp(fieldValue) {
+		fieldValue, zero := field.BindingValueOf(r.ctx, reflected)
+		if !timestamps && (field.AutoCreateTime != 0 || field.AutoUpdateTime != 0) && (zero || zeroTimestamp(fieldValue)) {
 			// A column WithZero names is written all the same, as SQL NULL — Eloquent's null —
 			// never a raw '0000-00-00' time.
 			if r.writesZero(schema, field.DBName) {
@@ -144,9 +148,10 @@ func (r *OrmBuilder) structRecord(value any) (map[string]any, error) {
 			continue
 		}
 		record[field.DBName] = fieldValue
+		zeros[field.DBName] = zero
 	}
 
-	return record, nil
+	return record, zeros, nil
 }
 
 // applyInsertTimestamps fills the model's automatic timestamps, so a column the caller left unset is
@@ -200,8 +205,14 @@ func (r *OrmBuilder) applyInsertTimestamps(value reflect.Value, schema *modelSch
 // A struct field carries no "set" flag, so the zero value stands in for unset and a zero sole
 // primary key is left out whatever its type. That also drops a key an application set to its own
 // zero value, which Eloquent would keep; a struct cannot tell that apart from an unset field.
-func (r *OrmBuilder) filterInsertColumns(record map[string]any) map[string]any {
+func (r *OrmBuilder) filterInsertColumnsWithZeros(record map[string]any, zeros map[string]bool) map[string]any {
 	schema := r.insertSchema()
+	isUnset := func(column string, value any) bool {
+		if zero, known := zeros[column]; known {
+			return zero
+		}
+		return insertValueUnset(value)
+	}
 
 	columns := selectStringColumns(r.query.Selects())
 	wildcard := hasWildcard(columns)
@@ -221,7 +232,7 @@ func (r *OrmBuilder) filterInsertColumns(record map[string]any) map[string]any {
 		// to a zero, is carried. An explicit select list (named columns, or a wildcard) skips
 		// this and writes its columns whatever they hold.
 		for column, value := range record {
-			if insertValueUnset(value) && !r.writesZero(schema, column) {
+			if isUnset(column, value) && !r.writesZero(schema, column) {
 				delete(record, column)
 			}
 		}
@@ -232,7 +243,7 @@ func (r *OrmBuilder) filterInsertColumns(record map[string]any) map[string]any {
 	}
 
 	if column := r.solePrimaryKeyColumn(); column != "" {
-		if value, ok := record[column]; ok && isZeroValue(value) && !r.explicitlyWritesZero(schema, column) {
+		if value, ok := record[column]; ok && isUnset(column, value) && !r.explicitlyWritesZero(schema, column) {
 			delete(record, column)
 		}
 	}
@@ -400,12 +411,34 @@ func isZeroValue(value any) bool {
 //
 // Each record is inserted by its own statement: a dialect that returns the generated key does so
 // for one row, so a statement carrying a whole batch could not report the keys back.
+func (r *OrmBuilder) compileInsertBuilder() (*querybuilder.Builder, func(), error) {
+	builder, restore, err := r.compileBuilder(compileModeWrite, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if from, ok := builder.State().From.(string); ok {
+		if stripped := stripTableAlias(from); stripped != from {
+			origFrom := builder.State().From
+			builder.From(stripped, "")
+			prevRestore := restore
+			restore = func() {
+				builder.State().From = origFrom
+				if prevRestore != nil {
+					prevRestore()
+				}
+			}
+		}
+	}
+
+	return builder, restore, nil
+}
+
 func (r *OrmBuilder) insertRows(records []map[string]any) ([]any, error) {
 	if len(records) == 0 {
 		return nil, nil
 	}
 
-	builder, restore, err := r.compileBuilder(compileModeWrite, false)
+	builder, restore, err := r.compileInsertBuilder()
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +520,7 @@ func uniformInsertRecords(records []map[string]any) []map[string]any {
 // back. The batch is first given the union of its columns, so a column only a later record carries is
 // still reported rather than hidden behind the first record's column list.
 func (r *OrmBuilder) compileInsertAll(records []map[string]any) (string, []any, error) {
-	builder, restore, err := r.compileBuilder(compileModeWrite, false)
+	builder, restore, err := r.compileInsertBuilder()
 	if err != nil {
 		return "", nil, err
 	}
@@ -553,7 +586,7 @@ func (r *OrmBuilder) compileInsert(record map[string]any) (string, []any, error)
 // insertRow inserts one record and returns its generated key, or nil when the dialect cannot
 // report one.
 func (r *OrmBuilder) insertRow(record map[string]any) (any, error) {
-	builder, restore, err := r.compileBuilder(compileModeWrite, false)
+	builder, restore, err := r.compileInsertBuilder()
 	if err != nil {
 		return nil, err
 	}

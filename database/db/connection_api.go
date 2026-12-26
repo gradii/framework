@@ -78,9 +78,27 @@ func (r *DB) ForgetRecordModificationState() {
 	defer r.state.mu.Unlock()
 	r.state.modified = false
 }
-func (r *DB) EnableQueryLog()  { r.state.mu.Lock(); defer r.state.mu.Unlock(); r.state.logging = true }
-func (r *DB) DisableQueryLog() { r.state.mu.Lock(); defer r.state.mu.Unlock(); r.state.logging = false }
-func (r *DB) FlushQueryLog()   { r.state.mu.Lock(); defer r.state.mu.Unlock(); r.state.queryLog = nil }
+func (r *DB) EnableQueryLog() {
+	r.state.mu.Lock()
+	r.state.logging = true
+	r.state.mu.Unlock()
+	if r.isolated && r.session != nil {
+		r.session.mu.Lock()
+		r.session.logging = true
+		r.session.mu.Unlock()
+	}
+}
+func (r *DB) DisableQueryLog() {
+	r.state.mu.Lock()
+	r.state.logging = false
+	r.state.mu.Unlock()
+	if r.isolated && r.session != nil {
+		r.session.mu.Lock()
+		r.session.logging = false
+		r.session.mu.Unlock()
+	}
+}
+func (r *DB) FlushQueryLog() { r.state.mu.Lock(); defer r.state.mu.Unlock(); r.state.queryLog = nil }
 func (r *DB) GetQueryLog() []db.QueryExecuted {
 	r.state.mu.Lock()
 	defer r.state.mu.Unlock()
@@ -98,12 +116,33 @@ func (r *DB) Pretend(callback func(db.DB) error) ([]db.QueryExecuted, error) {
 	// Resolve version-dependent compilation before entering the no-execution scope.
 	if child.state.serverVersion != nil {
 		version, err := child.state.serverVersion(r.ctx)
-		child.state.serverVersion = func(context.Context) (string, error) { return version, err }
+		frozen := func(context.Context) (string, error) { return version, err }
+		child.state.serverVersion = frozen
+		child.applyVersionSource(frozen)
 	}
 	child.state.pretending = true
 	child.state.logging = true
+	if child.session != nil {
+		child.session.mu.Lock()
+		child.session.pretending = true
+		child.session.logging = true
+		child.session.mu.Unlock()
+	}
 	err := callback(child)
-	return child.GetQueryLog(), err
+	return child.pretendQueryLog(), err
+}
+
+func (r *DB) pretendQueryLog() []db.QueryExecuted {
+	if r.session == nil {
+		return r.GetQueryLog()
+	}
+	r.session.mu.Lock()
+	events := append([]db.QueryExecuted(nil), r.session.pretendLog...)
+	r.session.mu.Unlock()
+	for i := range events {
+		events[i].Bindings = copyBindings(events[i].Bindings)
+	}
+	return events
 }
 func (r *DB) Name() string       { return r.state.name }
 func (r *DB) DriverName() string { return r.state.driver }
@@ -134,18 +173,35 @@ func (r *DB) Disconnect(connection ...string) error { return r.Purge(connection.
 func (r *DB) Reconnect(connection ...string) (db.DB, error) {
 	name := r.lifecycleName(connection)
 	r.queries.mu.Lock()
-	defer r.queries.mu.Unlock()
 	if err := r.purgeLocked(name); err != nil {
+		r.queries.mu.Unlock()
 		return nil, err
 	}
-	fresh, err := BuildDB(r.ctx, r.config, r.logger.Log(), name, r.telemetryResolver)
+	fresh, err := BuildDB(context.Background(), r.config, r.logger.Log(), name, r.telemetryResolver)
 	if err != nil {
+		r.queries.mu.Unlock()
 		return nil, err
 	}
 	fresh.queries = r.queries
-	fresh.state.hooks = r.state.hooks
+	if r.state != nil {
+		fresh.state.hooks = r.state.hooks
+	}
 	r.queries.m[name] = fresh
-	return fresh, nil
+	r.queries.mu.Unlock()
+
+	freshConn, freshInst := fresh.peekConnectionAndInstrument()
+	if r.lifecycleName(nil) == name && r.slot != nil {
+		r.slot.store(freshConn, freshInst)
+	}
+	if r.isolated && r.session != nil {
+		r.session.mu.Lock()
+		if sessDB, ok := r.session.connections[name]; ok && sessDB.slot != nil {
+			sessDB.slot.store(freshConn, freshInst)
+		}
+		r.session.mu.Unlock()
+		return r.sessionConnection(name), nil
+	}
+	return r.bindContext(fresh), nil
 }
 
 func (r *DB) lifecycleName(connection []string) string {
@@ -160,13 +216,15 @@ func (r *DB) lifecycleName(connection []string) string {
 // opening. When only the ORM opened the target, resolve the configured source without opening it.
 // The queries lock serializes this removal with Connection and Reconnect publication.
 func (r *DB) purgeLocked(name string) error {
-	if cached, ok := r.queries.m[name].(*DB); ok && cached.connection != nil {
-		delete(r.queries.m, name)
-		return cached.connection.Purge()
+	if cached, ok := r.queries.m[name].(*DB); ok {
+		if cachedConn, _ := cached.peekConnectionAndInstrument(); cachedConn != nil {
+			delete(r.queries.m, name)
+			return cachedConn.Purge()
+		}
 	}
 	delete(r.queries.m, name)
-	if r.connection != nil && r.Name() == name {
-		return r.connection.Purge()
+	if ownConn, _ := r.peekConnectionAndInstrument(); ownConn != nil && r.lifecycleName(nil) == name {
+		return ownConn.Purge()
 	}
 	if r.config == nil {
 		return nil

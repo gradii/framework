@@ -35,8 +35,13 @@ type TestStructUUID struct {
 	name string
 }
 
-type TestStructNoPK struct {
+type TestStructUntaggedID struct {
 	ID   int
+	name string
+}
+
+type TestStructNoPK struct {
+	Code int
 	name string
 }
 
@@ -112,6 +117,44 @@ func TestGetID(t *testing.T) {
 				assert.Nil(t, GetID([]map[string]any{{"id": 1}}), description)
 			},
 		},
+		{
+			description: "typed-nil and multi-pointer models never panic and resolve keys accurately",
+			setup: func(description string) {
+				var nilPtr *TestStruct
+				var nilPtrPtr **TestStruct
+				assert.Nil(t, GetID(nilPtr), description)
+				assert.Nil(t, GetID(nilPtrPtr), description)
+
+				val := &TestStruct{ID: 42}
+				assert.Equal(t, 42, GetID(&val), description)
+			},
+		},
+		{
+			description: "anonymous pointer-to-struct embeds and explicit primaryKey priority over untagged ID",
+			setup: func(description string) {
+				type BasePtrPK struct {
+					Code string `gorm:"primaryKey"`
+				}
+				type WithPtrEmbed struct {
+					*BasePtrPK
+					ID   uint
+					Name string
+				}
+				assert.Nil(t, GetID(&WithPtrEmbed{BasePtrPK: nil, ID: 99}), "nil *BasePtrPK with explicit primaryKey must return nil rather than falling back to non-PK ID")
+				assert.Nil(t, GetID(&WithPtrEmbed{BasePtrPK: &BasePtrPK{Code: ""}, ID: 99}), "zero explicit primaryKey must return nil")
+				assert.Equal(t, "k-7", GetID(&WithPtrEmbed{BasePtrPK: &BasePtrPK{Code: "k-7"}, ID: 99}), description)
+
+				type BasePtrUntagged struct {
+					ID uint
+				}
+				type WithUntaggedPtrEmbed struct {
+					*BasePtrUntagged
+					Name string
+				}
+				assert.Nil(t, GetID(&WithUntaggedPtrEmbed{BasePtrUntagged: nil}), description)
+				assert.Equal(t, uint(19), GetID(&WithUntaggedPtrEmbed{BasePtrUntagged: &BasePtrUntagged{ID: 19}}), description)
+			},
+		},
 	}
 	for _, test := range tests {
 		test.setup(test.description)
@@ -161,9 +204,22 @@ func TestGetIDByReflect(t *testing.T) {
 			},
 		},
 		{
-			description: "TestStruct without primaryKey",
+			description: "TestStruct with untagged ID falls back to ID field",
 			setup: func(description string) {
-				ts := TestStructNoPK{ID: 1, name: "name"}
+				ts := TestStructUntaggedID{ID: 1, name: "name"}
+				v := reflect.ValueOf(ts)
+				tpe := reflect.TypeOf(ts)
+
+				result := GetIDByReflect(tpe, v)
+
+				assert.Equal(t, 1, result)
+				assert.Nil(t, GetID(TestStructUntaggedID{ID: 0, name: "zero"}))
+			},
+		},
+		{
+			description: "TestStruct without primaryKey or ID",
+			setup: func(description string) {
+				ts := TestStructNoPK{Code: 1, name: "name"}
 				v := reflect.ValueOf(ts)
 				tpe := reflect.TypeOf(ts)
 

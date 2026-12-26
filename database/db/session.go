@@ -9,6 +9,7 @@ import (
 
 	"github.com/gradii/framework/contracts/database/db"
 	dbdriver "github.com/gradii/framework/database/driver"
+	instrumentationdatabase "github.com/gradii/framework/telemetry/instrumentation/database"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -23,11 +24,83 @@ type connectionHooks struct {
 	listeners          []func(db.QueryExecuted)
 	durations          []queryDurationHandler
 }
+type sessionScope struct {
+	mu          sync.Mutex
+	pretending  bool
+	logging     bool
+	pretendLog  []db.QueryExecuted
+	connections map[string]*DB
+}
+
+type connectionSlot struct {
+	mu         sync.RWMutex
+	connection *dbdriver.Connection
+	instrument *instrumentationdatabase.Instrument
+	refresh    func() (*dbdriver.Connection, *instrumentationdatabase.Instrument)
+}
+
+func newConnectionSlot(connection *dbdriver.Connection, instrument *instrumentationdatabase.Instrument) *connectionSlot {
+	if instrument == nil && connection != nil {
+		instrument = connection.Instrument()
+	}
+	return &connectionSlot{
+		connection: connection,
+		instrument: instrument,
+	}
+}
+
+func (s *connectionSlot) current() (*dbdriver.Connection, *instrumentationdatabase.Instrument) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.RLock()
+	conn, inst, refresh := s.connection, s.instrument, s.refresh
+	s.mu.RUnlock()
+	if conn == nil || conn.IsCurrent() || refresh == nil {
+		return conn, inst
+	}
+	freshConn, freshInst := refresh()
+	if freshConn == nil {
+		return conn, inst
+	}
+	s.mu.Lock()
+	if s.connection == nil || !s.connection.IsCurrent() {
+		s.connection = freshConn
+		s.instrument = freshInst
+	}
+	conn, inst = s.connection, s.instrument
+	s.mu.Unlock()
+	return conn, inst
+}
+
+func (s *connectionSlot) peek() (*dbdriver.Connection, *instrumentationdatabase.Instrument) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.connection, s.instrument
+}
+
+func (s *connectionSlot) store(connection *dbdriver.Connection, instrument *instrumentationdatabase.Instrument) {
+	if s == nil {
+		return
+	}
+	if instrument == nil && connection != nil {
+		instrument = connection.Instrument()
+	}
+	s.mu.Lock()
+	s.connection = connection
+	s.instrument = instrument
+	s.mu.Unlock()
+}
+
 type connectionState struct {
 	mu             sync.Mutex
 	name           string
 	driver         string
 	hooks          *connectionHooks
+	session        *sessionScope
 	sticky         bool
 	modified       bool
 	forceWriter    bool
@@ -93,10 +166,12 @@ func (s *connectionState) completed(statement string, bindings []any, begin time
 	s.hooks.mu.RUnlock()
 	s.mu.Lock()
 	s.total += event.Duration
-	if modified && !s.pretending {
+	isPretending := s.pretending
+	session := s.session
+	if modified && !isPretending {
 		s.modified = true
 	}
-	if s.logging || s.pretending {
+	if s.logging || isPretending {
 		s.queryLog = append(s.queryLog, event)
 	}
 	var callbacks []func(db.QueryExecuted)
@@ -107,6 +182,11 @@ func (s *connectionState) completed(statement string, bindings []any, begin time
 		}
 	}
 	s.mu.Unlock()
+	if isPretending && session != nil {
+		session.mu.Lock()
+		session.pretendLog = append(session.pretendLog, event)
+		session.mu.Unlock()
+	}
 	for _, callback := range listeners {
 		callback(event)
 	}

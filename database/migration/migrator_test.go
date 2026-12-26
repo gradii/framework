@@ -14,6 +14,7 @@ import (
 	"github.com/gradii/framework/contracts/database/migration"
 	"github.com/gradii/framework/contracts/database/orm"
 	contractsschema "github.com/gradii/framework/contracts/database/schema"
+	frameworkerrors "github.com/gradii/framework/errors"
 	mocksconsole "github.com/gradii/framework/mocks/console"
 	mocksmigration "github.com/gradii/framework/mocks/database/migration"
 	mocksorm "github.com/gradii/framework/mocks/database/orm"
@@ -764,7 +765,7 @@ func (s *MigratorSuite) mockRunDown(
 	err error,
 ) {
 	s.mockSchema.EXPECT().GetConnection().Return(previousConnection).Once()
-	s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(5)
+	s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(4)
 
 	mockQuery := mocksorm.NewEngineQuery(s.T())
 	mockOrm.EXPECT().NewQuery().Return(mockQuery).Once()
@@ -777,8 +778,8 @@ func (s *MigratorSuite) mockRunDown(
 	mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.EngineQuery) error) error {
 		mockOrm.EXPECT().SetQuery(mockQuery).Once()
 		s.mockSchema.EXPECT().DropIfExists(table).Return(nil).Once()
-		s.mockSchema.EXPECT().SetConnection(previousConnection).Twice()
-		mockOrm.EXPECT().SetQuery(mockQuery).Twice()
+		s.mockSchema.EXPECT().SetConnection(previousConnection).Once()
+		mockOrm.EXPECT().SetQuery(mockQuery).Once()
 		s.mockRepository.EXPECT().Delete(migrationSignature).Return(err).Once()
 
 		return f(mockQuery)
@@ -792,7 +793,7 @@ func (s *MigratorSuite) mockRunUp(
 	err error,
 ) {
 	s.mockSchema.EXPECT().GetConnection().Return(previousConnection).Once()
-	s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(5)
+	s.mockSchema.EXPECT().Orm().Return(orm.Wrap(mockOrm)).Times(4)
 
 	mockQuery := mocksorm.NewEngineQuery(s.T())
 	mockOrm.EXPECT().NewQuery().Return(mockQuery).Once()
@@ -805,8 +806,8 @@ func (s *MigratorSuite) mockRunUp(
 	mockOrm.EXPECT().Transaction(mock.Anything).RunAndReturn(func(f func(tx orm.EngineQuery) error) error {
 		mockOrm.EXPECT().SetQuery(mockQuery).Once()
 		s.mockSchema.EXPECT().Create(table, mock.Anything).Return(nil).Once()
-		s.mockSchema.EXPECT().SetConnection(previousConnection).Twice()
-		mockOrm.EXPECT().SetQuery(mockQuery).Twice()
+		s.mockSchema.EXPECT().SetConnection(previousConnection).Once()
+		mockOrm.EXPECT().SetQuery(mockQuery).Once()
 		s.mockRepository.EXPECT().Log(migrationSignature, batch).Return(err).Once()
 
 		return f(mockQuery)
@@ -878,4 +879,107 @@ func (r *TestErrorMigration) Up() error {
 
 func (r *TestErrorMigration) Down() error {
 	return assert.AnError
+}
+
+type runnerTrackingSchema struct {
+	contractsschema.Schema
+	currentConn string
+	orms        map[string]*mocksorm.Engine
+	order       *[]string
+	runMigrated bool
+}
+
+func (s *runnerTrackingSchema) GetConnection() string {
+	return s.currentConn
+}
+
+func (s *runnerTrackingSchema) SetConnection(name string) {
+	*s.order = append(*s.order, "SetConnection:"+name)
+	s.currentConn = name
+}
+
+func (s *runnerTrackingSchema) Orm() *orm.Orm {
+	return orm.Wrap(s.orms[s.currentConn])
+}
+
+func (s *runnerTrackingSchema) OrmEngine() orm.Engine {
+	return s.orms[s.currentConn]
+}
+
+func (s *runnerTrackingSchema) SetOrmEngine(engine orm.Engine) {
+	*s.order = append(*s.order, "SetOrmEngine")
+	if mockEng, ok := engine.(*mocksorm.Engine); ok {
+		s.orms[s.currentConn] = mockEng
+	}
+}
+
+func (s *runnerTrackingSchema) RunMigration(fn func() error) error {
+	s.runMigrated = true
+	*s.order = append(*s.order, "RunMigration:"+s.currentConn)
+	return fn()
+}
+
+func (s *MigratorSuite) TestNilSchemaAndNilOrmSafety() {
+	nilSchemaMigrator := &Migrator{
+		repository: s.mockRepository,
+		schema:     nil,
+	}
+	testMigration := NewTestErrorMigration()
+	s.ErrorIs(nilSchemaMigrator.runUp(testMigration, 1), frameworkerrors.DatabaseConnectionIsNil)
+	s.ErrorIs(nilSchemaMigrator.runDown(testMigration), frameworkerrors.DatabaseConnectionIsNil)
+
+	// Nil Orm() on Schema should still execute migration and restore connection without panicking.
+	noopMigration := NewTestMigration(s.mockSchema)
+	s.mockSchema.EXPECT().GetConnection().Return("postgres").Once()
+	s.mockSchema.EXPECT().Orm().Return(nil).Twice()
+	s.mockSchema.EXPECT().Create("users", mock.Anything).Return(nil).Once()
+	s.mockSchema.EXPECT().SetConnection("postgres").Once()
+	s.mockRepository.EXPECT().Log(noopMigration.Signature(), 1).Return(nil).Once()
+
+	s.NoError(s.migrator.runUp(noopMigration, 1))
+}
+
+func (s *MigratorSuite) TestRestoreOrderSetsConnectionBeforeOrmSetQueryAndUsesRunMigration() {
+	defaultOrm := mocksorm.NewEngine(s.T())
+	subOrm := mocksorm.NewEngine(s.T())
+	defaultQuery := mocksorm.NewEngineQuery(s.T())
+
+	var order []string
+	defaultOrm.EXPECT().NewQuery().Return(defaultQuery).Once()
+	defaultOrm.EXPECT().SetQuery(defaultQuery).Run(func(orm.EngineQuery) {
+		order = append(order, "defaultOrm.SetQuery")
+	}).Once()
+	// subOrm.SetQuery must NEVER be called with defaultQuery!
+
+	trackingSchema := &runnerTrackingSchema{
+		Schema:      s.mockSchema,
+		currentConn: "postgres",
+		orms: map[string]*mocksorm.Engine{
+			"postgres": defaultOrm,
+			"sqlite":   subOrm,
+		},
+		order: &order,
+	}
+	s.mockSchema.EXPECT().Create("agents", mock.Anything).Return(nil).Once()
+	s.mockRepository.EXPECT().Log("20240817214502_create_agents_table", 1).Run(func(string, int) {
+		order = append(order, "Repository.Log")
+	}).Return(nil).Once()
+
+	migrator := &Migrator{
+		artisan:    s.mockArtisan,
+		creator:    NewCreator(),
+		repository: s.mockRepository,
+		schema:     trackingSchema,
+	}
+	connMigration := NewTestConnectionMigration(trackingSchema)
+	s.NoError(migrator.runUp(connMigration, 1))
+	s.True(trackingSchema.runMigrated)
+	s.Equal([]string{
+		"SetConnection:sqlite",
+		"RunMigration:sqlite",
+		"SetConnection:postgres",
+		"SetOrmEngine",
+		"defaultOrm.SetQuery",
+		"Repository.Log",
+	}, order)
 }

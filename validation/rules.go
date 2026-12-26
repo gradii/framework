@@ -2,6 +2,7 @@ package validation
 
 import (
 	"context"
+	sqldriver "database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -1777,12 +1778,30 @@ func ruleEncoding(ctx *RuleContext) bool {
 
 // ---- Database Rules ----
 
-// databaseScalar returns a string binding for a column comparison.
-// It reports false for slices, arrays and maps.
+// databaseScalar returns a binding for a column comparison.
+// It reports false for nil, slices, non-byte arrays and maps.
 func databaseScalar(value any) (any, bool) {
+	if value == nil {
+		return nil, false
+	}
+
+	rv := reflect.ValueOf(value)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil, false
+		}
+		if valuer, ok := rv.Interface().(sqldriver.Valuer); ok {
+			return databaseValuerScalar(valuer)
+		}
+		rv = rv.Elem()
+	}
+	value = rv.Interface()
+
+	if valuer, ok := value.(sqldriver.Valuer); ok {
+		return databaseValuerScalar(valuer)
+	}
+
 	switch v := value.(type) {
-	case nil:
-		return nil, true
 	case bool:
 		if v {
 			return "1", true
@@ -1793,9 +1812,15 @@ func databaseScalar(value any) (any, bool) {
 		return v, true
 	}
 
-	rv := reflect.ValueOf(value)
 	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
 		return string(rv.Bytes()), true
+	}
+	if rv.Kind() == reflect.Array && rv.Type().Elem().Kind() == reflect.Uint8 {
+		buf := make([]byte, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			buf[i] = byte(rv.Index(i).Uint())
+		}
+		return buf, true
 	}
 
 	switch rv.Kind() {
@@ -1814,11 +1839,52 @@ func databaseScalar(value any) (any, bool) {
 	return value, true
 }
 
+func databaseValuerScalar(valuer sqldriver.Valuer) (any, bool) {
+	val, err := valuer.Value()
+	if err != nil || val == nil {
+		return nil, false
+	}
+	if b, ok := val.([]byte); ok {
+		return b, true
+	}
+	if _, ok := val.(sqldriver.Valuer); ok {
+		return val, true
+	}
+	return databaseScalar(val)
+}
+
 // databaseRuleValues returns the bindings the database rules check, one per array element.
 // A shape that holds no bindings reports false.
 func databaseRuleValues(value any) ([]any, bool) {
+	if value == nil {
+		return nil, false
+	}
+
 	rv := reflect.ValueOf(value)
-	if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil, false
+		}
+		if valuer, ok := rv.Interface().(sqldriver.Valuer); ok {
+			scalar, ok := databaseValuerScalar(valuer)
+			if !ok {
+				return nil, false
+			}
+			return []any{scalar}, true
+		}
+		rv = rv.Elem()
+	}
+	value = rv.Interface()
+
+	if valuer, ok := value.(sqldriver.Valuer); ok {
+		scalar, ok := databaseValuerScalar(valuer)
+		if !ok {
+			return nil, false
+		}
+		return []any{scalar}, true
+	}
+
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
 		scalar, ok := databaseScalar(value)
 		if !ok {
 			return nil, false
@@ -1829,6 +1895,13 @@ func databaseRuleValues(value any) ([]any, bool) {
 
 	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
 		return []any{string(rv.Bytes())}, true
+	}
+	if rv.Kind() == reflect.Array && rv.Type().Elem().Kind() == reflect.Uint8 {
+		scalar, ok := databaseScalar(value)
+		if !ok {
+			return nil, false
+		}
+		return []any{scalar}, true
 	}
 
 	values := make([]any, 0, rv.Len())

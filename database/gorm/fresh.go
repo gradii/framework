@@ -168,6 +168,7 @@ func (r *OrmBuilder) freshReadQuery(model any, with []string) (*OrmBuilder, *mod
 
 	query := r.fresh()
 	query.explicitConnection = r.explicitConnection
+	query.withoutEvents = r.withoutEvents
 	if declared != "" {
 		query.Table(declared)
 	}
@@ -294,6 +295,8 @@ func (r *OrmBuilder) reloadLoadedRelations(model any) error {
 		}
 
 		loader := r.fresh()
+		loader.explicitConnection = r.explicitConnection
+		loader.withoutEvents = r.withoutEvents
 		if err := loader.Load(model, fieldType.Name); err != nil {
 			return err
 		}

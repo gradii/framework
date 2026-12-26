@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/gradii/framework/contracts/console/command"
 	contractsqueue "github.com/gradii/framework/contracts/queue"
 	"github.com/gradii/framework/errors"
 	mocksconsole "github.com/gradii/framework/mocks/console"
@@ -144,6 +145,22 @@ func (s *QueueRetryCommandTestSuite) TestHandle() {
 			s.NoError(err)
 		})
 	}
+}
+
+func (s *QueueRetryCommandTestSuite) TestExtend() {
+	extend := s.command.Extend()
+	s.Equal("queue", extend.Category)
+	s.Require().Len(extend.Flags, 2)
+
+	connFlag, ok := extend.Flags[0].(*command.StringFlag)
+	s.Require().True(ok, "connection flag must be *command.StringFlag")
+	s.Equal("connection", connFlag.Name)
+	s.Equal([]string{"c"}, connFlag.Aliases)
+
+	queueFlag, ok := extend.Flags[1].(*command.StringFlag)
+	s.Require().True(ok, "queue flag must be *command.StringFlag")
+	s.Equal("queue", queueFlag.Name)
+	s.Equal([]string{"q"}, queueFlag.Aliases)
 }
 
 func (s *QueueRetryCommandTestSuite) TestPrintSuccess() {

@@ -959,4 +959,63 @@ func TestGenericRelations_MorphToCrossTypeReassociateDissociateAndFluentWrapperP
 	tagIDs, err := h.MorphToMany[grelTag](book, "Tags").OrderByPivot("tag_id").AllRelatedIdsOf[int64]()
 	require.NoError(t, err)
 	assert.Equal(t, []int64{int64(tagGo.ID), int64(tagOrm.ID)}, tagIDs)
+
+	// S-H4: .One().WithDefault(...) on HasMany, MorphMany, and HasManyThrough materializes defaults.
+	emptyAuthor := &grelUser{Name: "NoBooks", Email: "nobooks@morph.dev", CountryID: emptyCountry.ID}
+	require.NoError(t, h.Query[grelUser]().Create(emptyAuthor))
+
+	hasManyOneDefault, err := h.HasMany[grelBook](emptyAuthor, "Books").
+		One().
+		WithDefault(map[string]any{"title": "HasManyOne Fallback"}).
+		GetResults()
+	require.NoError(t, err)
+	require.NotNil(t, hasManyOneDefault)
+	assert.Equal(t, "HasManyOne Fallback", hasManyOneDefault.Title)
+	assert.Equal(t, emptyAuthor.ID, hasManyOneDefault.UserID)
+
+	morphManyOneDefault, err := h.MorphMany[grelComment](emptyAuthor, "Comments").
+		One().
+		WithDefault(map[string]any{"body": "MorphManyOne Fallback"}).
+		GetResults()
+	require.NoError(t, err)
+	require.NotNil(t, morphManyOneDefault)
+	assert.Equal(t, "MorphManyOne Fallback", morphManyOneDefault.Body)
+	assert.Equal(t, "grel_users", morphManyOneDefault.CommentableType)
+
+	throughOneDefault, err := h.HasManyThrough[grelBook](emptyCountry, "Books").
+		One().
+		WithDefault(map[string]any{"title": "ThroughOne Fallback"}).
+		GetResults()
+	require.NoError(t, err)
+	require.NotNil(t, throughOneDefault)
+	assert.Equal(t, "ThroughOne Fallback", throughOneDefault.Title)
+
+	// S-H3: tx.WithoutEvents() suppresses observer events on derived queries AND derived relation queries
+	//       without mutating the parent *Tx session in place.
+	obs := &grelRetrievedObserver{}
+	h.Observe(&grelUser{}, obs)
+	err = h.Transaction(func(tx *contractsorm.Tx) error {
+		quietFound, qErr := tx.WithoutEvents().Query[grelUser]().Find(alice.ID)
+		if qErr != nil {
+			return qErr
+		}
+		require.NotNil(t, quietFound)
+		assert.Equal(t, 0, obs.retrievedCount, "tx.WithoutEvents() must suppress Retrieved")
+
+		quietRelOwner, rErr := tx.WithoutEvents().BelongsTo[grelUser](book, "Author").GetResults()
+		if rErr != nil {
+			return rErr
+		}
+		require.NotNil(t, quietRelOwner)
+		assert.Equal(t, 0, obs.retrievedCount, "tx.WithoutEvents() must propagate to relation queries")
+
+		normalFound, nErr := tx.Query[grelUser]().Find(alice.ID)
+		if nErr != nil {
+			return nErr
+		}
+		require.NotNil(t, normalFound)
+		assert.Equal(t, 1, obs.retrievedCount, "parent tx must still fire events after tx.WithoutEvents()")
+		return nil
+	})
+	require.NoError(t, err)
 }

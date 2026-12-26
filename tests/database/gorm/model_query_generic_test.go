@@ -667,6 +667,45 @@ func TestModelQueryGeneric_DeepReviewRegressionsAcrossFourDialects(t *testing.T)
 					return sub.Select("user_id").Where("title", "Go 1.27")
 				})
 			assert.Equal(t, w.closureSubGetSql, closureSub.ToSql().Get())
+
+			// S-H1: Void generic subquery closure func(Query[dwPost]) preserves target table & clauses.
+			voidClosureSub := uq.Clone().
+				Select("id").
+				SelectSub(func(sub contractsorm.Query[dwPost]) {
+					sub.SelectRaw("count(*)").WhereColumn("dw_posts.user_id", "dw_users.id")
+				}, "post_total").
+				Where("score", ">=", func(sub contractsorm.Query[dwUser]) {
+					sub.SelectRaw("max(score)")
+				}).
+				WhereIn("id", func(sub contractsorm.Query[dwPost]) {
+					sub.Select("user_id").Where("title", "Go 1.27")
+				})
+			assert.Equal(t, w.closureSubGetSql, voidClosureSub.ToSql().Get())
+
+			// S-H2: Direct typed closure in WhereHas (without orm.Rel) and structured typed Join closure.
+			directWhereHasSql := uq.Clone().WhereHas("Posts", func(q contractsorm.Query[dwPost]) contractsorm.Query[dwPost] {
+				return q.Where("title", "Go 1.27")
+			}).ToSql().Get()
+			relWhereHasSql := uq.Clone().WhereHasRel[dwPost]("Posts", func(q contractsorm.Query[dwPost]) contractsorm.Query[dwPost] {
+				return q.Where("title", "Go 1.27")
+			}).ToSql().Get()
+			assert.NotEmpty(t, directWhereHasSql)
+			assert.Equal(t, relWhereHasSql, directWhereHasSql)
+
+			typedJoinSql := uq.Clone().Join("dw_posts", func(j contractsorm.Query[dwUser]) contractsorm.Query[dwUser] {
+				return j.WhereColumn("dw_users.id", "dw_posts.user_id").Where("dw_posts.title", "Go 1.27")
+			}).ToSql().Get()
+			engineJoinSql := uq.Clone().Join("dw_posts", func(j contractsorm.EngineQuery) contractsorm.EngineQuery {
+				return j.WhereColumn("dw_users.id", "dw_posts.user_id").Where("dw_posts.title", "Go 1.27")
+			}).ToSql().Get()
+			assert.NotEmpty(t, typedJoinSql)
+			assert.Equal(t, engineJoinSql, typedJoinSql)
+
+			// S-M4: Table("dw_users as u") strips alias on INSERT compilation.
+			aliasedInsertSql := tx.Query[dwPlainUser]().Table("dw_plain_users as u").ToSql().Create(&dwPlainUser{Name: "Aliased"})
+			plainInsertSql := tx.Query[dwPlainUser]().Table("dw_plain_users").ToSql().Create(&dwPlainUser{Name: "Aliased"})
+			assert.NotEmpty(t, aliasedInsertSql)
+			assert.Equal(t, plainInsertSql, aliasedInsertSql)
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/gradii/framework/errors"
 	mocksdb "github.com/gradii/framework/mocks/database/db"
 	mocksqueue "github.com/gradii/framework/mocks/queue"
+	"github.com/gradii/framework/queue/models"
 )
 
 type ApplicationTestSuite struct {
@@ -83,15 +84,18 @@ func TestApplication_CurrentDB(t *testing.T) {
 			name:     "Failer",
 			resolved: failerDB,
 			expect: func(config *mocksqueue.Config) {
+				mockQuery := mocksdb.NewQuery(t)
 				config.EXPECT().GetString("queue.failed.database").Return("mysql").Once()
 				config.EXPECT().GetString("queue.failed.table").Return("failed_jobs").Once()
 				failerDB.EXPECT().Connection("mysql").Return(failerDB).Once()
-				failerDB.EXPECT().Table("failed_jobs").Return(mocksdb.NewQuery(t)).Once()
+				failerDB.EXPECT().Table("failed_jobs").Return(mockQuery).Once()
+				var rows []models.FailedJob
+				mockQuery.EXPECT().Get(&rows).Return(nil).Once()
 			},
 			call: func(app *Application) error {
-				app.Failer()
+				_, err := app.Failer().All()
 
-				return nil
+				return err
 			},
 		},
 	}

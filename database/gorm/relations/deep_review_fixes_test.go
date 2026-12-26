@@ -324,3 +324,111 @@ func TestDeepReview_H2_ValueEmbeddingLeafOverrides(t *testing.T) {
 		}
 	})
 }
+
+// ---------------------------------------------------------------------------
+// S-H4: .One().WithDefault(...) on HasMany, MorphMany, and HasManyThrough
+// ---------------------------------------------------------------------------
+
+type drOneDefaultUser struct {
+	ID       uint               `gorm:"column:id;primaryKey"`
+	Posts    []*drOneDefaultRow `gorm:"-"`
+	Comments []*drMorphRow      `gorm:"-"`
+}
+
+func (drOneDefaultUser) TableName() string { return "dr_one_users" }
+
+func (drOneDefaultUser) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Posts": contractsorm.HasMany{
+			Related:    &drOneDefaultRow{},
+			ForeignKey: "user_id",
+			LocalKey:   "id",
+		},
+		"Comments": contractsorm.MorphMany{
+			Related:  &drMorphRow{},
+			Name:     "commentable",
+			LocalKey: "id",
+		},
+	}
+}
+
+type drOneDefaultRow struct {
+	ID     uint   `gorm:"column:id;primaryKey"`
+	UserID uint   `gorm:"column:user_id"`
+	Title  string `gorm:"column:title"`
+}
+
+func (drOneDefaultRow) TableName() string { return "dr_one_rows" }
+
+type drMorphRow struct {
+	ID              uint   `gorm:"column:id;primaryKey"`
+	CommentableType string `gorm:"column:commentable_type"`
+	CommentableID   uint   `gorm:"column:commentable_id"`
+	Title           string `gorm:"column:title"`
+}
+
+func (drMorphRow) TableName() string { return "dr_morph_rows" }
+
+type drManyThroughCountry struct {
+	ID    uint                `gorm:"column:id;primaryKey"`
+	Posts []*drRelThroughPost `gorm:"-"`
+}
+
+func (drManyThroughCountry) TableName() string { return "dr_mt_countries" }
+
+func (drManyThroughCountry) Relations() map[string]contractsorm.Relation {
+	return map[string]contractsorm.Relation{
+		"Posts": contractsorm.HasManyThrough{
+			Related:        &drRelThroughPost{},
+			Through:        &drRelThroughUser{},
+			FirstKey:       "country_id",
+			SecondKey:      "user_id",
+			LocalKey:       "id",
+			SecondLocalKey: "id",
+		},
+	}
+}
+
+func TestRound2_SH4_OneWithDefaultOnManyKinds(t *testing.T) {
+	morphmap.Reset()
+	t.Cleanup(morphmap.Reset)
+	morphmap.Register(map[string]any{"dr_one_user": &drOneDefaultUser{}})
+
+	builder, _ := newRelationTestBuilder(t)
+	user := &drOneDefaultUser{ID: 12}
+
+	t.Run("HasMany.One().WithDefault materializes default with parent FK", func(t *testing.T) {
+		rel, ok := builder.Related(user, "Posts").(contractsorm.HasManyRelation)
+		require.True(t, ok)
+
+		var got drOneDefaultRow
+		require.NoError(t, rel.One().WithDefault(map[string]any{"title": "fallback_has_many"}).GetResults(&got))
+		assert.Equal(t, uint(12), got.UserID)
+		assert.Equal(t, "fallback_has_many", got.Title)
+	})
+
+	t.Run("MorphMany.One().WithDefault materializes default with morph ID and morph type", func(t *testing.T) {
+		rel, ok := builder.Related(user, "Comments").(contractsorm.MorphManyRelation)
+		require.True(t, ok)
+
+		var got drMorphRow
+		require.NoError(t, rel.One().WithDefault(func(related, _ any) any {
+			row := related.(*drMorphRow)
+			row.Title = "fallback_morph_many"
+			return nil
+		}).GetResults(&got))
+		assert.Equal(t, uint(12), got.CommentableID)
+		assert.Equal(t, "dr_one_user", got.CommentableType)
+		assert.Equal(t, "fallback_morph_many", got.Title)
+	})
+
+	t.Run("HasManyThrough.One().WithDefault materializes plain default instance", func(t *testing.T) {
+		country := &drManyThroughCountry{ID: 5}
+		rel, ok := builder.Related(country, "Posts").(contractsorm.HasManyThroughRelation)
+		require.True(t, ok)
+
+		var got drRelThroughPost
+		require.NoError(t, rel.One().WithDefault(map[string]any{"title": "fallback_through"}).GetResults(&got))
+		assert.Equal(t, "fallback_through", got.Title)
+	})
+}

@@ -39,6 +39,7 @@ func (r *MigrateStatusCommand) Handle(ctx console.Context) error {
 	migrationStatus, err := r.migrator.Status()
 	if err != nil {
 		ctx.Error(err.Error())
+		return nil
 	}
 	if len(migrationStatus) > 0 {
 		ctx.NewLine()

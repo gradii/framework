@@ -37,6 +37,7 @@ func (r *MigrateResetCommand) Extend() command.Extend {
 func (r *MigrateResetCommand) Handle(ctx console.Context) error {
 	if err := r.migrator.Reset(); err != nil {
 		ctx.Error(err.Error())
+		return nil
 	}
 
 	ctx.Success("Migration reset success")

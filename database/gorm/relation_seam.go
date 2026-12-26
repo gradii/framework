@@ -90,6 +90,9 @@ func (r *OrmBuilder) RelationInfoOf(parent any, relation string) (relations.Rela
 func (r *OrmBuilder) NewQuery() contractsorm.EngineQuery {
 	query := r.fresh()
 	query.withZero = append([]string(nil), r.withZero...)
+	query.withoutEvents = r.withoutEvents
+	query.withoutTimestamps = r.withoutTimestamps
+	query.withoutTouch = r.withoutTouch
 	query.explicitConnection = r.explicitConnection
 
 	return query
@@ -99,6 +102,38 @@ func (r *OrmBuilder) NewQuery() contractsorm.EngineQuery {
 // event suppression — relationWriteSession().
 func (r *OrmBuilder) WriteSession() contractsorm.EngineQuery {
 	return r.relationWriteSession()
+}
+
+// ParentWriteSession returns a clean write session bound to the parent model's connection (and
+// active transaction), preserving session flags even after a relation query switched onto a
+// cross-connection related model.
+func (r *OrmBuilder) ParentWriteSession(parent ...any) contractsorm.EngineQuery {
+	return r.parentWriteSession(parent...)
+}
+
+// BindParentSession returns a relation write Builder anchored to parentTx for OrFail pivot
+// transactions: single-connection relations execute all queries inside parentTx's *sql.Tx, while
+// cross-connection relations keep pivot queries on the related connection and route parent touches
+// through parentTx.
+func (r *OrmBuilder) BindParentSession(parentTx relations.Builder) relations.Builder {
+	txBuilder, ok := parentTx.(*OrmBuilder)
+	if !ok || txBuilder == nil {
+		return parentTx
+	}
+	if r.relation == nil || r.relation.parentSession == nil {
+		return txBuilder
+	}
+	if r.writer == txBuilder.writer && r.dbConfig.Connection == txBuilder.dbConfig.Connection {
+		bound := r.new(txBuilder.tx)
+		bound.txManager = txBuilder.txManager
+		bound.txRecord = txBuilder.txRecord
+		bound.ensureRelationState().parentSession = txBuilder
+		return bound
+	}
+
+	cloned := r.cloneInternal()
+	cloned.ensureRelationState().parentSession = txBuilder
+	return cloned
 }
 
 // ApplyPendingAttributes writes the query's WithAttributes-recorded pending attributes onto dest,

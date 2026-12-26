@@ -58,7 +58,7 @@ func (r *OrmBuilder) touchOwnersWalk(model any, visited map[touchIdentity]bool) 
 		return nil
 	}
 
-	if identity := touchIdentityOf(model); identity != nil {
+	if identity := r.touchIdentityOf(model); identity != nil {
 		if visited == nil {
 			visited = make(map[touchIdentity]bool)
 		}
@@ -250,7 +250,15 @@ func (r *OrmBuilder) touchRelationRows(model any, desc *relationDescriptor) erro
 // "posts"."user_id" = ? and "posts"."user_id" is not null`). Oracle-measured with
 // illuminate/database v12.55.1 against sqlite.
 func (r *OrmBuilder) touchRelationUpdate(desc *relationDescriptor, relatedColumn string, value any) (*OrmBuilder, error) {
-	query := r.touchTableQuery(desc.RelatedTable)
+	var query *OrmBuilder
+	if !r.InTransaction() && desc.RelatedModel != nil {
+		if rel, ok := r.relatedQuery(desc.RelatedModel).(*OrmBuilder); ok {
+			query = rel.touchTableQuery(desc.RelatedTable)
+		}
+	}
+	if query == nil {
+		query = r.touchTableQuery(desc.RelatedTable)
+	}
 
 	column := desc.RelatedTable + "." + relatedColumn
 	where, ok := query.Where(column, value).(*OrmBuilder)
@@ -273,6 +281,9 @@ func (r *OrmBuilder) touchRelationUpdate(desc *relationDescriptor, relatedColumn
 // one table, so the touch's statement runs without disturbing the receiver's builder.
 func (r *OrmBuilder) touchTableQuery(table string) *OrmBuilder {
 	child := r.fresh()
+	child.withoutEvents = r.withoutEvents
+	child.withoutTimestamps = r.withoutTimestamps
+	child.withoutTouch = r.withoutTouch
 	child.query.From(table, "")
 
 	return child
@@ -300,7 +311,10 @@ func (r *OrmBuilder) touchOwnersOfLoadedRelation(model any, name string, desc *r
 		return nil
 	}
 
-	loaded, ok := ormBuilderOf(r.fresh().Related(model, name))
+	relBase := r.fresh()
+	relBase.withoutEvents = r.withoutEvents
+	relBase.explicitConnection = r.explicitConnection
+	loaded, ok := ormBuilderOf(relBase.Related(model, name))
 	if !ok {
 		return nil
 	}
@@ -489,11 +503,17 @@ type touchIdentity struct {
 }
 
 // touchIdentityOf reads a model's walk identity, or nil when it carries no key.
-func touchIdentityOf(model any) *touchIdentity {
-	key := databaseorm.GetID(model)
+func (r *OrmBuilder) touchIdentityOf(model any) *touchIdentity {
+	key := r.primaryKeyValueOf(model)
 	if key == nil {
 		return nil
 	}
 
 	return &touchIdentity{class: indirectStructType(reflect.TypeOf(model)), key: fmt.Sprint(key)}
+}
+
+// touchIdentityOf reads a model's walk identity, or nil when it carries no key.
+func touchIdentityOf(model any) *touchIdentity {
+	var q OrmBuilder
+	return q.touchIdentityOf(model)
 }

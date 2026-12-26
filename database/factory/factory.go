@@ -33,6 +33,9 @@ func (f *FactoryImpl) Count(count int) ormcontract.Factory {
 
 // Create a model and persist it in the database.
 func (f *FactoryImpl) Create(value any, attributes ...map[string]any) error {
+	if f.query == nil {
+		return errors.OrmInstanceNotInitialized
+	}
 	if err := f.Make(value, attributes...); err != nil {
 		return err
 	}
@@ -42,6 +45,9 @@ func (f *FactoryImpl) Create(value any, attributes ...map[string]any) error {
 
 // CreateQuietly create a model and persist it in the database without firing any events.
 func (f *FactoryImpl) CreateQuietly(value any, attributes ...map[string]any) error {
+	if f.query == nil {
+		return errors.OrmInstanceNotInitialized
+	}
 	if err := f.Make(value, attributes...); err != nil {
 		return err
 	}
@@ -51,41 +57,88 @@ func (f *FactoryImpl) CreateQuietly(value any, attributes ...map[string]any) err
 
 // Make a model instance that's not persisted in the database.
 func (f *FactoryImpl) Make(value any, attributes ...map[string]any) error {
-	reflectValue := reflect.Indirect(reflect.ValueOf(value))
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return errors.OrmQueryModelNotPointer
+	}
+
+	reflectValue := rv.Elem()
 	switch reflectValue.Kind() {
-	case reflect.Array, reflect.Slice:
+	case reflect.Slice:
 		count := 1
 		if f.count != nil {
 			count = *f.count
 		}
+		elemType := reflectValue.Type().Elem()
+		isPtrElem := elemType.Kind() == reflect.Pointer
+		modelType := elemType
+		if isPtrElem {
+			modelType = elemType.Elem()
+		}
 		for i := 0; i < count; i++ {
-			elemValue := reflect.New(reflectValue.Type().Elem()).Interface()
-			attributes, err := getRawAttributes(elemValue, attributes...)
+			elemPtr, err := makeModelElement(modelType, attributes...)
 			if err != nil {
 				return err
 			}
-			if attributes == nil {
-				return errors.OrmFactoryMissingAttributes.SetModule(errors.ModuleOrm)
+			if isPtrElem {
+				reflectValue = reflect.Append(reflectValue, elemPtr)
+			} else {
+				reflectValue = reflect.Append(reflectValue, elemPtr.Elem())
 			}
-			if err := rowscan.Attributes(attributes, elemValue, attributeMapper); err != nil {
-				return err
-			}
-			reflectValue = reflect.Append(reflectValue, reflect.ValueOf(elemValue).Elem())
 		}
 
-		reflect.ValueOf(value).Elem().Set(reflectValue)
+		rv.Elem().Set(reflectValue)
+
+		return nil
+	case reflect.Array:
+		count := reflectValue.Len()
+		if f.count != nil && *f.count < count {
+			count = *f.count
+		}
+		elemType := reflectValue.Type().Elem()
+		isPtrElem := elemType.Kind() == reflect.Pointer
+		modelType := elemType
+		if isPtrElem {
+			modelType = elemType.Elem()
+		}
+		for i := 0; i < count; i++ {
+			elemPtr, err := makeModelElement(modelType, attributes...)
+			if err != nil {
+				return err
+			}
+			if isPtrElem {
+				reflectValue.Index(i).Set(elemPtr)
+			} else {
+				reflectValue.Index(i).Set(elemPtr.Elem())
+			}
+		}
 
 		return nil
 	default:
-		attributes, err := getRawAttributes(value, attributes...)
+		rawAttrs, err := getRawAttributes(value, attributes...)
 		if err != nil {
 			return err
 		}
-		if attributes == nil {
+		if rawAttrs == nil {
 			return errors.OrmFactoryMissingAttributes.SetModule(errors.ModuleOrm)
 		}
-		return rowscan.Attributes(attributes, value, attributeMapper)
+		return rowscan.Attributes(rawAttrs, value, attributeMapper)
 	}
+}
+
+func makeModelElement(modelType reflect.Type, attributes ...map[string]any) (reflect.Value, error) {
+	elemPtr := reflect.New(modelType)
+	rawAttrs, err := getRawAttributes(elemPtr.Interface(), attributes...)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	if rawAttrs == nil {
+		return reflect.Value{}, errors.OrmFactoryMissingAttributes.SetModule(errors.ModuleOrm)
+	}
+	if err := rowscan.Attributes(rawAttrs, elemPtr.Interface(), attributeMapper); err != nil {
+		return reflect.Value{}, err
+	}
+	return elemPtr, nil
 }
 
 // newInstance create a new factory instance.
@@ -111,8 +164,19 @@ func getRawAttributes(value any, attributes ...map[string]any) (map[string]any, 
 		return nil, errors.OrmFactoryMissingMethod.Args(reflect.TypeOf(value).String()).SetModule(errors.ModuleOrm)
 	}
 
-	definition := factoryModel.Factory().Definition()
-	if len(attributes) > 0 {
+	fac := factoryModel.Factory()
+	if fac == nil {
+		return nil, errors.OrmFactoryMissingAttributes.SetModule(errors.ModuleOrm)
+	}
+
+	definition := fac.Definition()
+	if definition != nil {
+		definition = maps.Clone(definition)
+	}
+	if len(attributes) > 0 && attributes[0] != nil {
+		if definition == nil {
+			definition = make(map[string]any, len(attributes[0]))
+		}
 		maps.Copy(definition, attributes[0])
 	}
 

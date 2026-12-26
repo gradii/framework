@@ -299,7 +299,9 @@ func (r *OrmBuilder) incrementModel(dest any, column string, step any, extra map
 func (r *OrmBuilder) modelIncrementQuery(dest any) *OrmBuilder {
 	query := r.fresh()
 	query.explicitConnection = r.explicitConnection
-	if declared := r.declaredTable(); declared != "" {
+	if exprSource := r.query.TableSource(); querybuilder.IsExpression(exprSource) {
+		query.Table(exprSource)
+	} else if declared := stripTableAlias(r.declaredTable()); declared != "" {
 		query.Table(declared)
 	}
 	if built, ok := query.Model(dest).(*OrmBuilder); ok {

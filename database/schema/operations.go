@@ -2,14 +2,24 @@ package schema
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"time"
 
 	"github.com/gradii/framework/contracts/database/db"
 	"github.com/gradii/framework/contracts/database/driver"
+	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	contractsschema "github.com/gradii/framework/contracts/database/schema"
 	"github.com/gradii/framework/errors"
 )
+
+type schemaSqlTxProvider interface {
+	SqlTx() *sql.Tx
+}
+
+type schemaOrmSqlTxBinder interface {
+	BindSqlTx(*sql.Tx) contractsorm.EngineQuery
+}
 
 type schemaConstraintScope struct {
 	mu         sync.Mutex
@@ -244,6 +254,57 @@ func (r *Schema) foreignKeysOutsideTransaction() bool {
 		return planner.SchemaOperationPolicy(driver.SchemaOperation{Kind: "foreignKeys"}).ForeignKeysOutsideTransaction
 	}
 	return false
+}
+
+func (r *Schema) supportsMigrationTransaction() bool {
+	if r.executionConnection() == nil {
+		return false
+	}
+	planner, ok := r.grammar.(driver.SchemaBlueprintPlanner)
+	if !ok || !planner.SchemaExecutionPolicy(nil).Transactional {
+		return false
+	}
+	return !r.foreignKeysOutsideTransaction()
+}
+
+func (r *Schema) RunMigration(fn func() error) error {
+	conn := r.executionConnection()
+	if conn == nil {
+		if r.orm != nil {
+			return r.orm.Transaction(func(tx contractsorm.EngineQuery) error {
+				prev := r.orm.NewQuery()
+				r.orm.SetQuery(tx)
+				defer r.orm.SetQuery(prev)
+				return fn()
+			})
+		}
+		return errors.DatabaseConnectionIsNil
+	}
+
+	if r.supportsMigrationTransaction() {
+		return conn.Transaction(func(dbTx db.Tx) error {
+			prevExecutor := r.executor
+			r.executor = dbTx
+			defer func() { r.executor = prevExecutor }()
+
+			if r.orm != nil {
+				if sqlTxProvider, ok := dbTx.(schemaSqlTxProvider); ok {
+					if sqlTx := sqlTxProvider.SqlTx(); sqlTx != nil {
+						if q := r.orm.NewQuery(); q != nil {
+							if binder, ok := q.(schemaOrmSqlTxBinder); ok {
+								r.orm.SetQuery(binder.BindSqlTx(sqlTx))
+								defer r.orm.SetQuery(q)
+							}
+						}
+					}
+				}
+			}
+
+			return fn()
+		})
+	}
+
+	return fn()
 }
 
 // Foreign-key settings surround the transaction. Other settings are restored

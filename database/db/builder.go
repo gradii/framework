@@ -101,3 +101,12 @@ func NewTxBuilderWithContext(ctx context.Context, pool *sql.DB, driver string, o
 func (r *TxBuilder) Explain(sql string, args ...any) string {
 	return interpolate(sql, args)
 }
+
+// SqlTx returns the underlying standard library transaction handle.
+func (r *TxBuilder) SqlTx() *sql.Tx {
+	if r == nil || r.Tx == nil {
+		return nil
+	}
+
+	return r.Tx.Tx
+}

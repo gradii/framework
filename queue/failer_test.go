@@ -8,6 +8,7 @@ import (
 
 	"github.com/gradii/framework/contracts/database/db"
 	contractsqueue "github.com/gradii/framework/contracts/queue"
+	"github.com/gradii/framework/errors"
 	mocksdb "github.com/gradii/framework/mocks/database/db"
 	mocksfoundation "github.com/gradii/framework/mocks/foundation"
 	mocksqueue "github.com/gradii/framework/mocks/queue"
@@ -39,8 +40,6 @@ func (s *FailerTestSuite) SetupTest() {
 
 	s.mockConfig.EXPECT().GetString("queue.failed.database").Return("mysql").Once()
 	s.mockConfig.EXPECT().GetString("queue.failed.table").Return("failed_jobs").Once()
-	s.mockDB.EXPECT().Connection("mysql").Return(s.mockDB).Once()
-	s.mockDB.EXPECT().Table("failed_jobs").Return(s.mockQuery).Once()
 
 	s.failer = NewFailer(s.mockConfig, s.mockDB, s.mockQueue, s.mockJson)
 }
@@ -72,6 +71,8 @@ func (s *FailerTestSuite) TestAll() {
 		{
 			name: "success",
 			setup: func() {
+				s.mockDB.EXPECT().Connection("mysql").Return(s.mockDB).Once()
+				s.mockDB.EXPECT().Table("failed_jobs").Return(s.mockQuery).Once()
 				var failedJobs []models.FailedJob
 				s.mockQuery.EXPECT().Get(&failedJobs).Run(func(dest any) {
 					*dest.(*[]models.FailedJob) = modelFailedJobs
@@ -85,6 +86,8 @@ func (s *FailerTestSuite) TestAll() {
 		{
 			name: "error getting failed jobs",
 			setup: func() {
+				s.mockDB.EXPECT().Connection("mysql").Return(s.mockDB).Once()
+				s.mockDB.EXPECT().Table("failed_jobs").Return(s.mockQuery).Once()
 				var failedJobs []models.FailedJob
 				s.mockQuery.EXPECT().Get(&failedJobs).Return(assert.AnError).Once()
 			},
@@ -147,6 +150,8 @@ func (s *FailerTestSuite) TestGet() {
 			queue:      "default",
 			uuids:      []string{"test-uuid-1", "test-uuid-2"},
 			setup: func() {
+				s.mockDB.EXPECT().Connection("mysql").Return(s.mockDB).Once()
+				s.mockDB.EXPECT().Table("failed_jobs").Return(s.mockQuery).Once()
 				s.mockQuery.EXPECT().Where("connection", "redis").Return(s.mockQuery).Once()
 				s.mockQuery.EXPECT().Where("queue", "default").Return(s.mockQuery).Once()
 				s.mockQuery.EXPECT().WhereIn("uuid", []any{"test-uuid-1", "test-uuid-2"}).Return(s.mockQuery).Once()
@@ -167,6 +172,8 @@ func (s *FailerTestSuite) TestGet() {
 			queue:      "",
 			uuids:      []string{},
 			setup: func() {
+				s.mockDB.EXPECT().Connection("mysql").Return(s.mockDB).Once()
+				s.mockDB.EXPECT().Table("failed_jobs").Return(s.mockQuery).Once()
 				var failedJobs []models.FailedJob
 				s.mockQuery.EXPECT().Get(&failedJobs).Run(func(dest any) {
 					*dest.(*[]models.FailedJob) = modelFailedJobs
@@ -183,6 +190,8 @@ func (s *FailerTestSuite) TestGet() {
 			queue:      "",
 			uuids:      []string{},
 			setup: func() {
+				s.mockDB.EXPECT().Connection("mysql").Return(s.mockDB).Once()
+				s.mockDB.EXPECT().Table("failed_jobs").Return(s.mockQuery).Once()
 				var failedJobs []models.FailedJob
 				s.mockQuery.EXPECT().Get(&failedJobs).Return(assert.AnError).Once()
 			},
@@ -458,4 +467,128 @@ func (s *FailedJobTestSuite) TestSignature() {
 
 func (s *FailedJobTestSuite) TestUUID() {
 	s.Equal("test-uuid", s.failedJob.UUID())
+}
+
+func TestNewFailer_NilDBDoesNotPanic(t *testing.T) {
+	mockConfig := mocksqueue.NewConfig(t)
+	mockConfig.EXPECT().GetString("queue.failed.database").Return("mysql").Once()
+	mockConfig.EXPECT().GetString("queue.failed.table").Return("failed_jobs").Once()
+
+	failer := NewFailer(mockConfig, nil, nil, nil)
+	assert.NotNil(t, failer)
+
+	jobs, err := failer.All()
+	assert.Nil(t, jobs)
+	assert.ErrorIs(t, err, errors.DBFacadeNotSet)
+
+	jobs, err = failer.Get("redis", "default", []string{"uuid-1"})
+	assert.Nil(t, jobs)
+	assert.ErrorIs(t, err, errors.DBFacadeNotSet)
+}
+
+type statefulFailerQuery struct {
+	db.Query
+	wheres []any
+	rows   []models.FailedJob
+	onDel  func(wheres []any)
+}
+
+func (q *statefulFailerQuery) Where(query any, args ...any) db.Query {
+	entry := append([]any{query}, args...)
+	q.wheres = append(q.wheres, entry)
+	return q
+}
+
+func (q *statefulFailerQuery) WhereIn(column string, values any) db.Query {
+	q.wheres = append(q.wheres, []any{"IN", column, values})
+	return q
+}
+
+func (q *statefulFailerQuery) Get(dest any) error {
+	*dest.(*[]models.FailedJob) = append([]models.FailedJob(nil), q.rows...)
+	return nil
+}
+
+func (q *statefulFailerQuery) Delete() (*db.Result, error) {
+	if q.onDel != nil {
+		q.onDel(append([]any(nil), q.wheres...))
+	}
+	return &db.Result{RowsAffected: 1}, nil
+}
+
+func TestFailer_MultiJobRetryUsesFreshQueriesWithoutAccumulatingWhereClauses(t *testing.T) {
+	mockDB := mocksdb.NewDB(t)
+	mockQueue := mocksqueue.NewQueue(t)
+	mockJson := mocksfoundation.NewJson(t)
+	mockConfig := mocksqueue.NewConfig(t)
+	mockDriver := mocksqueue.NewDriver(t)
+	mockJobStorer := mocksqueue.NewJobStorer(t)
+	mockJob := mocksqueue.NewJob(t)
+
+	mockConfig.EXPECT().GetString("queue.failed.database").Return("mysql").Once()
+	mockConfig.EXPECT().GetString("queue.failed.table").Return("failed_jobs").Once()
+
+	rows := []models.FailedJob{
+		{
+			ID:         11,
+			UUID:       "uuid-11",
+			Connection: "redis",
+			Queue:      "emails",
+			Payload:    `{"job":{"signature":"send-mail"},"uuid":"uuid-11"}`,
+		},
+		{
+			ID:         22,
+			UUID:       "uuid-22",
+			Connection: "redis",
+			Queue:      "emails",
+			Payload:    `{"job":{"signature":"send-mail"},"uuid":"uuid-22"}`,
+		},
+	}
+
+	var deletedWheres [][]any
+	mockDB.EXPECT().Connection("mysql").Return(mockDB).Times(3)
+	mockDB.EXPECT().Table("failed_jobs").RunAndReturn(func(string) db.Query {
+		return &statefulFailerQuery{
+			rows: rows,
+			onDel: func(wheres []any) {
+				deletedWheres = append(deletedWheres, wheres)
+			},
+		}
+	}).Times(3)
+
+	failer := NewFailer(mockConfig, mockDB, mockQueue, mockJson)
+	jobs, err := failer.Get("redis", "emails", []string{"uuid-11", "uuid-22"})
+	assert.NoError(t, err)
+	assert.Len(t, jobs, 2)
+
+	for _, fj := range rows {
+		mockQueue.EXPECT().Connection("redis").Return(mockDriver, nil).Once()
+		mockQueue.EXPECT().JobStorer().Return(mockJobStorer).Once()
+		mockJobStorer.EXPECT().Get("send-mail").Return(mockJob, nil).Once()
+
+		var task utils.Task
+		payload := fj.Payload
+		uuid := fj.UUID
+		mockJson.EXPECT().UnmarshalString(payload, &task).Run(func(_ string, dest any) {
+			*dest.(*utils.Task) = utils.Task{
+				UUID: uuid,
+				Job:  utils.Job{Signature: "send-mail"},
+			}
+		}).Return(nil).Once()
+
+		mockDriver.EXPECT().Push(contractsqueue.Task{
+			UUID:     uuid,
+			ChainJob: contractsqueue.ChainJob{Job: mockJob},
+		}, "emails").Return(nil).Once()
+	}
+
+	assert.NoError(t, jobs[0].Retry())
+	assert.NoError(t, jobs[1].Retry())
+
+	// Each Retry() must execute DELETE with ONLY its own `WHERE id = ?`,
+	// without inheriting Get()'s connection/queue/uuid clauses or job[0]'s `id = 11`.
+	assert.Equal(t, [][]any{
+		{[]any{"id", uint(11)}},
+		{[]any{"id", uint(22)}},
+	}, deletedWheres)
 }

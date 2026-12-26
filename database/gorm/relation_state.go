@@ -15,6 +15,7 @@ type relationState struct {
 	pivot            *pivotReadConfig
 	inverse          *inverseChaperoneState
 	eager            *eagerWhereInConstraint
+	parentSession    *OrmBuilder
 	relParent        any
 	relDesc          *relationDescriptor
 	oneOfManyApplied bool
@@ -55,6 +56,9 @@ func (s *relationState) clone() *relationState {
 	if s.relDesc != nil {
 		desc := *s.relDesc
 		out.relDesc = &desc
+	}
+	if s.parentSession != nil {
+		out.parentSession = s.parentSession.cloneInternal()
 	}
 
 	return &out

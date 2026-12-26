@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"time"
 
 	"github.com/gradii/framework/contracts/console"
 	"github.com/gradii/framework/contracts/console/command"
 	"github.com/gradii/framework/errors"
+	"github.com/gradii/framework/packages"
 	"github.com/gradii/framework/packages/modify"
 	"github.com/gradii/framework/support/env"
 )
@@ -37,7 +37,8 @@ func (c *NotificationsTableCommand) Extend() command.Extend {
 }
 
 func (c *NotificationsTableCommand) Handle(ctx console.Context) error {
-	migrationsDir := filepath.Join("database", "migrations")
+	migrationsPath := packages.Paths().Migrations()
+	migrationsDir := migrationsPath.String()
 	if err := os.MkdirAll(migrationsDir, 0o755); err != nil {
 		return err
 	}
@@ -61,7 +62,7 @@ func (c *NotificationsTableCommand) Handle(ctx console.Context) error {
 	if err := c.registerMigration(structName); err != nil {
 		ctx.Warning("Could not auto-register migration: " + err.Error())
 		ctx.Warning("Add manually to your migrations registration:")
-		ctx.Info("  &migrations." + structName + "{},")
+		ctx.Info(fmt.Sprintf("  &%s.%s{},", migrationsPath.Package(), structName))
 	} else {
 		ctx.Info("Migration registered successfully")
 	}
@@ -75,25 +76,30 @@ func (c *NotificationsTableCommand) registerMigration(structName string) error {
 		return errors.NotificationTableRequiresBootstrapSetup
 	}
 
-	modulePath := "goravel"
-	if info, ok := debug.ReadBuildInfo(); ok {
-		modulePath = info.Main.Path
-	}
-	pkgImportPath := modulePath + "/database/migrations"
-	entry := fmt.Sprintf("&migrations.%s{}", structName)
+	migrationsPath := packages.Paths().Migrations()
+	entry := fmt.Sprintf("&%s.%s{}", migrationsPath.Package(), structName)
 
-	return modify.AddMigration(pkgImportPath, entry)
+	return modify.AddMigration(migrationsPath.Import(), entry)
 }
 
 // Column shape here MUST stay in sync with DatabaseNotificationModel in
 // notification/channels/database.go.
 func migrationStub(timestamp string) string {
-	return `package migrations
+	facadesPath := packages.Paths().Facades()
+	facadesImport := facadesPath.Import()
+	facadesPackage := facadesPath.Package()
+	if !env.IsBootstrapSetup() {
+		facadesImport = "github.com/gradii/framework/facades"
+		facadesPackage = "facades"
+	}
+	migrationsPackage := packages.Paths().Migrations().Package()
+
+	return `package ` + migrationsPackage + `
 
 import (
 	"github.com/gradii/framework/contracts/database/schema"
 
-	"goravel/app/facades"
+	"` + facadesImport + `"
 )
 
 type M` + timestamp + `CreateNotificationsTable struct{}
@@ -103,11 +109,11 @@ func (r *M` + timestamp + `CreateNotificationsTable) Signature() string {
 }
 
 func (r *M` + timestamp + `CreateNotificationsTable) Up() error {
-	if facades.Schema().HasTable("notifications") {
+	if ` + facadesPackage + `.Schema().HasTable("notifications") {
 		return nil
 	}
 
-	return facades.Schema().Create("notifications", func(table schema.Blueprint) {
+	return ` + facadesPackage + `.Schema().Create("notifications", func(table schema.Blueprint) {
 		table.String("id", 36)
 		table.Primary("id")
 		table.String("type")
@@ -121,7 +127,7 @@ func (r *M` + timestamp + `CreateNotificationsTable) Up() error {
 }
 
 func (r *M` + timestamp + `CreateNotificationsTable) Down() error {
-	return facades.Schema().DropIfExists("notifications")
+	return ` + facadesPackage + `.Schema().DropIfExists("notifications")
 }
 `
 }

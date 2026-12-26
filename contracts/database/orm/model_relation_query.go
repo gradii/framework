@@ -53,6 +53,14 @@ func (c relationChain[R, Self]) wrapNext(next EngineQuery) Self {
 	return c.wrap(next)
 }
 
+func (c relationChain[R, Self]) nonStructRelError(targetType reflect.Type, relation string) Self {
+	var parent any
+	if c.rel != nil {
+		parent = c.rel.GetParent()
+	}
+	return c.wrapNext(newErrRelationQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()), parent, relation))
+}
+
 func (c relationChain[R, Self]) modelQuery() Query[R] {
 	return Query[R]{query: c.safeRel()}
 }
@@ -404,35 +412,35 @@ func (c relationChain[R, Self]) RelatedTo[Sub any](parent any, name string) Mode
 }
 
 func (c relationChain[R, Self]) Load(model *R, relation string, args ...any) error {
-	return c.safeRel().Load(model, relation, args...)
+	return c.safeRel().Load(model, relation, adaptRelationArgs(args)...)
 }
 
 func (c relationChain[R, Self]) LoadMany(models *[]R, relation string, args ...any) error {
-	return c.safeRel().Load(models, relation, args...)
+	return c.safeRel().Load(models, relation, adaptRelationArgs(args)...)
 }
 
 func (c relationChain[R, Self]) LoadMissing(model *R, relation string, args ...any) error {
-	return c.safeRel().LoadMissing(model, relation, args...)
+	return c.safeRel().LoadMissing(model, relation, adaptRelationArgs(args)...)
 }
 
 func (c relationChain[R, Self]) LoadMissingMany(models *[]R, relation string, args ...any) error {
-	return c.safeRel().LoadMissing(models, relation, args...)
+	return c.safeRel().LoadMissing(models, relation, adaptRelationArgs(args)...)
 }
 
 func (c relationChain[R, Self]) LoadMorph(model *R, relation string, relations map[string]any) error {
-	return c.safeRel().LoadMorph(model, relation, relations)
+	return c.safeRel().LoadMorph(model, relation, adaptRelationMap(relations))
 }
 
 func (c relationChain[R, Self]) LoadMorphMany(models *[]R, relation string, relations map[string]any) error {
-	return c.safeRel().LoadMorph(models, relation, relations)
+	return c.safeRel().LoadMorph(models, relation, adaptRelationMap(relations))
 }
 
 func (c relationChain[R, Self]) LoadMorphCount(model *R, relation string, relations map[string]any) error {
-	return c.safeRel().LoadMorphCount(model, relation, relations)
+	return c.safeRel().LoadMorphCount(model, relation, adaptRelationMap(relations))
 }
 
 func (c relationChain[R, Self]) LoadMorphCountMany(models *[]R, relation string, relations map[string]any) error {
-	return c.safeRel().LoadMorphCount(models, relation, relations)
+	return c.safeRel().LoadMorphCount(models, relation, adaptRelationMap(relations))
 }
 
 func (c relationChain[R, Self]) ToSql() ToSql[R] {
@@ -622,7 +630,7 @@ func (c relationChain[R, Self]) Having(query any, args ...any) Self {
 }
 
 func (c relationChain[R, Self]) Join(query string, args ...any) Self {
-	return c.wrap(c.safeRel().Join(query, args...))
+	return c.wrap(c.safeRel().Join(query, adaptModelWhereArgs[R](args, false)...))
 }
 
 func (c relationChain[R, Self]) OrderBy(column string, direction ...string) Self {
@@ -804,16 +812,12 @@ func (c relationChain[R, Self]) When(condition bool, callback func(Query[R]) Que
 }
 
 func (c relationChain[R, Self]) With(args ...any) Self {
-	return c.wrap(c.safeRel().With(args...))
+	return c.wrap(c.safeRel().With(adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithRel[Sub any](relation string, fn ...func(Query[Sub]) Query[Sub]) Self {
 	if targetType := reflect.TypeFor[Sub](); targetType.Kind() != reflect.Struct {
-		parent := any(nil)
-		if c.rel != nil {
-			parent = c.rel.GetParent()
-		}
-		return c.wrap(newErrRelationQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()), parent, relation))
+		return c.nonStructRelError(targetType, relation)
 	}
 	if len(fn) == 0 || fn[0] == nil {
 		return c.With(relation)
@@ -823,7 +827,7 @@ func (c relationChain[R, Self]) WithRel[Sub any](relation string, fn ...func(Que
 }
 
 func (c relationChain[R, Self]) WithOnly(args ...any) Self {
-	return c.wrap(c.safeRel().WithOnly(args...))
+	return c.wrap(c.safeRel().WithOnly(adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) Without(relations ...string) Self {
@@ -831,26 +835,29 @@ func (c relationChain[R, Self]) Without(relations ...string) Self {
 }
 
 func (c relationChain[R, Self]) Has(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().Has(relation, args...))
+	return c.wrap(c.safeRel().Has(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrHas(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().OrHas(relation, args...))
+	return c.wrap(c.safeRel().OrHas(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) DoesntHave(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().DoesntHave(relation, args...))
+	return c.wrap(c.safeRel().DoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrDoesntHave(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().OrDoesntHave(relation, args...))
+	return c.wrap(c.safeRel().OrDoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WhereHas(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().WhereHas(relation, args...))
+	return c.wrap(c.safeRel().WhereHas(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WhereHasRel[Sub any](relation string, fn func(Query[Sub]) Query[Sub], operatorAndCount ...any) Self {
+	if targetType := reflect.TypeFor[Sub](); targetType.Kind() != reflect.Struct {
+		return c.nonStructRelError(targetType, relation)
+	}
 	args := make([]any, 0, 1+len(operatorAndCount))
 	args = append(args, Rel[Sub](fn))
 	args = append(args, operatorAndCount...)
@@ -859,10 +866,13 @@ func (c relationChain[R, Self]) WhereHasRel[Sub any](relation string, fn func(Qu
 }
 
 func (c relationChain[R, Self]) OrWhereHas(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().OrWhereHas(relation, args...))
+	return c.wrap(c.safeRel().OrWhereHas(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrWhereHasRel[Sub any](relation string, fn func(Query[Sub]) Query[Sub], operatorAndCount ...any) Self {
+	if targetType := reflect.TypeFor[Sub](); targetType.Kind() != reflect.Struct {
+		return c.nonStructRelError(targetType, relation)
+	}
 	args := make([]any, 0, 1+len(operatorAndCount))
 	args = append(args, Rel[Sub](fn))
 	args = append(args, operatorAndCount...)
@@ -871,10 +881,13 @@ func (c relationChain[R, Self]) OrWhereHasRel[Sub any](relation string, fn func(
 }
 
 func (c relationChain[R, Self]) WhereDoesntHave(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().WhereDoesntHave(relation, args...))
+	return c.wrap(c.safeRel().WhereDoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WhereDoesntHaveRel[Sub any](relation string, fn ...func(Query[Sub]) Query[Sub]) Self {
+	if targetType := reflect.TypeFor[Sub](); targetType.Kind() != reflect.Struct {
+		return c.nonStructRelError(targetType, relation)
+	}
 	if len(fn) == 0 || fn[0] == nil {
 		return c.WhereDoesntHave(relation)
 	}
@@ -883,10 +896,13 @@ func (c relationChain[R, Self]) WhereDoesntHaveRel[Sub any](relation string, fn 
 }
 
 func (c relationChain[R, Self]) OrWhereDoesntHave(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().OrWhereDoesntHave(relation, args...))
+	return c.wrap(c.safeRel().OrWhereDoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrWhereDoesntHaveRel[Sub any](relation string, fn ...func(Query[Sub]) Query[Sub]) Self {
+	if targetType := reflect.TypeFor[Sub](); targetType.Kind() != reflect.Struct {
+		return c.nonStructRelError(targetType, relation)
+	}
 	if len(fn) == 0 || fn[0] == nil {
 		return c.OrWhereDoesntHave(relation)
 	}
@@ -895,63 +911,67 @@ func (c relationChain[R, Self]) OrWhereDoesntHaveRel[Sub any](relation string, f
 }
 
 func (c relationChain[R, Self]) HasMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().HasMorph(relation, types, args...))
+	return c.wrap(c.safeRel().HasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrHasMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().OrHasMorph(relation, types, args...))
+	return c.wrap(c.safeRel().OrHasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) DoesntHaveMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().DoesntHaveMorph(relation, types, args...))
+	return c.wrap(c.safeRel().DoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrDoesntHaveMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().OrDoesntHaveMorph(relation, types, args...))
+	return c.wrap(c.safeRel().OrDoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WhereHasMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().WhereHasMorph(relation, types, args...))
+	return c.wrap(c.safeRel().WhereHasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrWhereHasMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().OrWhereHasMorph(relation, types, args...))
+	return c.wrap(c.safeRel().OrWhereHasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WhereDoesntHaveMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().WhereDoesntHaveMorph(relation, types, args...))
+	return c.wrap(c.safeRel().WhereDoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrWhereDoesntHaveMorph(relation string, types []any, args ...any) Self {
-	return c.wrap(c.safeRel().OrWhereDoesntHaveMorph(relation, types, args...))
+	return c.wrap(c.safeRel().OrWhereDoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithAggregate(relation string, column any, fn string, args ...any) Self {
-	return c.wrap(c.safeRel().WithAggregate(relation, column, fn, args...))
+	return c.wrap(c.safeRel().WithAggregate(relation, column, fn, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithCount(relations ...any) Self {
-	return c.wrap(c.safeRel().WithCount(relations...))
+	return c.wrap(c.safeRel().WithCount(adaptRelationArgs(relations)...))
 }
 
 func (c relationChain[R, Self]) WithCountRel[Sub any](name, alias string, fn func(Query[Sub]) Query[Sub]) Self {
+	if targetType := reflect.TypeFor[Sub](); targetType.Kind() != reflect.Struct {
+		return c.nonStructRelError(targetType, name)
+	}
+
 	return c.WithCount(CountOf[Sub](name, alias, fn))
 }
 
 func (c relationChain[R, Self]) WithMax(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().WithMax(relation, column, args...))
+	return c.wrap(c.safeRel().WithMax(relation, column, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithMin(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().WithMin(relation, column, args...))
+	return c.wrap(c.safeRel().WithMin(relation, column, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithSum(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().WithSum(relation, column, args...))
+	return c.wrap(c.safeRel().WithSum(relation, column, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithAvg(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().WithAvg(relation, column, args...))
+	return c.wrap(c.safeRel().WithAvg(relation, column, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithExists(relations ...string) Self {
@@ -959,26 +979,29 @@ func (c relationChain[R, Self]) WithExists(relations ...string) Self {
 }
 
 func (c relationChain[R, Self]) WhereRelation(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().WhereRelation(relation, column, args...))
+	return c.wrap(c.safeRel().WhereRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrWhereRelation(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().OrWhereRelation(relation, column, args...))
+	return c.wrap(c.safeRel().OrWhereRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WhereDoesntHaveRelation(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().WhereDoesntHaveRelation(relation, column, args...))
+	return c.wrap(c.safeRel().WhereDoesntHaveRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) OrWhereDoesntHaveRelation(relation string, column any, args ...any) Self {
-	return c.wrap(c.safeRel().OrWhereDoesntHaveRelation(relation, column, args...))
+	return c.wrap(c.safeRel().OrWhereDoesntHaveRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithWhereHas(relation string, args ...any) Self {
-	return c.wrap(c.safeRel().WithWhereHas(relation, args...))
+	return c.wrap(c.safeRel().WithWhereHas(relation, adaptRelationArgs(args)...))
 }
 
 func (c relationChain[R, Self]) WithWhereHasRel[Sub any](relation string, fn ...func(Query[Sub]) Query[Sub]) Self {
+	if targetType := reflect.TypeFor[Sub](); targetType.Kind() != reflect.Struct {
+		return c.nonStructRelError(targetType, relation)
+	}
 	if len(fn) == 0 || fn[0] == nil {
 		return c.WithWhereHas(relation)
 	}

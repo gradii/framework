@@ -116,7 +116,7 @@ func parseSchemaWithTable(model any, table string) (*modelSchema, error) {
 func collectSchemaFields(schema *modelSchema, modelType reflect.Type, prefix []int) error {
 	for position := 0; position < modelType.NumField(); position++ {
 		field := modelType.Field(position)
-		if !field.IsExported() {
+		if !field.IsExported() && !field.Anonymous {
 			continue
 		}
 
@@ -151,11 +151,14 @@ func collectSchemaFields(schema *modelSchema, modelType reflect.Type, prefix []i
 
 				continue
 			}
-		} else if field.Anonymous && !isColumnType(field.Type) {
+		} else if field.Anonymous && field.Type.Kind() == reflect.Struct && !isColumnType(field.Type) {
 			if err := collectSchemaFields(schema, field.Type, append(append([]int(nil), prefix...), position)); err != nil {
 				return err
 			}
 
+			continue
+		}
+		if !field.IsExported() {
 			continue
 		}
 

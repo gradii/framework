@@ -13,11 +13,9 @@ func main() {
 	stubs := Stubs{}
 	httpFacade := "Http"
 	rateLimiterFacade := "RateLimiter"
-	viewFacade := "View"
 	httpConfigPath := path.Config("http.go")
 	httpFacadePath := path.Facade("http.go")
 	rateLimiterFacadePath := path.Facade("rate_limiter.go")
-	viewFacadePath := path.Facade("view.go")
 	httpServiceProvider := "&http.ServiceProvider{}"
 	moduleImport := setup.Paths().Module().Import()
 	facadesPackage := setup.Paths().Facades().Package()
@@ -28,7 +26,7 @@ func main() {
 		// Add the http service provider to the providers array in bootstrap/providers.go
 		modify.WhenFileNotContains(path.Bootstrap("providers.go"), httpServiceProvider, modify.RegisterProvider(moduleImport, httpServiceProvider)),
 
-		// Register the Http, RateLimiter, View facades
+		// Register the Http and RateLimiter facades
 		modify.WhenFacade(httpFacade,
 			// Create config/http.go
 			modify.File(httpConfigPath).Overwrite(stubs.HttpConfig(configPackage, facadesImport, facadesPackage)),
@@ -37,14 +35,13 @@ func main() {
 			modify.File(httpFacadePath).Overwrite(stubs.HttpFacade(facadesPackage)),
 		),
 		modify.WhenFacade(rateLimiterFacade, modify.File(rateLimiterFacadePath).Overwrite(stubs.RateLimiterFacade(facadesPackage))),
-		modify.WhenFacade(viewFacade, modify.File(viewFacadePath).Overwrite(stubs.ViewFacade(facadesPackage))),
 	).Uninstall(
-		modify.WhenNoFacades([]string{httpFacade, rateLimiterFacade, viewFacade},
+		modify.WhenNoFacades([]string{httpFacade, rateLimiterFacade},
 			// Remove the http service provider from the providers array in bootstrap/providers.go
 			modify.UnregisterProvider(moduleImport, httpServiceProvider),
 		),
 
-		// Remove the Http, RateLimiter, View facades
+		// Remove the Http and RateLimiter facades
 		modify.WhenFacade(httpFacade,
 			// Remove config/http.go
 			modify.File(httpConfigPath).Remove(),
@@ -53,6 +50,5 @@ func main() {
 			modify.File(httpFacadePath).Remove(),
 		),
 		modify.WhenFacade(rateLimiterFacade, modify.File(rateLimiterFacadePath).Remove()),
-		modify.WhenFacade(viewFacade, modify.File(viewFacadePath).Remove()),
 	).Execute()
 }

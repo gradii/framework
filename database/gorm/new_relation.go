@@ -43,6 +43,7 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 	if r.err() == nil && base.err() != nil {
 		return r.guardedRelation(base.err(), parent, relation)
 	}
+	parentSession := base.relationWriteSession()
 
 	var built contractsorm.EngineQuery
 	switch desc.Kind {
@@ -89,9 +90,10 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 		return r.guardedRelation(errors.OrmRelationUnsupported.Args(relation, fmt.Sprintf("%T", built), "relation scope returned a non-builder query"), parent, relation)
 	}
 
+	state := builder.ensureRelationState()
+	state.parentSession = parentSession
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany, relKindHasOneThrough, relKindHasManyThrough:
-		state := builder.ensureRelationState()
 		state.relParent = parent
 		descCopy := *desc
 		state.relDesc = &descCopy
@@ -438,6 +440,9 @@ func (r *OrmBuilder) newThroughQuery(parent any, desc *relationDescriptor) contr
 // unqualified Where("col", v) calls default to the related table's column space.
 func (r *OrmBuilder) relatedQuery(related any) contractsorm.EngineQuery {
 	q := r.fresh()
+	q.withoutEvents = r.withoutEvents
+	q.withoutTimestamps = r.withoutTimestamps
+	q.withoutTouch = r.withoutTouch
 	if err := r.err(); err != nil {
 		q.withError(err)
 	}
@@ -457,6 +462,9 @@ func (r *OrmBuilder) guardedQuery(err error) contractsorm.EngineQuery {
 	q.withoutTouch = r.withoutTouch
 	q.explicitConnection = r.explicitConnection
 	q.withZero = append([]string(nil), r.withZero...)
+	if r.relation != nil && r.relation.parentSession != nil {
+		q.ensureRelationState().parentSession = r.relation.parentSession.cloneInternal()
+	}
 
 	return q.withError(err)
 }
@@ -465,6 +473,10 @@ func (r *OrmBuilder) guardedQuery(err error) contractsorm.EngineQuery {
 // guaranteed-false `1 = 0`, so a read still executes that one statement and matches nothing.
 func (r *OrmBuilder) zeroRowQuery() contractsorm.EngineQuery {
 	q := r.fresh()
+	q.withoutEvents = r.withoutEvents
+	q.withoutTimestamps = r.withoutTimestamps
+	q.withoutTouch = r.withoutTouch
+	q.explicitConnection = r.explicitConnection
 	if err := r.err(); err != nil {
 		q.withError(err)
 	}

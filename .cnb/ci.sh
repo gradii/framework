@@ -165,7 +165,8 @@ case "${1:-}" in
     rename_specified_tests_in
     if [[ ${#specified_tests_renamed[@]} -eq 0 ]]; then
       printf 'No specified test files (*.go.test) in this checkout\n'
-      break
+      # Nothing to run; the EXIT trap still cleans the workspace up.
+      exit 0
     fi
     # The file list form (`go test file_test.go`) would build those files as a throwaway
     # command-line-arguments package, which cannot import an internal package, so the

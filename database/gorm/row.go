@@ -53,6 +53,7 @@ func (r *Row) Scan(value any) error {
 	// Per-row eager loading for the Cursor() path on an isolated fresh query handle carrying the
 	// cursor statement's eager-load entries.
 	query := r.query.fresh()
+	query.withoutEvents = r.query.withoutEvents
 	query.eagerLoad = append([]eagerLoadEntry(nil), r.query.eagerLoad...)
 
 	return query.applyEagerLoads(value)

@@ -85,12 +85,12 @@ func (r *ShowCommand) Handle(ctx console.Context) error {
 		ctx.Error(errors.DatabaseConnectionIsNil.Error())
 		return nil
 	}
-	r.schema = r.schema.Connection(ctx.Option("database"))
-	if r.schema == nil {
+	schema := r.schema.Connection(ctx.Option("database"))
+	if schema == nil {
 		ctx.Error(errors.DatabaseConnectionIsNil.Error())
 		return nil
 	}
-	schemaOrm := r.schema.Orm()
+	schemaOrm := schema.Orm()
 	if schemaOrm == nil {
 		ctx.Error(errors.DatabaseConnectionIsNil.Error())
 		return nil
@@ -105,7 +105,7 @@ func (r *ShowCommand) Handle(ctx console.Context) error {
 		Prefix:   dbConfig.Prefix,
 	}
 
-	db, err := r.schema.Orm().DB()
+	db, err := schema.Orm().DB()
 	if err != nil {
 		ctx.Error(err.Error())
 		return nil
@@ -116,23 +116,23 @@ func (r *ShowCommand) Handle(ctx console.Context) error {
 	}
 	info.OpenConnections = db.Stats().OpenConnections
 
-	if info.Tables, err = r.schema.GetTables(); err != nil {
+	if info.Tables, err = schema.GetTables(); err != nil {
 		ctx.Error(err.Error())
 		return nil
 	}
 
 	if ctx.OptionBool("views") {
-		if info.Views, err = r.schema.GetViews(); err != nil {
+		if info.Views, err = schema.GetViews(); err != nil {
 			ctx.Error(err.Error())
 			return nil
 		}
 	}
-	r.display(ctx, info)
+	r.display(ctx, schema, info)
 
 	return nil
 }
 
-func (r *ShowCommand) display(ctx console.Context, info databaseInfo) {
+func (r *ShowCommand) display(ctx console.Context, schema schema.Schema, info databaseInfo) {
 	ctx.NewLine()
 	ctx.TwoColumnDetail(fmt.Sprintf("<fg=green;op=bold>%s</>", info.Name), "")
 	ctx.TwoColumnDetail("Database", info.Database)
@@ -167,7 +167,7 @@ func (r *ShowCommand) display(ctx console.Context, info databaseInfo) {
 				// disabled (Connection::withoutTablePrefix) and addresses that catalog name
 				// verbatim; an expression is rendered as given and never prefixed, so passing the
 				// name this way reproduces that without having to guess whether to strip.
-				dbConn := r.schema.DB()
+				dbConn := schema.DB()
 				if dbConn == nil {
 					ctx.Error(errors.DatabaseConnectionIsNil.Error())
 					return

@@ -2,6 +2,7 @@ package docker
 
 import (
 	"fmt"
+	"strings"
 
 	contractsconfig "github.com/gradii/framework/contracts/config"
 	contractsconsole "github.com/gradii/framework/contracts/console"
@@ -75,10 +76,11 @@ func (r *Database) Ready() error {
 func (r *Database) Seed(seeders ...seeder.Seeder) error {
 	command := "db:seed"
 	if len(seeders) > 0 {
-		command += " --seeder"
+		signatures := make([]string, 0, len(seeders))
 		for _, seed := range seeders {
-			command += fmt.Sprintf(" %s", seed.Signature())
+			signatures = append(signatures, seed.Signature())
 		}
+		command += " --seeder " + strings.Join(signatures, ",")
 	}
 
 	return r.artisan.Call(command)

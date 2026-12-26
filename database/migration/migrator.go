@@ -285,60 +285,100 @@ func (r *Migrator) runPending(migrations []contractsschema.Migration) error {
 	return nil
 }
 
-func (r *Migrator) runDown(migration contractsschema.Migration) error {
+type schemaMigrationRunner interface {
+	RunMigration(fn func() error) error
+}
+
+type schemaOrmEngineAccessor interface {
+	OrmEngine() orm.Engine
+	SetOrmEngine(engine orm.Engine)
+}
+
+func (r *Migrator) executeMigration(migration contractsschema.Migration, fn func() error) error {
+	if r.schema == nil {
+		return errors.DatabaseConnectionIsNil
+	}
+
 	defaultConnection := r.schema.GetConnection()
-	defaultQuery := r.schema.Orm().Engine().NewQuery()
+	var (
+		defaultOrmEngine orm.Engine
+		hasOrmEngine     bool
+	)
+	if accessor, ok := r.schema.(schemaOrmEngineAccessor); ok {
+		defaultOrmEngine = accessor.OrmEngine()
+		hasOrmEngine = true
+	}
+
+	var (
+		defaultQuery    orm.EngineQuery
+		hasDefaultQuery bool
+	)
+	if schemaOrm := r.schema.Orm(); schemaOrm != nil && schemaOrm.Engine() != nil {
+		defaultQuery = schemaOrm.Engine().NewQuery()
+		hasDefaultQuery = true
+	}
+
 	if connectionMigration, ok := migration.(contractsschema.Connection); ok {
 		r.schema.SetConnection(connectionMigration.Connection())
 	}
 
-	defer func() {
-		// reset the connection and query to default, to avoid err and panic
-		r.schema.Orm().SetQuery(defaultQuery)
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
 		r.schema.SetConnection(defaultConnection)
-	}()
+		if hasOrmEngine {
+			if accessor, ok := r.schema.(schemaOrmEngineAccessor); ok {
+				accessor.SetOrmEngine(defaultOrmEngine)
+			}
+		}
+		if hasDefaultQuery {
+			if schemaOrm := r.schema.Orm(); schemaOrm != nil && schemaOrm.Engine() != nil {
+				schemaOrm.SetQuery(defaultQuery)
+			}
+		}
+	}
+	defer restore()
 
-	if err := r.schema.Orm().Engine().Transaction(func(tx orm.EngineQuery) error {
-		r.schema.Orm().SetQuery(tx)
+	if runner, ok := r.schema.(schemaMigrationRunner); ok {
+		if err := runner.RunMigration(fn); err != nil {
+			return err
+		}
+	} else if schemaOrm := r.schema.Orm(); schemaOrm != nil && schemaOrm.Engine() != nil {
+		if err := schemaOrm.Engine().Transaction(func(tx orm.EngineQuery) error {
+			if currentOrm := r.schema.Orm(); currentOrm != nil {
+				currentOrm.SetQuery(tx)
+			}
 
-		return migration.Down()
-	}); err != nil {
-		return err
+			return fn()
+		}); err != nil {
+			return err
+		}
+	} else {
+		if err := fn(); err != nil {
+			return err
+		}
 	}
 
-	// repository.Log should be called in the default connection.
-	// The code below can't be set in the transaction, because the connection will conflict.
-	r.schema.Orm().SetQuery(defaultQuery)
-	r.schema.SetConnection(defaultConnection)
+	restore()
+
+	return nil
+}
+
+func (r *Migrator) runDown(migration contractsschema.Migration) error {
+	if err := r.executeMigration(migration, migration.Down); err != nil {
+		return err
+	}
 
 	return r.repository.Delete(migration.Signature())
 }
 
 func (r *Migrator) runUp(migration contractsschema.Migration, batch int) error {
-	defaultConnection := r.schema.GetConnection()
-	defaultQuery := r.schema.Orm().Engine().NewQuery()
-	if connectionMigration, ok := migration.(contractsschema.Connection); ok {
-		r.schema.SetConnection(connectionMigration.Connection())
-	}
-
-	defer func() {
-		// reset the connection and query to default, to avoid err and panic
-		r.schema.Orm().SetQuery(defaultQuery)
-		r.schema.SetConnection(defaultConnection)
-	}()
-
-	if err := r.schema.Orm().Engine().Transaction(func(tx orm.EngineQuery) error {
-		r.schema.Orm().SetQuery(tx)
-
-		return migration.Up()
-	}); err != nil {
+	if err := r.executeMigration(migration, migration.Up); err != nil {
 		return err
 	}
-
-	// repository.Log should be called in the default connection.
-	// The code below can't be set in the transaction, because the connection will conflict.
-	r.schema.Orm().SetQuery(defaultQuery)
-	r.schema.SetConnection(defaultConnection)
 
 	return r.repository.Log(migration.Signature(), batch)
 }

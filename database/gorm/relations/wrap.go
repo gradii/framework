@@ -345,6 +345,11 @@ type Builder interface {
 	// WriteSession is the fresh session a relation write persists through, keeping the caller's
 	// event suppression — relationWriteSession(), what the Save / Create shells spawn.
 	WriteSession() contractsorm.EngineQuery
+	// ParentWriteSession returns a clean write session bound to the parent model's connection and
+	// active transaction.
+	ParentWriteSession(parent ...any) contractsorm.EngineQuery
+	// BindParentSession binds an active parent transaction onto a relation write Builder.
+	BindParentSession(parentTx Builder) Builder
 	// WithSavepoint runs scope directly outside a transaction and inside a savepoint within one —
 	// W8, withSavepointIfNeeded, Eloquent's Builder::withSavepointIfNeeded.
 	WithSavepoint(scope func() error) error

@@ -44,6 +44,7 @@ func (f *schemaField) bindValue(value any) any {
 			value = copy.Interface()
 		}
 	}
+	value = normalizeBinaryKeyValue(value)
 	if !f.jsonColumn {
 		return value
 	}

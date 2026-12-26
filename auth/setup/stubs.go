@@ -80,10 +80,9 @@ func (s Stubs) GateFacade(pkg string) string {
 
 import (
 	"github.com/gradii/framework/contracts/auth/access"
-	"github.com/gradii/framework/contracts/http"
 )
 
-func Gate(ctx ...http.Context) access.Gate {
+func Gate() access.Gate {
 	return App().MakeGate()
 }
 `

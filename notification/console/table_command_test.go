@@ -11,6 +11,7 @@ import (
 	"github.com/gradii/framework/contracts/console/command"
 	"github.com/gradii/framework/errors"
 	mocksconsole "github.com/gradii/framework/mocks/console"
+	"github.com/gradii/framework/support"
 )
 
 func TestNotificationsTableCommand_Metadata(t *testing.T) {
@@ -102,4 +103,24 @@ func TestMigrationStub_ContainsExpectedSchema(t *testing.T) {
 	assert.Contains(t, stub, `table.String("notifiable_type")`)
 	assert.Contains(t, stub, `table.Index("notifiable_type", "notifiable_id")`)
 	assert.Contains(t, stub, `facades.Schema().DropIfExists("notifications")`)
+}
+
+func TestMigrationStub_UsesDynamicPackagesPaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	assert.NoError(t, os.MkdirAll("bootstrap", 0o755))
+	assert.NoError(t, os.WriteFile("bootstrap/app.go", []byte("package bootstrap\n\nvar App = foundation.Setup().Create()\n"), 0o644))
+
+	origPaths := support.Config.Paths
+	t.Cleanup(func() {
+		support.Config.Paths = origPaths
+	})
+	support.Config.Paths.Facades = "internal/myfacades"
+	support.Config.Paths.Migrations = "db/custom_migrations"
+
+	stub := migrationStub("20260101000000")
+	assert.Contains(t, stub, "package custom_migrations")
+	assert.Contains(t, stub, `/internal/myfacades"`)
+	assert.Contains(t, stub, `myfacades.Schema().HasTable("notifications")`)
+	assert.Contains(t, stub, `myfacades.Schema().Create("notifications"`)
+	assert.Contains(t, stub, `myfacades.Schema().DropIfExists("notifications")`)
 }

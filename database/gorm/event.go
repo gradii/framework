@@ -94,12 +94,12 @@ func (e *Event) IsDirty(columns ...string) bool {
 // transaction as the query that raised the event, so anything the handler writes joins that
 // transaction rather than running beside it.
 func (e *Event) Tx() *orm.Tx {
-	return orm.NewTx(e.query.fresh())
+	return orm.NewTx(e.query.NewSessionQuery())
 }
 
 // EngineQuery returns a fresh engine query for the handler to build on.
 func (e *Event) EngineQuery() orm.EngineQuery {
-	return e.query.fresh()
+	return e.query.NewSessionQuery()
 }
 
 func (e *Event) SetAttribute(key string, value any) {

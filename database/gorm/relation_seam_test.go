@@ -182,18 +182,24 @@ func TestSeam_Ident_IsIdent(t *testing.T) {
 func TestSeam_NewQueryAndWriteSession_SessionSemantics(t *testing.T) {
 	q := newRelQueryWith(t, &relUser{})
 	q.withoutEvents = true
+	q.withoutTimestamps = 1
+	q.withoutTouch = true
 
 	fresh, ok := q.NewQuery().(*OrmBuilder)
 	require.True(t, ok)
 	assert.NotSame(t, q, fresh)
-	assert.Nil(t, fresh.model, "fresh carries no state of its own")
-	assert.False(t, fresh.withoutEvents, "fresh drops the quiet flag — the plain fresh() the associate / createOrFirst persists through")
+	assert.Nil(t, fresh.model, "fresh carries no model state of its own")
+	assert.True(t, fresh.withoutEvents, "NewQuery preserves session-level withoutEvents")
+	assert.Equal(t, 1, fresh.withoutTimestamps, "NewQuery preserves session-level withoutTimestamps")
+	assert.True(t, fresh.withoutTouch, "NewQuery preserves session-level withoutTouch")
 
 	session, ok := q.WriteSession().(*OrmBuilder)
 	require.True(t, ok)
 	assert.NotSame(t, q, session)
 	assert.Nil(t, session.model)
 	assert.True(t, session.withoutEvents, "the write session keeps the caller's event suppression")
+	assert.Equal(t, 1, session.withoutTimestamps)
+	assert.True(t, session.withoutTouch)
 
 	legacy := q.relationWriteSession()
 	assert.Equal(t, legacy.withoutEvents, session.withoutEvents)

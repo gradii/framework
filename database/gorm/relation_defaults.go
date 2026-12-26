@@ -151,7 +151,7 @@ func (r *OrmBuilder) newDefaultRelatedInstance(desc *relationDescriptor, parent 
 	case relKindBelongsTo:
 		// BelongsTo::newRelatedInstanceFor: $this->related->newInstance() — a plain instance.
 		return newRelatedInstance(desc.RelatedModel, desc, nil)
-	case relKindHasOne:
+	case relKindHasOne, relKindHasMany:
 		// HasOne::newRelatedInstanceFor: the fresh instance with the foreign key set from the
 		// parent's local key, plus the inverse relation when one is in effect — the live state,
 		// cleared by WithoutChaperone (newRelatedInstanceFor applies it to the default instance
@@ -167,7 +167,7 @@ func (r *OrmBuilder) newDefaultRelatedInstance(desc *relationDescriptor, parent 
 			return reflect.Value{}, err
 		}
 		return instance, nil
-	case relKindMorphOne:
+	case relKindMorphOne, relKindMorphMany:
 		// MorphOne::newRelatedInstanceFor: the fresh instance with the polymorphic id column set
 		// from the parent's local key and the type column set to the relation's morph value, plus
 		// the inverse relation when one is in effect (the live state, cleared by WithoutChaperone).
@@ -187,7 +187,7 @@ func (r *OrmBuilder) newDefaultRelatedInstance(desc *relationDescriptor, parent 
 		return instance, nil
 	case relKindMorphTo:
 		return r.newMorphToDefaultInstance(desc, parent, parentModel)
-	case relKindHasOneThrough:
+	case relKindHasOneThrough, relKindHasManyThrough:
 		// HasOneThrough::newRelatedInstanceFor: $this->related->newInstance() — a plain instance.
 		return newRelatedInstance(desc.RelatedModel, desc, nil)
 	default:

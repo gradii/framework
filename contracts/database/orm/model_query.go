@@ -121,14 +121,46 @@ func Rel[R any](fn func(Query[R]) Query[R]) RelationCallback {
 	if fn == nil {
 		return nil
 	}
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return func(_ EngineQuery) EngineQuery {
+			return newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))
+		}
+	}
 
 	return func(q EngineQuery) EngineQuery {
 		return fn(FromQuery[R](q)).Unwrap()
 	}
 }
 
+// MorphRel adapts a strongly-typed (Query[R], morphType) callback into a MorphRelationCallback
+// so it can be passed to HasMorph, WhereHasMorph, DoesntHaveMorph, and their Or* variants.
+func MorphRel[R any](fn func(Query[R], string) Query[R]) MorphRelationCallback {
+	if fn == nil {
+		return nil
+	}
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return func(_ EngineQuery, _ string) EngineQuery {
+			return newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))
+		}
+	}
+
+	return func(q EngineQuery, morphType string) EngineQuery {
+		return fn(FromQuery[R](q), morphType).Unwrap()
+	}
+}
+
 // CountOf constructs a RelationCount entry using a strongly-typed Query[R] scope callback for WithCount.
 func CountOf[R any](name, alias string, fn func(Query[R]) Query[R]) RelationCount {
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return RelationCount{
+			Name:  name,
+			Alias: alias,
+			Callback: func(_ EngineQuery) EngineQuery {
+				return newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))
+			},
+		}
+	}
+
 	return RelationCount{
 		Name:     name,
 		Alias:    alias,
@@ -248,17 +280,29 @@ func (q Query[T]) boundQuery() EngineQuery {
 
 type dynamicModelQuery interface {
 	initSubquery(inner EngineQuery, targetBind bool)
+	modelElemType() reflect.Type
 	Unwrap() EngineQuery
 }
 
-var dynamicModelQueryType = reflect.TypeFor[dynamicModelQuery]()
+var (
+	dynamicModelQueryType = reflect.TypeFor[dynamicModelQuery]()
+	stringType            = reflect.TypeFor[string]()
+)
 
-func (q *Query[T]) initSubquery(inner EngineQuery, targetBind bool) {
-	if gm, ok := inner.(interface{ GetModel() any }); ok && gm.GetModel() == nil {
-		*q = FromQuery[T](inner)
-		return
-	}
-	*q = Query[T]{query: inner, targetBind: targetBind}
+func (q *Query[T]) initSubquery(inner EngineQuery, _ bool) {
+	*q = FromQuery[T](inner)
+}
+
+func (*Query[T]) modelElemType() reflect.Type {
+	return reflect.TypeFor[T]()
+}
+
+func isModelQueryType(t reflect.Type) bool {
+	return t.Kind() == reflect.Struct && reflect.PointerTo(t).Implements(dynamicModelQueryType)
+}
+
+func modelQueryElemType(t reflect.Type) reflect.Type {
+	return reflect.Zero(reflect.PointerTo(t)).Interface().(dynamicModelQuery).modelElemType()
 }
 
 func adaptModelWhereArg[T any](value any, targetBind bool) any {
@@ -313,12 +357,15 @@ func adaptModelWhereValue[T any](value any, targetBind bool) (any, bool) {
 		if v == nil {
 			return (func(EngineQuery))(nil), true
 		}
-		return func(inner EngineQuery) {
+		return func(inner EngineQuery) EngineQuery {
 			if gm, ok := inner.(interface{ GetModel() any }); ok && gm.GetModel() == nil {
-				v(FromQuery[T](inner))
-				return
+				sub := FromQuery[T](inner)
+				v(sub)
+				return sub.Unwrap()
 			}
-			v(Query[T]{query: inner, targetBind: targetBind})
+			sub := Query[T]{query: inner, targetBind: targetBind}
+			v(sub)
+			return sub.rawQuery()
 		}, true
 	case []any:
 		return adaptModelWhereSlice[T](v, targetBind)
@@ -363,7 +410,7 @@ func adaptModelWhereValue[T any](value any, targetBind bool) (any, bool) {
 			rv := reflect.ValueOf(value)
 			if rv.Kind() == reflect.Func {
 				rt := rv.Type()
-				if rt.NumIn() == 1 && reflect.PointerTo(rt.In(0)).Implements(dynamicModelQueryType) {
+				if rt.NumIn() == 1 && isModelQueryType(rt.In(0)) {
 					switch rt.NumOut() {
 					case 1:
 						if rt.Out(0) == rt.In(0) {
@@ -371,6 +418,11 @@ func adaptModelWhereValue[T any](value any, targetBind bool) (any, bool) {
 								return (func(EngineQuery) EngineQuery)(nil), true
 							}
 							inType := rt.In(0)
+							if elemType := modelQueryElemType(inType); elemType.Kind() != reflect.Struct {
+								return func(_ EngineQuery) EngineQuery {
+									return newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(elemType.String()))
+								}, true
+							}
 							return func(inner EngineQuery) EngineQuery {
 								ptr := reflect.New(inType)
 								ptr.Interface().(dynamicModelQuery).initSubquery(inner, targetBind)
@@ -383,13 +435,242 @@ func adaptModelWhereValue[T any](value any, targetBind bool) (any, bool) {
 							return (func(EngineQuery))(nil), true
 						}
 						inType := rt.In(0)
-						return func(inner EngineQuery) {
+						if elemType := modelQueryElemType(inType); elemType.Kind() != reflect.Struct {
+							return func(_ EngineQuery) EngineQuery {
+								return newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(elemType.String()))
+							}, true
+						}
+						return func(inner EngineQuery) EngineQuery {
 							ptr := reflect.New(inType)
 							ptr.Interface().(dynamicModelQuery).initSubquery(inner, targetBind)
 							rv.Call([]reflect.Value{ptr.Elem()})
+							return ptr.Elem().Interface().(interface{ Unwrap() EngineQuery }).Unwrap()
 						}, true
 					}
 				}
+			}
+		}
+		return value, false
+	}
+}
+
+func adaptWhereRelationColumn(column any) any {
+	adapted, changed := adaptRelationValue(column)
+	if changed && adapted == nil && column != nil {
+		return (RelationCallback)(nil)
+	}
+	return adapted
+}
+
+func adaptRelationArgs(args []any) []any {
+	if len(args) == 0 {
+		return args
+	}
+	adapted, changed := adaptRelationSlice(args)
+	if !changed {
+		return args
+	}
+	return adapted
+}
+
+func adaptRelationMap(relations map[string]any) map[string]any {
+	if len(relations) == 0 {
+		return relations
+	}
+	adapted, changed := adaptRelationStringMap(relations)
+	if !changed {
+		return relations
+	}
+	return adapted
+}
+
+func adaptRelationSlice(items []any) ([]any, bool) {
+	var cloned []any
+	for i, elem := range items {
+		adaptedElem, elemChanged := adaptRelationValue(elem)
+		if elemChanged {
+			if cloned == nil {
+				cloned = make([]any, len(items))
+				copy(cloned, items[:i])
+			}
+			cloned[i] = adaptedElem
+		} else if cloned != nil {
+			cloned[i] = elem
+		}
+	}
+	if cloned != nil {
+		return cloned, true
+	}
+	return items, false
+}
+
+func adaptRelationStringMap(items map[string]any) (map[string]any, bool) {
+	var cloned map[string]any
+	for k, elem := range items {
+		adaptedElem, elemChanged := adaptRelationValue(elem)
+		if elemChanged {
+			if cloned == nil {
+				cloned = make(map[string]any, len(items))
+				for origK, origV := range items {
+					cloned[origK] = origV
+				}
+			}
+			cloned[k] = adaptedElem
+		}
+	}
+	if cloned != nil {
+		return cloned, true
+	}
+	return items, false
+}
+
+func isTypedRelationFuncType(rt reflect.Type) bool {
+	if rt.Kind() != reflect.Func || rt.NumIn() != 1 || !isModelQueryType(rt.In(0)) {
+		return false
+	}
+	return rt.NumOut() == 0 || (rt.NumOut() == 1 && rt.Out(0) == rt.In(0))
+}
+
+func adaptTypedRelationFunc(rv reflect.Value) (RelationCallback, bool) {
+	rt := rv.Type()
+	if !isTypedRelationFuncType(rt) {
+		return nil, false
+	}
+	if rv.IsNil() {
+		return nil, true
+	}
+	inType := rt.In(0)
+	if elemType := modelQueryElemType(inType); elemType.Kind() != reflect.Struct {
+		return func(_ EngineQuery) EngineQuery {
+			return newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(elemType.String()))
+		}, true
+	}
+	if rt.NumOut() == 1 {
+		return func(inner EngineQuery) EngineQuery {
+			ptr := reflect.New(inType)
+			ptr.Interface().(dynamicModelQuery).initSubquery(inner, false)
+			out := rv.Call([]reflect.Value{ptr.Elem()})[0]
+			return out.Interface().(interface{ Unwrap() EngineQuery }).Unwrap()
+		}, true
+	}
+	return func(inner EngineQuery) EngineQuery {
+		ptr := reflect.New(inType)
+		ptr.Interface().(dynamicModelQuery).initSubquery(inner, false)
+		rv.Call([]reflect.Value{ptr.Elem()})
+		return ptr.Elem().Interface().(interface{ Unwrap() EngineQuery }).Unwrap()
+	}, true
+}
+
+func adaptTypedMorphRelationFunc(rv reflect.Value) (MorphRelationCallback, bool) {
+	rt := rv.Type()
+	if rt.Kind() != reflect.Func || rt.NumIn() != 2 || !isModelQueryType(rt.In(0)) || rt.In(1) != stringType {
+		return nil, false
+	}
+	if rt.NumOut() != 0 && (rt.NumOut() != 1 || rt.Out(0) != rt.In(0)) {
+		return nil, false
+	}
+	if rv.IsNil() {
+		return nil, true
+	}
+	inType := rt.In(0)
+	if elemType := modelQueryElemType(inType); elemType.Kind() != reflect.Struct {
+		return func(_ EngineQuery, _ string) EngineQuery {
+			return newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(elemType.String()))
+		}, true
+	}
+	if rt.NumOut() == 1 {
+		return func(inner EngineQuery, morphType string) EngineQuery {
+			ptr := reflect.New(inType)
+			ptr.Interface().(dynamicModelQuery).initSubquery(inner, false)
+			out := rv.Call([]reflect.Value{ptr.Elem(), reflect.ValueOf(morphType)})[0]
+			return out.Interface().(interface{ Unwrap() EngineQuery }).Unwrap()
+		}, true
+	}
+	return func(inner EngineQuery, morphType string) EngineQuery {
+		ptr := reflect.New(inType)
+		ptr.Interface().(dynamicModelQuery).initSubquery(inner, false)
+		rv.Call([]reflect.Value{ptr.Elem(), reflect.ValueOf(morphType)})
+		return ptr.Elem().Interface().(interface{ Unwrap() EngineQuery }).Unwrap()
+	}, true
+}
+
+func adaptRelationValue(value any) (any, bool) {
+	switch v := value.(type) {
+	case nil, string, int, int64, bool, []string,
+		RelationCallback, MorphRelationCallback,
+		func(EngineQuery) EngineQuery, func(EngineQuery, string) EngineQuery,
+		RelationCount, []RelationCount,
+		map[string]RelationCallback, map[string]func(EngineQuery) EngineQuery, map[string][]string:
+		return value, false
+	case []any:
+		return adaptRelationSlice(v)
+	case [][]any:
+		var cloned [][]any
+		for i, row := range v {
+			adaptedRow, rowChanged := adaptRelationSlice(row)
+			if rowChanged {
+				if cloned == nil {
+					cloned = make([][]any, len(v))
+					copy(cloned, v[:i])
+				}
+				cloned[i] = adaptedRow
+			} else if cloned != nil {
+				cloned[i] = row
+			}
+		}
+		if cloned != nil {
+			return cloned, true
+		}
+		return v, false
+	case map[string]any:
+		return adaptRelationStringMap(v)
+	case map[string][]any:
+		var cloned map[string][]any
+		for k, elem := range v {
+			adaptedElem, elemChanged := adaptRelationSlice(elem)
+			if elemChanged {
+				if cloned == nil {
+					cloned = make(map[string][]any, len(v))
+					for origK, origV := range v {
+						cloned[origK] = origV
+					}
+				}
+				cloned[k] = adaptedElem
+			}
+		}
+		if cloned != nil {
+			return cloned, true
+		}
+		return v, false
+	default:
+		rv := reflect.ValueOf(value)
+		switch rv.Kind() {
+		case reflect.Func:
+			if cb, ok := adaptTypedRelationFunc(rv); ok {
+				if cb == nil {
+					return nil, true
+				}
+				return cb, true
+			}
+			if mcb, ok := adaptTypedMorphRelationFunc(rv); ok {
+				if mcb == nil {
+					return nil, true
+				}
+				return mcb, true
+			}
+		case reflect.Map:
+			rt := rv.Type()
+			if rt.Key().Kind() == reflect.String && isTypedRelationFuncType(rt.Elem()) {
+				if rv.IsNil() {
+					return (map[string]RelationCallback)(nil), true
+				}
+				out := make(map[string]RelationCallback, rv.Len())
+				iter := rv.MapRange()
+				for iter.Next() {
+					cb, _ := adaptTypedRelationFunc(iter.Value())
+					out[iter.Key().String()] = cb
+				}
+				return out, true
 			}
 		}
 		return value, false
@@ -1047,35 +1328,35 @@ func (q Query[T]) RelatedTo[R any](parent any, name string) ModelRelationQuery[R
 }
 
 func (q Query[T]) Load(model *T, relation string, args ...any) error {
-	return q.rawQuery().Load(model, relation, args...)
+	return q.rawQuery().Load(model, relation, adaptRelationArgs(args)...)
 }
 
 func (q Query[T]) LoadMany(models *[]T, relation string, args ...any) error {
-	return q.rawQuery().Load(models, relation, args...)
+	return q.rawQuery().Load(models, relation, adaptRelationArgs(args)...)
 }
 
 func (q Query[T]) LoadMissing(model *T, relation string, args ...any) error {
-	return q.rawQuery().LoadMissing(model, relation, args...)
+	return q.rawQuery().LoadMissing(model, relation, adaptRelationArgs(args)...)
 }
 
 func (q Query[T]) LoadMissingMany(models *[]T, relation string, args ...any) error {
-	return q.rawQuery().LoadMissing(models, relation, args...)
+	return q.rawQuery().LoadMissing(models, relation, adaptRelationArgs(args)...)
 }
 
 func (q Query[T]) LoadMorph(model *T, relation string, relations map[string]any) error {
-	return q.rawQuery().LoadMorph(model, relation, relations)
+	return q.rawQuery().LoadMorph(model, relation, adaptRelationMap(relations))
 }
 
 func (q Query[T]) LoadMorphMany(models *[]T, relation string, relations map[string]any) error {
-	return q.rawQuery().LoadMorph(models, relation, relations)
+	return q.rawQuery().LoadMorph(models, relation, adaptRelationMap(relations))
 }
 
 func (q Query[T]) LoadMorphCount(model *T, relation string, relations map[string]any) error {
-	return q.rawQuery().LoadMorphCount(model, relation, relations)
+	return q.rawQuery().LoadMorphCount(model, relation, adaptRelationMap(relations))
 }
 
 func (q Query[T]) LoadMorphCountMany(models *[]T, relation string, relations map[string]any) error {
-	return q.rawQuery().LoadMorphCount(models, relation, relations)
+	return q.rawQuery().LoadMorphCount(models, relation, adaptRelationMap(relations))
 }
 
 // --- Fluent Query Builder Clauses ---------------------------------------------------------------
@@ -1269,7 +1550,7 @@ func (q Query[T]) Having(query any, args ...any) Query[T] {
 }
 
 func (q Query[T]) Join(query string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().Join(query, args...))
+	return q.withQuery(q.rawQuery().Join(query, adaptModelWhereArgs[T](args, q.targetBind)...))
 }
 
 func (q Query[T]) OrderBy(column string, direction ...string) Query[T] {
@@ -1476,7 +1757,7 @@ func (q Query[T]) When(condition bool, callback func(Query[T]) Query[T], falseCa
 // --- Eager Loading & Relationship Existence Chainers (Including Go 1.27 Generic Methods) --------
 
 func (q Query[T]) With(args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().With(args...))
+	return q.withQuery(q.rawQuery().With(adaptRelationArgs(args)...))
 }
 
 // WithRel eager-loads relation using an optional strongly-typed Query[R] constraint callback,
@@ -1493,7 +1774,7 @@ func (q Query[T]) WithRel[R any](relation string, fn ...func(Query[R]) Query[R])
 }
 
 func (q Query[T]) WithOnly(args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WithOnly(args...))
+	return q.withQuery(q.rawQuery().WithOnly(adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) Without(relations ...string) Query[T] {
@@ -1501,27 +1782,30 @@ func (q Query[T]) Without(relations ...string) Query[T] {
 }
 
 func (q Query[T]) Has(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().Has(relation, args...))
+	return q.withQuery(q.rawQuery().Has(relation, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrHas(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrHas(relation, args...))
+	return q.withQuery(q.rawQuery().OrHas(relation, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) DoesntHave(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().DoesntHave(relation, args...))
+	return q.withQuery(q.rawQuery().DoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrDoesntHave(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrDoesntHave(relation, args...))
+	return q.withQuery(q.rawQuery().OrDoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) WhereHas(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WhereHas(relation, args...))
+	return q.withQuery(q.rawQuery().WhereHas(relation, adaptRelationArgs(args)...))
 }
 
 // WhereHasRel constrains the query by relation existence with a strongly-typed Query[R] callback.
 func (q Query[T]) WhereHasRel[R any](relation string, fn func(Query[R]) Query[R], operatorAndCount ...any) Query[T] {
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return Query[T]{query: newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))}
+	}
 	args := make([]any, 0, 1+len(operatorAndCount))
 	args = append(args, Rel[R](fn))
 	args = append(args, operatorAndCount...)
@@ -1530,11 +1814,14 @@ func (q Query[T]) WhereHasRel[R any](relation string, fn func(Query[R]) Query[R]
 }
 
 func (q Query[T]) OrWhereHas(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrWhereHas(relation, args...))
+	return q.withQuery(q.rawQuery().OrWhereHas(relation, adaptRelationArgs(args)...))
 }
 
 // OrWhereHasRel is WhereHasRel with an "or" conjunction.
 func (q Query[T]) OrWhereHasRel[R any](relation string, fn func(Query[R]) Query[R], operatorAndCount ...any) Query[T] {
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return Query[T]{query: newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))}
+	}
 	args := make([]any, 0, 1+len(operatorAndCount))
 	args = append(args, Rel[R](fn))
 	args = append(args, operatorAndCount...)
@@ -1543,11 +1830,14 @@ func (q Query[T]) OrWhereHasRel[R any](relation string, fn func(Query[R]) Query[
 }
 
 func (q Query[T]) WhereDoesntHave(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WhereDoesntHave(relation, args...))
+	return q.withQuery(q.rawQuery().WhereDoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 // WhereDoesntHaveRel constrains the query by relation absence with an optional strongly-typed Query[R] callback.
 func (q Query[T]) WhereDoesntHaveRel[R any](relation string, fn ...func(Query[R]) Query[R]) Query[T] {
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return Query[T]{query: newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))}
+	}
 	if len(fn) == 0 || fn[0] == nil {
 		return q.WhereDoesntHave(relation)
 	}
@@ -1556,11 +1846,14 @@ func (q Query[T]) WhereDoesntHaveRel[R any](relation string, fn ...func(Query[R]
 }
 
 func (q Query[T]) OrWhereDoesntHave(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrWhereDoesntHave(relation, args...))
+	return q.withQuery(q.rawQuery().OrWhereDoesntHave(relation, adaptRelationArgs(args)...))
 }
 
 // OrWhereDoesntHaveRel is WhereDoesntHaveRel with an "or" conjunction.
 func (q Query[T]) OrWhereDoesntHaveRel[R any](relation string, fn ...func(Query[R]) Query[R]) Query[T] {
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return Query[T]{query: newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))}
+	}
 	if len(fn) == 0 || fn[0] == nil {
 		return q.OrWhereDoesntHave(relation)
 	}
@@ -1569,88 +1862,98 @@ func (q Query[T]) OrWhereDoesntHaveRel[R any](relation string, fn ...func(Query[
 }
 
 func (q Query[T]) HasMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().HasMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().HasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrHasMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrHasMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().OrHasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) DoesntHaveMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().DoesntHaveMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().DoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrDoesntHaveMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrDoesntHaveMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().OrDoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) WhereHasMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WhereHasMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().WhereHasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrWhereHasMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrWhereHasMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().OrWhereHasMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) WhereDoesntHaveMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WhereDoesntHaveMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().WhereDoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrWhereDoesntHaveMorph(relation string, types []any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrWhereDoesntHaveMorph(relation, types, args...))
+	return q.withQuery(q.rawQuery().OrWhereDoesntHaveMorph(relation, types, adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) WithAggregate(relation string, column any, fn string, args ...any) Query[T] {
+	adapted := adaptRelationArgs(args)
 	if q.targetBind {
-		return Query[T]{query: q.boundQuery().WithAggregate(relation, column, fn, args...), targetBind: false}
+		return Query[T]{query: q.boundQuery().WithAggregate(relation, column, fn, adapted...), targetBind: false}
 	}
 
-	return q.withQuery(q.rawQuery().WithAggregate(relation, column, fn, args...))
+	return q.withQuery(q.rawQuery().WithAggregate(relation, column, fn, adapted...))
 }
 
 func (q Query[T]) WithCount(relations ...any) Query[T] {
+	adapted := adaptRelationArgs(relations)
 	if q.targetBind {
-		return Query[T]{query: q.boundQuery().WithCount(relations...), targetBind: false}
+		return Query[T]{query: q.boundQuery().WithCount(adapted...), targetBind: false}
 	}
 
-	return q.withQuery(q.rawQuery().WithCount(relations...))
+	return q.withQuery(q.rawQuery().WithCount(adapted...))
 }
 
 // WithCountRel adds a scoped/aliased relationship count subquery using a strongly-typed Query[R] callback.
 func (q Query[T]) WithCountRel[R any](name, alias string, fn func(Query[R]) Query[R]) Query[T] {
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return Query[T]{query: newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))}
+	}
+
 	return q.WithCount(CountOf[R](name, alias, fn))
 }
 
 func (q Query[T]) WithMax(relation string, column any, args ...any) Query[T] {
+	adapted := adaptRelationArgs(args)
 	if q.targetBind {
-		return Query[T]{query: q.boundQuery().WithMax(relation, column, args...), targetBind: false}
+		return Query[T]{query: q.boundQuery().WithMax(relation, column, adapted...), targetBind: false}
 	}
 
-	return q.withQuery(q.rawQuery().WithMax(relation, column, args...))
+	return q.withQuery(q.rawQuery().WithMax(relation, column, adapted...))
 }
 
 func (q Query[T]) WithMin(relation string, column any, args ...any) Query[T] {
+	adapted := adaptRelationArgs(args)
 	if q.targetBind {
-		return Query[T]{query: q.boundQuery().WithMin(relation, column, args...), targetBind: false}
+		return Query[T]{query: q.boundQuery().WithMin(relation, column, adapted...), targetBind: false}
 	}
 
-	return q.withQuery(q.rawQuery().WithMin(relation, column, args...))
+	return q.withQuery(q.rawQuery().WithMin(relation, column, adapted...))
 }
 
 func (q Query[T]) WithSum(relation string, column any, args ...any) Query[T] {
+	adapted := adaptRelationArgs(args)
 	if q.targetBind {
-		return Query[T]{query: q.boundQuery().WithSum(relation, column, args...), targetBind: false}
+		return Query[T]{query: q.boundQuery().WithSum(relation, column, adapted...), targetBind: false}
 	}
 
-	return q.withQuery(q.rawQuery().WithSum(relation, column, args...))
+	return q.withQuery(q.rawQuery().WithSum(relation, column, adapted...))
 }
 
 func (q Query[T]) WithAvg(relation string, column any, args ...any) Query[T] {
+	adapted := adaptRelationArgs(args)
 	if q.targetBind {
-		return Query[T]{query: q.boundQuery().WithAvg(relation, column, args...), targetBind: false}
+		return Query[T]{query: q.boundQuery().WithAvg(relation, column, adapted...), targetBind: false}
 	}
 
-	return q.withQuery(q.rawQuery().WithAvg(relation, column, args...))
+	return q.withQuery(q.rawQuery().WithAvg(relation, column, adapted...))
 }
 
 func (q Query[T]) WithExists(relations ...string) Query[T] {
@@ -1662,27 +1965,30 @@ func (q Query[T]) WithExists(relations ...string) Query[T] {
 }
 
 func (q Query[T]) WhereRelation(relation string, column any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WhereRelation(relation, column, args...))
+	return q.withQuery(q.rawQuery().WhereRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrWhereRelation(relation string, column any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrWhereRelation(relation, column, args...))
+	return q.withQuery(q.rawQuery().OrWhereRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) WhereDoesntHaveRelation(relation string, column any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WhereDoesntHaveRelation(relation, column, args...))
+	return q.withQuery(q.rawQuery().WhereDoesntHaveRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) OrWhereDoesntHaveRelation(relation string, column any, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().OrWhereDoesntHaveRelation(relation, column, args...))
+	return q.withQuery(q.rawQuery().OrWhereDoesntHaveRelation(relation, adaptWhereRelationColumn(column), adaptRelationArgs(args)...))
 }
 
 func (q Query[T]) WithWhereHas(relation string, args ...any) Query[T] {
-	return q.withQuery(q.rawQuery().WithWhereHas(relation, args...))
+	return q.withQuery(q.rawQuery().WithWhereHas(relation, adaptRelationArgs(args)...))
 }
 
 // WithWhereHasRel constrains the query by relation existence and eager-loads the relation with the same Query[R] constraint.
 func (q Query[T]) WithWhereHasRel[R any](relation string, fn ...func(Query[R]) Query[R]) Query[T] {
+	if targetType := reflect.TypeFor[R](); targetType.Kind() != reflect.Struct {
+		return Query[T]{query: newErrEngineQuery(errors.OrmQueryTypeMustBeStruct.Args(targetType.String()))}
+	}
 	if len(fn) == 0 || fn[0] == nil {
 		return q.WithWhereHas(relation)
 	}

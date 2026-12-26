@@ -36,12 +36,12 @@ func (r *QueueRetryCommand) Extend() command.Extend {
 	return command.Extend{
 		Category: "queue",
 		Flags: []command.Flag{
-			&command.BoolFlag{
+			&command.StringFlag{
 				Name:    "connection",
 				Aliases: []string{"c"},
 				Usage:   "Retry all of the failed jobs for the specified connection",
 			},
-			&command.BoolFlag{
+			&command.StringFlag{
 				Name:    "queue",
 				Aliases: []string{"q"},
 				Usage:   "Retry all of the failed jobs for the specified queue",

@@ -328,4 +328,27 @@ func TestShowCommand(t *testing.T) {
 			assert.NoError(t, command.Handle(mockContext))
 		})
 	}
+
+	t.Run("does not mutate singleton r.schema when switching connection", func(t *testing.T) {
+		rootSchema := mocksschema.NewSchema(t)
+		otherSchema := mocksschema.NewSchema(t)
+		ctx := mocksconsole.NewContext(t)
+		ormEngine := mocksorm.NewEngine(t)
+
+		ctx.EXPECT().Argument(0).Return("").Once()
+		ctx.EXPECT().Option("database").Return("analytics").Once()
+		rootSchema.EXPECT().Connection("analytics").Return(otherSchema).Once()
+		otherSchema.EXPECT().Orm().Return(orm.Wrap(ormEngine)).Twice()
+		ormEngine.EXPECT().Config().Return(database.Config{
+			Database: "analytics_db",
+			Driver:   "postgres",
+		}).Once()
+		ormEngine.EXPECT().DB().Return(&sql.DB{}, nil).Once()
+		otherSchema.EXPECT().GetTables().Return(nil, assert.AnError).Once()
+		ctx.EXPECT().Error(assert.AnError.Error()).Once()
+
+		command := NewShowCommand(mocksconfig.NewConfig(t), rootSchema)
+		assert.NoError(t, command.Handle(ctx))
+		assert.Same(t, rootSchema, command.schema)
+	})
 }

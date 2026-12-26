@@ -31,7 +31,7 @@ func (r *OrmBuilder) NewPivotQuery(table string, connection string) (contractsor
 		}
 
 		var err error
-		query, _, err = BuildQuery(r.ctx, r.config, connection, r.log, r.modelToObserver, r.telemetryResolver)
+		query, _, err = BuildQuery(r.ctx, r.config, connection, r.log, r.observersSnapshot(), r.telemetryResolver)
 		if err != nil {
 			return nil, err
 		}

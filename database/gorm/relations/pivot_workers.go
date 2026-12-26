@@ -104,12 +104,20 @@ func KindName(k Kind) string {
 // inside a savepoint, the nesting rule Connection::transaction applies. The base call's error
 // rolls the transaction back and propagates. The session fn receives is the transaction's own
 // builder, which is why the OrFail entries re-dispatch the base shell on it.
-func RelationTransaction(b Builder, fn func(session Builder) error) error {
+func RelationTransaction(b Builder, fn func(session Builder) error, parent ...any) error {
 	if b.InTransaction() {
 		return b.WithSavepoint(func() error { return fn(b) })
 	}
 
-	tx, err := b.BeginTransaction()
+	parentBuilder, ok := BuilderOf(b.ParentWriteSession(parent...))
+	if !ok || parentBuilder == nil {
+		parentBuilder = b
+	}
+	if parentBuilder.InTransaction() {
+		return parentBuilder.WithSavepoint(func() error { return fn(b.BindParentSession(parentBuilder)) })
+	}
+
+	tx, err := parentBuilder.BeginTransaction()
 	if err != nil {
 		return err
 	}
@@ -120,7 +128,8 @@ func RelationTransaction(b Builder, fn func(session Builder) error) error {
 	if !ok {
 		return errors.OrmRelationTransactionNotSeam.Args(tx)
 	}
-	if err := fn(txBuilder); err != nil {
+	session := b.BindParentSession(txBuilder)
+	if err := fn(session); err != nil {
 		if rollbackErr := txBuilder.Rollback(); rollbackErr != nil {
 			return errors.Join(err, rollbackErr)
 		}
@@ -166,7 +175,7 @@ func AttachOrFail(b Builder, parent any, relation string, ids []any, recorded ..
 
 	return RelationTransaction(b, func(session Builder) error {
 		return session.AttachRelation(parent, relation, ids, recorded...)
-	})
+	}, parent)
 }
 
 // AttachWithPivot is Attach with per-row pivot column values. The rows follow the canonical
@@ -378,7 +387,7 @@ func DetachOrFail(b Builder, parent any, relation string, ids []any) (int64, err
 		affected, inner = session.DetachRelation(parent, relation, ids)
 
 		return inner
-	})
+	}, parent)
 	if err != nil {
 		return 0, err
 	}
@@ -439,7 +448,7 @@ func SyncOrFail(b Builder, parent any, relation string, ids []any, recorded ...P
 		out, inner = session.SyncRelation(parent, relation, ids, recorded...)
 
 		return inner
-	})
+	}, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +474,7 @@ func SyncWithoutDetachingOrFail(b Builder, parent any, relation string, ids []an
 		out, inner = session.SyncWithoutDetachingRelation(parent, relation, ids, recorded...)
 
 		return inner
-	})
+	}, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -490,7 +499,7 @@ func ToggleOrFail(b Builder, parent any, relation string, ids []any, recorded ..
 		out, inner = session.ToggleRelation(parent, relation, ids, recorded...)
 
 		return inner
-	})
+	}, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -710,7 +719,7 @@ func SyncWithPivotValuesOrFail(b Builder, parent any, relation string, ids []any
 		out, inner = session.SyncRelationWithPivotValues(parent, relation, ids, pivotValues, recorded...)
 
 		return inner
-	})
+	}, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -911,7 +920,7 @@ func UpdateExistingPivotOrFail(b Builder, parent any, relation string, id any, a
 		affected, inner = session.UpdateExistingPivotRelation(parent, relation, id, attrs)
 
 		return inner
-	})
+	}, parent)
 	if err != nil {
 		return 0, err
 	}

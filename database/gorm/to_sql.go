@@ -3,7 +3,6 @@ package gorm
 import (
 	"github.com/gradii/framework/contracts/log"
 	basedb "github.com/gradii/framework/database/db"
-	databaseorm "github.com/gradii/framework/database/orm"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/errors"
 )
@@ -34,7 +33,7 @@ func (r *ToSql) Count() string {
 
 	statement, bindings, err := query.compileAggregate("count", nil)
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) Create(value any) string {
@@ -42,18 +41,18 @@ func (r *ToSql) Create(value any) string {
 
 	records, err := query.insertRecords(value)
 	if err != nil {
-		return r.render("", nil, err)
+		return r.render(query, "", nil, err)
 	}
 
 	statement, bindings, err := query.compileInsertAll(records)
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) Delete(dests ...any) string {
 	dest, targetModel, err := normalizeDeleteDests(dests)
 	if err != nil {
-		return r.render("", nil, err)
+		return r.render(r.query, "", nil, err)
 	}
 
 	var (
@@ -68,28 +67,28 @@ func (r *ToSql) Delete(dests ...any) string {
 	}
 
 	if err := query.ensureDeleteWhere(origModel, dest, len(dests) > 0); err != nil {
-		return r.render("", nil, err)
+		return r.render(query, "", nil, err)
 	}
 
 	if column, ok := query.softDeleteColumn(); ok {
 		assignments, err := query.updateAssignments(map[string]any{column: query.softDeleteValue()})
 		if err != nil {
-			return r.render("", nil, err)
+			return r.render(query, "", nil, err)
 		}
 
 		statement, bindings, err := query.compileSoftDeleteUpdateWith(assignments, origModel, dest)
 
-		return r.render(statement, bindings, err)
+		return r.render(query, statement, bindings, err)
 	}
 
 	statement, bindings, err := query.compileDeleteWith(origModel, dest)
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) Find(dest any, conds ...any) string {
 	if err := filterFindConditions(conds...); err != nil {
-		return r.render("", nil, err)
+		return r.render(r.query, "", nil, err)
 	}
 
 	var query *OrmBuilder
@@ -106,7 +105,7 @@ func (r *ToSql) Find(dest any, conds ...any) string {
 
 	statement, bindings, err := query.compileSelect()
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) First(dest any) string {
@@ -116,13 +115,13 @@ func (r *ToSql) First(dest any) string {
 
 	statement, bindings, err := query.compileSelect()
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) ForceDelete(dests ...any) string {
 	dest, targetModel, err := normalizeDeleteDests(dests)
 	if err != nil {
-		return r.render("", nil, err)
+		return r.render(r.query, "", nil, err)
 	}
 
 	var (
@@ -137,17 +136,17 @@ func (r *ToSql) ForceDelete(dests ...any) string {
 	}
 
 	if err := query.err(); err != nil {
-		return r.render("", nil, err)
+		return r.render(query, "", nil, err)
 	}
 	if len(dests) > 0 {
 		if _, keys := query.modelKey(dest); len(keys) == 0 && !query.hasWhereConditions(query.query) {
-			return r.render("", nil, errors.OrmMissingWhereClause)
+			return r.render(query, "", nil, errors.OrmMissingWhereClause)
 		}
 	}
 
 	statement, bindings, err := query.compileForceDeleteWith(origModel, dest)
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 // Get looks a model up, which is the same statement Find reports without conditions.
@@ -162,29 +161,26 @@ func (r *ToSql) Pluck(column string, dest any) string {
 
 	statement, bindings, err := query.compileOnceWithColumns([]any{column})
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) Save(dest any) string {
 	origModel := r.query.model
-	if databaseorm.GetID(dest) == nil {
-		query := r.query.forTarget(dest)
-
+	query := r.query.forTarget(dest)
+	if !query.hasPrimaryKey(dest) {
 		records, err := query.insertRecords(dest)
 		if err != nil {
-			return r.render("", nil, err)
+			return r.render(query, "", nil, err)
 		}
 
 		statement, bindings, err := query.compileInsertAll(records)
 
-		return r.render(statement, bindings, err)
+		return r.render(query, statement, bindings, err)
 	}
-
-	query := r.query.forTarget(dest)
 
 	assignments, err := query.saveAssignments(dest)
 	if err != nil {
-		return r.render("", nil, err)
+		return r.render(query, "", nil, err)
 	}
 
 	if len(assignments) == 0 {
@@ -193,7 +189,7 @@ func (r *ToSql) Save(dest any) string {
 
 	statement, bindings, err := query.compileUpdateScoped(assignments, origModel, dest, true)
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) Sum(column string, dest any) string {
@@ -201,7 +197,7 @@ func (r *ToSql) Sum(column string, dest any) string {
 
 	statement, bindings, err := query.compileAggregate("sum", []any{column})
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 func (r *ToSql) Update(column any, value ...any) string {
@@ -211,7 +207,7 @@ func (r *ToSql) Update(column any, value ...any) string {
 
 	query := r.query.bindConnection()
 	if hasStringColumns(query.query.Selects()) && len(query.omit) > 0 {
-		return r.render("", nil, errors.OrmQuerySelectAndOmitsConflict)
+		return r.render(query, "", nil, errors.OrmQuerySelectAndOmitsConflict)
 	}
 
 	values := column
@@ -221,7 +217,7 @@ func (r *ToSql) Update(column any, value ...any) string {
 
 	assignments, err := query.updateAssignments(values)
 	if err != nil {
-		return r.render("", nil, err)
+		return r.render(query, "", nil, err)
 	}
 	if len(assignments) == 0 {
 		return ""
@@ -229,11 +225,11 @@ func (r *ToSql) Update(column any, value ...any) string {
 
 	statement, bindings, err := query.compileUpdateScoped(assignments, query.model, nil, false)
 
-	return r.render(statement, bindings, err)
+	return r.render(query, statement, bindings, err)
 }
 
 // render returns the statement in the form the caller asked for, or reports why it could not be built.
-func (r *ToSql) render(statement string, bindings []any, err error) string {
+func (r *ToSql) render(query *OrmBuilder, statement string, bindings []any, err error) string {
 	if err != nil {
 		if r.log != nil {
 			r.log.Errorf("failed to get sql: %v", err)
@@ -242,7 +238,12 @@ func (r *ToSql) render(statement string, bindings []any, err error) string {
 		return ""
 	}
 
-	statement = querybuilder.ReplacePlaceholdersForBindings(statement, r.query.dbConfig.Driver, len(bindings))
+	driver := r.query.dbConfig.Driver
+	if query != nil && query.dbConfig.Driver != "" {
+		driver = query.dbConfig.Driver
+	}
+
+	statement = querybuilder.ReplacePlaceholdersForBindings(statement, driver, len(bindings))
 	if r.raw {
 		return basedb.Explain(statement, bindings...)
 	}

@@ -389,6 +389,57 @@ func (r *OrmBuilder) newBuilder() (*querybuilder.Builder, error) {
 	return builder, err
 }
 
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+// stripTableAlias strips a top-level case-insensitive " as <alias>" suffix from a declared table
+// name so INSERT and join-less single-row PK UPDATE/DELETE statements address the bare target
+// table without SQL syntax errors on dialects that forbid table aliases there.
+func stripTableAlias(table string) string {
+	trimmed := strings.TrimSpace(table)
+	if trimmed == "" || strings.HasPrefix(trimmed, "(") {
+		return table
+	}
+	depth := 0
+	for i := 0; i+4 <= len(trimmed); i++ {
+		switch trimmed[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && isASCIIWhitespace(trimmed[i]) &&
+				(trimmed[i+1] == 'a' || trimmed[i+1] == 'A') &&
+				(trimmed[i+2] == 's' || trimmed[i+2] == 'S') &&
+				isASCIIWhitespace(trimmed[i+3]) {
+				return strings.TrimSpace(trimmed[:i])
+			}
+		}
+	}
+
+	return table
+}
+
+// equalModelValue compares two model values safely without panicking when a value-struct model
+// contains uncomparable fields (such as slices or maps).
+func equalModelValue(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb {
+		return false
+	}
+	if ta.Comparable() {
+		return a == b
+	}
+
+	return reflect.DeepEqual(a, b)
+}
+
 func declaredTableQualifier(declared string) string {
 	declared = strings.TrimSpace(declared)
 	if declared == "" {
@@ -610,18 +661,26 @@ func normalizeBinaryKeyValue(value any) any {
 	if value == nil {
 		return nil
 	}
-	if _, ok := value.(driver.Valuer); ok {
-		return value
-	}
 	rv := reflect.ValueOf(value)
 	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
-		if rv.IsNil() {
-			return value
-		}
-		if _, ok := rv.Interface().(driver.Valuer); ok {
-			return rv.Interface()
+		if !rv.IsValid() || rv.IsNil() {
+			return nil
 		}
 		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return nil
+	}
+	if valuer, ok := rv.Interface().(driver.Valuer); ok {
+		return valuer
+	}
+	if reflect.PointerTo(rv.Type()).Implements(valuerInterface) {
+		addr := reflect.New(rv.Type())
+		addr.Elem().Set(rv)
+		return addr.Interface()
+	}
+	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+		return rv.Bytes()
 	}
 	if rv.Kind() == reflect.Array && rv.Type().Elem().Kind() == reflect.Uint8 {
 		buf := make([]byte, rv.Len())

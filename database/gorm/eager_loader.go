@@ -2190,7 +2190,7 @@ func derefKeyValue(v any) any {
 				return unwrapValuerValue(addr.Interface().(driver.Valuer))
 			}
 
-			return v
+			return normalizeBinaryKeyValue(v)
 		}
 		v = rv.Elem().Interface()
 	}

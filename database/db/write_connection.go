@@ -30,12 +30,13 @@ func (r *DB) AcquireWriteConnection() (db.WriteConnection, error) {
 	}
 	lease := &leasedConnectionState{}
 	if !r.state.pretend() {
-		if r.connection == nil {
+		conn, _ := r.currentConnection()
+		if conn == nil {
 			return nil, errors.DatabaseConnectionIsNil
 		}
 		// Version-dependent grammars must not borrow a second pool connection while this one is pinned.
-		_, _ = r.connection.ServerVersion(r.ctx)
-		pool := sqlx.NewDb(r.connection.Writer(), sqlxDriverName(r.DriverName())).Unsafe()
+		_, _ = conn.ServerVersion(r.ctx)
+		pool := sqlx.NewDb(conn.Writer(), sqlxDriverName(r.DriverName())).Unsafe()
 		pool.MapperFunc(NameMapper)
 		connection, err := pool.Connx(r.ctx)
 		if err != nil {
@@ -46,6 +47,7 @@ func (r *DB) AcquireWriteConnection() (db.WriteConnection, error) {
 	tx := *base
 	tx.pinned = lease
 	tx.txBuilder = nil
+	tx.sqlTx = nil
 	tx.transactions, tx.record = nil, nil
 	return &writeConnection{Tx: &tx, lease: lease}, nil
 }
@@ -162,7 +164,10 @@ func (r *Tx) beginPinnedTransaction() (db.Tx, error) {
 	if r.pinned.closed {
 		return nil, sql.ErrConnDone
 	}
-	var builder db.TxBuilder
+	var (
+		builder db.TxBuilder
+		sqlTx   *sql.Tx
+	)
 	if r.state.pretend() {
 		builder = &pretendTxBuilder{}
 	} else {
@@ -175,9 +180,11 @@ func (r *Tx) beginPinnedTransaction() (db.Tx, error) {
 			return nil, err
 		}
 		builder = &TxBuilder{Tx: tx}
+		sqlTx = tx.Tx
 	}
 	child := *r
 	child.txBuilder = builder
+	child.sqlTx = sqlTx
 	child.transactions, child.record = newTransactionManager(builder)
 	r.pinned.transactions = append(r.pinned.transactions, child.transactions)
 	return &child, nil

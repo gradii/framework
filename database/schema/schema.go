@@ -36,6 +36,8 @@ type Schema struct {
 	log              log.Log
 	migrations       []contractsschema.Migration
 	orm              contractsorm.Engine
+	rootOrm          contractsorm.Engine
+	rootConnection   string
 	prefix           string
 	processor        driver.Processor
 	schema           string
@@ -80,6 +82,13 @@ func NewSchema(config config.Config, log log.Log, orm contractsorm.Engine, datab
 	}
 	processor := databaseDriver.Processor()
 
+	var rootConnection string
+	var rootOrm contractsorm.Engine
+	if orm != nil && writers[0].Connection != "" {
+		rootConnection = writers[0].Connection
+		rootOrm = orm
+	}
+
 	result := &Schema{
 		constraints:      &schemaConstraintScope{},
 		charset:          writers[0].Charset,
@@ -93,6 +102,8 @@ func NewSchema(config config.Config, log log.Log, orm contractsorm.Engine, datab
 		log:              log,
 		migrations:       migrations,
 		orm:              orm,
+		rootOrm:          rootOrm,
+		rootConnection:   rootConnection,
 		prefix:           prefix,
 		processor:        processor,
 		schema:           schema,
@@ -357,13 +368,17 @@ func (r *Schema) legacyGetColumns(table string) ([]driver.Column, error) {
 }
 
 func (r *Schema) GetConnection() string {
+	var name string
 	if r.db != nil {
-		return r.db.Name()
+		name = r.db.Name()
+	} else if r.orm != nil {
+		name = r.orm.Name()
 	}
-	if r.orm != nil {
-		return r.orm.Name()
+	if r.rootOrm == nil && r.orm != nil && name != "" {
+		r.rootOrm = r.orm
+		r.rootConnection = name
 	}
-	return ""
+	return name
 }
 
 func (r *Schema) connName() string {
@@ -538,6 +553,14 @@ func (r *Schema) Orm() *contractsorm.Orm {
 	return contractsorm.Wrap(r.orm)
 }
 
+func (r *Schema) OrmEngine() contractsorm.Engine {
+	return r.orm
+}
+
+func (r *Schema) SetOrmEngine(engine contractsorm.Engine) {
+	r.orm = engine
+}
+
 func (r *Schema) Prune() error {
 	if sql := r.grammar.CompilePrune(r.dbName()); len(sql) > 0 {
 		if connection := r.executionConnection(); connection != nil {
@@ -621,12 +644,19 @@ func (r *Schema) newConnection(name string) (*Schema, error) {
 		connectionDB = r.db.Connection(connection)
 	}
 	var connectionORM contractsorm.Engine
-	if r.orm != nil {
+	if r.rootOrm != nil && connection == r.rootConnection {
+		connectionORM = r.rootOrm
+	} else if r.orm != nil {
 		connectionORM = r.orm.Connection(connection)
 	}
 	schema, err := NewSchema(r.config, r.log, connectionORM, connectionDriver, r.migrations, connectionDB)
 	if err != nil {
 		return nil, err
+	}
+
+	if r.rootOrm != nil {
+		schema.rootOrm = r.rootOrm
+		schema.rootConnection = r.rootConnection
 	}
 
 	schema.goTypes = slices.Clone(r.goTypes)

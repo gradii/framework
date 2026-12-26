@@ -35,7 +35,7 @@ func (r *OrmBuilder) FillAndInsert(values any) (*contractsdb.Result, error) {
 	records = uniformInsertRecords(records)
 	records = insertGetIdValues(records)
 
-	builder, restore, err := query.compileBuilder(compileModeWrite, false)
+	builder, restore, err := query.compileInsertBuilder()
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (r *OrmBuilder) FillAndInsertOrIgnore(values any) (*contractsdb.Result, err
 	records = uniformInsertRecords(records)
 	records = insertGetIdValues(records)
 
-	builder, restore, err := query.compileBuilder(compileModeWrite, false)
+	builder, restore, err := query.compileInsertBuilder()
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func (r *OrmBuilder) FillAndInsertGetId(values any, sequence ...string) (int64, 
 		seq = sequence[0]
 	}
 
-	builder, restore, err := query.compileBuilder(compileModeWrite, false)
+	builder, restore, err := query.compileInsertBuilder()
 	if err != nil {
 		return 0, err
 	}
@@ -278,8 +278,8 @@ func (r *OrmBuilder) fillForInsertRows(rawRows []any) ([]map[string]any, error) 
 				record[col] = nil
 				continue
 			}
-			bound, _ := field.BindingValueOf(r.ctx, inst.Elem())
-			if col == solePK && isZeroValue(bound) && !r.explicitlyWritesZero(schema, col) {
+			bound, zero := field.BindingValueOf(r.ctx, inst.Elem())
+			if col == solePK && (zero || isZeroValue(bound)) && !r.explicitlyWritesZero(schema, col) {
 				continue
 			}
 			record[col] = bound

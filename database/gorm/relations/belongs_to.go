@@ -18,7 +18,7 @@ type belongsToRelationQuery struct{ *relationQuery }
 func (b *belongsToRelationQuery) associateBuilder() Builder {
 	if b.info.Kind == KindMorphTo {
 		if err := b.BuilderErr(); errors.Is(err, errors.OrmRelationModelMismatch) || errors.Is(err, errors.OrmMorphTypeUnknown) {
-			if clean, ok := BuilderOf(b.Builder.NewQuery()); ok {
+			if clean, ok := BuilderOf(b.Builder.ParentWriteSession(b.parent)); ok {
 				return clean
 			}
 		}

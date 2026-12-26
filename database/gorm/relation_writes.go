@@ -239,6 +239,28 @@ func (r *OrmBuilder) relationWriteSession() *OrmBuilder {
 	return session
 }
 
+func (r *OrmBuilder) parentWriteSession(parent ...any) *OrmBuilder {
+	var base *OrmBuilder
+	if r.relation != nil && r.relation.parentSession != nil {
+		base = r.relation.parentSession
+	} else if len(parent) > 0 && parent[0] != nil {
+		base = r.forTarget(parent[0])
+	} else {
+		base = r
+	}
+
+	session := base.relationWriteSession()
+	session.withZero = append([]string(nil), r.withZero...)
+	session.withoutEvents = r.withoutEvents
+	session.withoutTimestamps = r.withoutTimestamps
+	session.withoutTouch = r.withoutTouch
+	if session.ctx != r.ctx {
+		session = session.WithContext(r.ctx).(*OrmBuilder)
+	}
+
+	return session
+}
+
 func (r *OrmBuilder) relationCreateSession() *OrmBuilder {
 	session := r.relationWriteSession()
 	if len(r.pendingAttributes) == 0 {
@@ -801,9 +823,8 @@ func (r *OrmBuilder) UpdateOrCreateRelation(parent any, relation string, attrs m
 		if err := relations.ApplyAttrMap(r, dest, values); err != nil {
 			return err
 		}
-		saver := r.fresh()
+		saver := r.relationWriteSession()
 		saver.withoutTouch = true
-		saver.withZero = append([]string(nil), r.withZero...)
 
 		return saver.Save(dest)
 	default:
