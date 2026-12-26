@@ -3,7 +3,6 @@ package tests
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 
@@ -12,6 +11,7 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	databasedb "github.com/gradii/framework/database/db"
+	frameworkerrors "github.com/gradii/framework/errors"
 	"github.com/gradii/postgres"
 	"github.com/gradii/sqlite"
 )
@@ -234,7 +234,7 @@ func (s *OrmSuite) TestTransactionPanic() {
 			panic(1)
 		})
 
-		s.Equal(fmt.Errorf("panic: %v", 1), err)
+		s.Equal(frameworkerrors.DatabaseTransactionPanic.Args(1), err)
 
 		roles, err := s.orm.Connection(connection).Query[Role]().Get()
 		s.Nil(err)
