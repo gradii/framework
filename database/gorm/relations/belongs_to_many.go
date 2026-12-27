@@ -128,6 +128,14 @@ func (m *belongsToManyRelationQuery) FirstOrNew(dest any, attributes any, values
 	return m.Builder.FirstOrNewRelation(m.parent, m.name, attributeMap(attributes), attributeMapFrom(values...), dest)
 }
 
+func (m *belongsToManyRelationQuery) pivotWriteBuilder() Builder {
+	if len(m.pivotWheres) == 0 && len(m.pivotWhereIns) == 0 && len(m.pivotWhereNulls) == 0 {
+		return m.Builder
+	}
+
+	return m.Builder.WithPivotClauses(m.pivotWheres, m.pivotWhereIns, m.pivotWhereNulls)
+}
+
 // FirstOrCreate is FirstOrNew that persists a miss through createOrFirst — Laravel
 // BelongsToMany::firstOrCreate (vendor v12.55.1, BelongsToMany.php:655) probes three levels: the
 // pivot-joined relation read (:655/:657; an attached hit returns carrying its Pivot values), the
@@ -135,7 +143,7 @@ func (m *belongsToManyRelationQuery) FirstOrNew(dest any, attributes any, values
 // swallowed, :661-664), and finally createOrFirst (:659). Shell: FirstOrCreateRelation's Many2Many
 // branch (database/gorm/relation_writes.go, firstOrCreateMany2Many).
 func (m *belongsToManyRelationQuery) FirstOrCreate(dest any, conds ...any) error {
-	return m.Builder.FirstOrCreateRelation(m.parent, m.name, attributeMapFrom(conds...), attributeMapAt(conds, 1), dest, m.pivotValues...)
+	return m.pivotWriteBuilder().FirstOrCreateRelation(m.parent, m.name, attributeMapFrom(conds...), attributeMapAt(conds, 1), dest, m.pivotValues...)
 }
 
 // UpdateOrCreate is FirstOrCreate followed by a conditional fill+save — Laravel
@@ -146,7 +154,7 @@ func (m *belongsToManyRelationQuery) FirstOrCreate(dest any, conds ...any) error
 // Shell: UpdateOrCreateRelation's Many2Many branch (database/gorm/relation_writes.go, over
 // firstOrCreateMany2Many).
 func (m *belongsToManyRelationQuery) UpdateOrCreate(dest any, attributes any, values any) error {
-	return m.Builder.UpdateOrCreateRelation(m.parent, m.name, attributeMap(attributes), attributeMap(values), dest, m.pivotValues...)
+	return m.pivotWriteBuilder().UpdateOrCreateRelation(m.parent, m.name, attributeMap(attributes), attributeMap(values), dest, m.pivotValues...)
 }
 
 // CreateOrFirst attempts the related insert immediately — Laravel BelongsToMany::createOrFirst
@@ -158,11 +166,49 @@ func (m *belongsToManyRelationQuery) UpdateOrCreate(dest any, attributes any, va
 // the Pivot field. Shell: CreateOrFirstRelation's
 // Many2Many branch (database/gorm/relation_writes.go, createOrFirstMany2Many).
 func (m *belongsToManyRelationQuery) CreateOrFirst(dest any, conds ...any) error {
-	return m.Builder.CreateOrFirstRelation(m.parent, m.name, attributeMapFrom(conds...), attributeMapAt(conds, 1), dest, m.pivotValues...)
+	return m.pivotWriteBuilder().CreateOrFirstRelation(m.parent, m.name, attributeMapFrom(conds...), attributeMapAt(conds, 1), dest, m.pivotValues...)
+}
+
+func (m *belongsToManyRelationQuery) Upsert(values any, uniqueBy []string, update ...any) (*dbcontract.Result, error) {
+	return m.Builder.UpsertLiveRelation(values, uniqueBy, update...)
+}
+
+// Touch stamps the related model's updated-at column (or custom columns) on every related row
+// currently attached to parent, mirroring Eloquent's BelongsToMany::touch()
+// (BelongsToMany.php:1311-1329): AllRelatedIds plucks the attached IDs from the pivot table
+// (replaying OnPivotQuery and call-time WherePivot* clauses), an empty list runs no UPDATE, and
+// non-empty IDs update through a fresh related-model query preserving the related model's global
+// scopes (such as SoftDeletingScope) without the pivot INNER JOIN.
+func (m *belongsToManyRelationQuery) Touch(column ...string) (*dbcontract.Result, error) {
+	if err := m.BuilderErr(); err != nil {
+		return nil, err
+	}
+
+	if len(column) == 0 || (len(column) == 1 && column[0] == "") {
+		if m.hooks.IgnoringTouch != nil && m.hooks.IgnoringTouch() {
+			return &dbcontract.Result{}, nil
+		}
+		if m.hooks.UpdatedAtColumn != nil {
+			col, err := m.hooks.UpdatedAtColumn()
+			if err != nil || col == "" {
+				return &dbcontract.Result{}, err
+			}
+		}
+	}
+
+	var ids []any
+	if err := m.AllRelatedIds(&ids); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return &dbcontract.Result{}, nil
+	}
+
+	return m.Builder.RelatedModelQuery(m.info.RelatedModel).WhereKey(ids).Touch(column...)
 }
 
 func (m *belongsToManyRelationQuery) Save(child any) error {
-	return m.Builder.SaveRelation(m.parent, m.name, child, m.pivotValues...)
+	return m.pivotWriteBuilder().SaveRelation(m.parent, m.name, child, m.pivotValues...)
 }
 
 // SaveQuietly is Save with every model event suppressed — Laravel's BelongsToMany::saveQuietly
@@ -171,36 +217,36 @@ func (m *belongsToManyRelationQuery) Save(child any) error {
 // zero events on the quiet call while the related row and the pivot row still land and the model
 // is returned; the pivot attach and the parent touch raise no model events on either path.
 func (m *belongsToManyRelationQuery) SaveQuietly(child any) error {
-	return m.Builder.SaveRelationQuietly(m.parent, m.name, child, m.pivotValues...)
+	return m.pivotWriteBuilder().SaveRelationQuietly(m.parent, m.name, child, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) SaveMany(children any) error {
-	return m.Builder.SaveManyRelation(m.parent, m.name, children, m.pivotValues...)
+	return m.pivotWriteBuilder().SaveManyRelation(m.parent, m.name, children, m.pivotValues...)
 }
 
 // SaveManyQuietly is the slice form of SaveQuietly — BelongsToMany::saveManyQuietly (:1402).
 func (m *belongsToManyRelationQuery) SaveManyQuietly(children any) error {
-	return m.Builder.SaveManyRelationQuietly(m.parent, m.name, children, m.pivotValues...)
+	return m.pivotWriteBuilder().SaveManyRelationQuietly(m.parent, m.name, children, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) SaveWithPivot(child any, attrs map[string]any) error {
-	return m.Builder.SaveRelationWithPivot(m.parent, m.name, child, attrs, m.pivotValues...)
+	return m.pivotWriteBuilder().SaveRelationWithPivot(m.parent, m.name, child, attrs, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) SaveManyWithPivot(children any, attrsPerChild map[any]map[string]any) error {
-	return m.Builder.SaveManyRelationWithPivot(m.parent, m.name, children, attrsPerChild, m.pivotValues...)
+	return m.pivotWriteBuilder().SaveManyRelationWithPivot(m.parent, m.name, children, attrsPerChild, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) Create(dest any) error {
-	return m.Builder.CreateRelation(m.parent, m.name, dest, m.pivotValues...)
+	return m.pivotWriteBuilder().CreateRelation(m.parent, m.name, dest, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) CreateMany(dests any) error {
-	return m.Builder.CreateManyRelation(m.parent, m.name, dests, m.pivotValues...)
+	return m.pivotWriteBuilder().CreateManyRelation(m.parent, m.name, dests, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) Attach(ids []any) error {
-	return m.Builder.AttachRelation(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().AttachRelation(m.parent, m.name, ids, m.pivotValues...)
 }
 
 // AttachOrFail is Attach inside a transaction on the parent's connection — IWPT::attachOrFail
@@ -208,84 +254,84 @@ func (m *belongsToManyRelationQuery) Attach(ids []any) error {
 // /tmp/lalign_write_or_fail.php) measured begin+commit around the call, a begin+rollback pair
 // when the insert fails, and the void return.
 func (m *belongsToManyRelationQuery) AttachOrFail(ids []any) error {
-	return m.Builder.AttachRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().AttachRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) AttachWithPivot(idsWithAttrs map[any]map[string]any) error {
-	return m.Builder.AttachWithPivotRelation(m.parent, m.name, idsWithAttrs, m.pivotValues...)
+	return m.pivotWriteBuilder().AttachWithPivotRelation(m.parent, m.name, idsWithAttrs, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) Detach(ids ...any) (int64, error) {
-	return m.Builder.DetachRelation(m.parent, m.name, ids)
+	return m.pivotWriteBuilder().DetachRelation(m.parent, m.name, ids)
 }
 
 // DetachOrFail is Detach inside a parent-connection transaction — IWPT::detachOrFail (:562); the
 // oracle measured begin+commit, the removed-row count, and detachOrFail(null) detaching every row
 // of the parent.
 func (m *belongsToManyRelationQuery) DetachOrFail(ids ...any) (int64, error) {
-	return m.Builder.DetachRelationOrFail(m.parent, m.name, ids)
+	return m.pivotWriteBuilder().DetachRelationOrFail(m.parent, m.name, ids)
 }
 
 func (m *belongsToManyRelationQuery) Sync(ids []any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncRelation(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncRelation(m.parent, m.name, ids, m.pivotValues...)
 }
 
 // SyncOrFail is Sync inside a parent-connection transaction — IWPT::syncOrFail (:157); the oracle
 // measured begin+commit and the same changes shape Sync reports.
 func (m *belongsToManyRelationQuery) SyncOrFail(ids []any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) SyncWithPivot(idsWithAttrs map[any]map[string]any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncRelationWithPivot(m.parent, m.name, idsWithAttrs, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncRelationWithPivot(m.parent, m.name, idsWithAttrs, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) SyncWithPivotValues(ids []any, pivotValues map[string]any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncRelationWithPivotValues(m.parent, m.name, ids, pivotValues, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncRelationWithPivotValues(m.parent, m.name, ids, pivotValues, m.pivotValues...)
 }
 
 // SyncWithPivotValuesOrFail is SyncWithPivotValues inside a parent-connection transaction —
 // IWPT::syncWithPivotValuesOrFail (:200).
 func (m *belongsToManyRelationQuery) SyncWithPivotValuesOrFail(ids []any, pivotValues map[string]any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncRelationWithPivotValuesOrFail(m.parent, m.name, ids, pivotValues, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncRelationWithPivotValuesOrFail(m.parent, m.name, ids, pivotValues, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) SyncWithoutDetaching(ids []any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncWithoutDetachingRelation(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncWithoutDetachingRelation(m.parent, m.name, ids, m.pivotValues...)
 }
 
 // SyncWithoutDetachingOrFail is SyncWithoutDetaching inside a parent-connection transaction —
 // IWPT::syncWithoutDetachingOrFail (:170), Laravel's syncOrFail($ids, false).
 func (m *belongsToManyRelationQuery) SyncWithoutDetachingOrFail(ids []any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncWithoutDetachingRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncWithoutDetachingRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) SyncWithoutDetachingWithPivot(idsWithAttrs map[any]map[string]any) (*dbcontract.SyncResult, error) {
-	return m.Builder.SyncWithoutDetachingRelationWithPivot(m.parent, m.name, idsWithAttrs, m.pivotValues...)
+	return m.pivotWriteBuilder().SyncWithoutDetachingRelationWithPivot(m.parent, m.name, idsWithAttrs, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) Toggle(ids []any) (*dbcontract.SyncResult, error) {
-	return m.Builder.ToggleRelation(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().ToggleRelation(m.parent, m.name, ids, m.pivotValues...)
 }
 
 // ToggleOrFail is Toggle inside a parent-connection transaction — IWPT::toggleOrFail (:75); the
 // oracle measured begin+commit and the attached/detached change lists.
 func (m *belongsToManyRelationQuery) ToggleOrFail(ids []any) (*dbcontract.SyncResult, error) {
-	return m.Builder.ToggleRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
+	return m.pivotWriteBuilder().ToggleRelationOrFail(m.parent, m.name, ids, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) ToggleWithPivot(idsWithAttrs map[any]map[string]any) (*dbcontract.SyncResult, error) {
-	return m.Builder.ToggleRelationWithPivot(m.parent, m.name, idsWithAttrs, m.pivotValues...)
+	return m.pivotWriteBuilder().ToggleRelationWithPivot(m.parent, m.name, idsWithAttrs, m.pivotValues...)
 }
 
 func (m *belongsToManyRelationQuery) UpdateExistingPivot(id any, attrs map[string]any) (int64, error) {
-	return m.Builder.UpdateExistingPivotRelation(m.parent, m.name, id, attrs)
+	return m.pivotWriteBuilder().UpdateExistingPivotRelation(m.parent, m.name, id, attrs)
 }
 
 // UpdateExistingPivotOrFail is UpdateExistingPivot inside a parent-connection transaction —
 // IWPT::updateExistingPivotOrFail (:299); the oracle measured begin+commit and the updated count.
 func (m *belongsToManyRelationQuery) UpdateExistingPivotOrFail(id any, attrs map[string]any) (int64, error) {
-	return m.Builder.UpdateExistingPivotRelationOrFail(m.parent, m.name, id, attrs)
+	return m.pivotWriteBuilder().UpdateExistingPivotRelationOrFail(m.parent, m.name, id, attrs)
 }
 
 // AllRelatedIds collects the related ids into dest — a pointer to a slice — mirroring Eloquent's

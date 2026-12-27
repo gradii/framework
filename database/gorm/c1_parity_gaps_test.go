@@ -13,7 +13,6 @@ import (
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/errors"
-	mocksorm "github.com/gradii/framework/mocks/database/orm"
 )
 
 // ---------------------------------------------------------------------------
@@ -387,7 +386,7 @@ func TestSelectSub_ErrorPropagation(t *testing.T) {
 		{
 			name: "ORM closure returning non-OrmBuilder mock Query",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				mockQ := mocksorm.NewEngineQuery(t)
+				mockQ := &struct{ contractsorm.EngineQuery }{}
 				return base.SelectSub(func(_ contractsorm.EngineQuery) contractsorm.EngineQuery {
 					return mockQ
 				}, "x").(*OrmBuilder)
@@ -397,7 +396,7 @@ func TestSelectSub_ErrorPropagation(t *testing.T) {
 		{
 			name: "non-OrmBuilder mock Query passed directly",
 			build: func(base *OrmBuilder) *OrmBuilder {
-				mockQ := mocksorm.NewEngineQuery(t)
+				mockQ := &struct{ contractsorm.EngineQuery }{}
 				return base.SelectSub(mockQ, "x").(*OrmBuilder)
 			},
 			want: errors.QuerySubqueryTypeInvalid,
@@ -886,7 +885,7 @@ func TestJoinCallback_VariantsAndErrorPropagation(t *testing.T) {
 			{
 				name: "returning non-OrmBuilder mock Query from Join callback",
 				build: func(base *OrmBuilder) *OrmBuilder {
-					mockQ := mocksorm.NewEngineQuery(t)
+					mockQ := &struct{ contractsorm.EngineQuery }{}
 					return base.Join("c1_posts", func(_ contractsorm.EngineQuery) contractsorm.EngineQuery {
 						return mockQ
 					}).(*OrmBuilder)

@@ -1242,35 +1242,26 @@ func TestModel_StringKeyTypePreserved(t *testing.T) {
 }
 
 func TestModel_WithoutTouchingCallback(t *testing.T) {
-	// EloquentModelStub::withoutTouching(callback) runs the callback; the Go scope is the
-	// process-wide registry on databaseorm (WithoutTouching), and while it is open the base
-	// class — and every model embedding it — ignores touches.
-	called := false
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
-	require.NoError(t, databaseorm.WithoutTouching(func() error {
-		called = true
-		assert.True(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
+	scoped := tx.WithoutTouching()
+	require.NotNil(t, scoped)
 
-		return nil
-	}))
-
-	assert.True(t, called)
+	ignored := databaseorm.ModelTypesOf(&databaseorm.Model{})
+	assert.True(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}, ignored...))
 	assert.False(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
 }
 
 func TestModel_WithoutTouchingOnCallback(t *testing.T) {
-	// Model::withoutTouchingOn([EloquentModelStub::class], callback) runs the callback and
-	// suppresses touches for the named classes only, restoring the list afterwards.
-	called := false
+	tx := newRelationQuery(t)
+	modelSchema(t, tx)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&databaseorm.Model{}}, func() error {
-		called = true
-		assert.True(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
+	scoped := tx.WithoutTouchingOn(&databaseorm.Model{})
+	require.NotNil(t, scoped)
 
-		return nil
-	}))
-
-	assert.True(t, called)
+	ignored := databaseorm.ModelTypesOf(&databaseorm.Model{})
+	assert.True(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}, ignored...))
 	assert.False(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
 }
 

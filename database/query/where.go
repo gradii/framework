@@ -1,7 +1,9 @@
 package query
 
 import (
+	"database/sql"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -72,6 +74,9 @@ func (b *Builder) addWhere(column any, args []any, boolean string) *Builder {
 
 	// A queryable value is a sub-select compared against the column.
 	if IsQueryable(value) {
+		if op, _ := operator.(string); op == "<=>" {
+			return b.WhereNullSafeEquals(column, value, boolean)
+		}
 		return b.WhereSub(column, operator, value, boolean)
 	}
 
@@ -117,6 +122,10 @@ func (b *Builder) addWhere(column any, args []any, boolean string) *Builder {
 	// whereBitwise cast or compare it.
 	if b.IsBitwiseOperator(op) {
 		typ = core.WhereBitwise
+	}
+
+	if op == "<=>" {
+		typ = core.WhereNullSafeEqualsType
 	}
 
 	b.State().Wheres = append(b.State().Wheres, core.Where{Type: typ, Column: column, Operator: op, Value: value, Boolean: boolean})
@@ -399,10 +408,10 @@ func (b *Builder) whereDatePart(typ core.WhereType, column any, args []any, bool
 	var operator, value any
 	switch len(args) {
 	case 1:
-		operator = args[0]
+		operator = normalizeNilDatePartArg(args[0])
 	default:
 		if len(args) >= 2 {
-			operator, value = args[0], args[1]
+			operator, value = normalizeNilDatePartArg(args[0]), normalizeNilDatePartArg(args[1])
 		}
 	}
 
@@ -445,19 +454,128 @@ var datePartValueFormat = map[core.WhereType]string{
 // formatDatePartValue renders a date-like value with the given format. Values that are not date-like
 // (the common int and string cases) are returned unchanged.
 func formatDatePartValue(value any, format string) any {
-	switch v := value.(type) {
-	case *carbon.Carbon:
-		if v == nil {
+	if value == nil {
+		return nil
+	}
+
+	rv := reflect.ValueOf(value)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			if isDateLikeType(rv.Type().Elem()) {
+				return nil
+			}
 			return value
 		}
-		return v.Format(format)
+		rv = rv.Elem()
+	}
+
+	unwrapped := rv.Interface()
+	switch v := unwrapped.(type) {
 	case carbon.Carbon:
 		return v.Format(format)
 	case time.Time:
 		return v.Format(phpTimeLayout(format))
-	default:
-		return value
+	case sql.NullTime:
+		if !v.Valid {
+			return nil
+		}
+		return v.Time.Format(phpTimeLayout(format))
 	}
+
+	nullTimeType := reflect.TypeFor[sql.NullTime]()
+	if rv.Type().ConvertibleTo(nullTimeType) {
+		nt := rv.Convert(nullTimeType).Interface().(sql.NullTime)
+		if !nt.Valid {
+			return nil
+		}
+		return nt.Time.Format(phpTimeLayout(format))
+	}
+
+	if c, ok := extractEmbeddedCarbon(rv); ok {
+		if c == nil {
+			return nil
+		}
+		return c.Format(format)
+	}
+
+	if formatter, ok := unwrapped.(interface {
+		Format(string, ...string) string
+	}); ok {
+		return formatter.Format(format)
+	}
+
+	if stdTimer, ok := unwrapped.(interface {
+		StdTime() time.Time
+	}); ok {
+		return stdTimer.StdTime().Format(phpTimeLayout(format))
+	}
+
+	if stdTimerTz, ok := unwrapped.(interface {
+		StdTime(...string) time.Time
+	}); ok {
+		return stdTimerTz.StdTime().Format(phpTimeLayout(format))
+	}
+
+	return value
+}
+
+func normalizeNilDatePartArg(arg any) any {
+	if arg == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(arg)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			if isDateLikeType(rv.Type().Elem()) {
+				return nil
+			}
+			return arg
+		}
+		rv = rv.Elem()
+	}
+	return arg
+}
+
+func isDateLikeType(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == reflect.TypeFor[time.Time]() || t == reflect.TypeFor[carbon.Carbon]() || t.ConvertibleTo(reflect.TypeFor[sql.NullTime]()) {
+		return true
+	}
+	if t.Kind() == reflect.Struct {
+		carbonPtrType := reflect.TypeFor[*carbon.Carbon]()
+		for i := 0; i < t.NumField(); i++ {
+			if f := t.Field(i); f.Anonymous && f.Type == carbonPtrType {
+				return true
+			}
+		}
+	}
+	if t.Implements(reflect.TypeFor[interface{ StdTime() time.Time }]()) ||
+		reflect.PointerTo(t).Implements(reflect.TypeFor[interface{ StdTime() time.Time }]()) ||
+		t.Implements(reflect.TypeFor[interface{ StdTime(...string) time.Time }]()) ||
+		reflect.PointerTo(t).Implements(reflect.TypeFor[interface{ StdTime(...string) time.Time }]()) {
+		return true
+	}
+	return false
+}
+
+func extractEmbeddedCarbon(rv reflect.Value) (*carbon.Carbon, bool) {
+	if rv.Kind() != reflect.Struct {
+		return nil, false
+	}
+	carbonPtrType := reflect.TypeFor[*carbon.Carbon]()
+	t := rv.Type()
+	for i := 0; i < t.NumField(); i++ {
+		if f := t.Field(i); f.Anonymous && f.Type == carbonPtrType {
+			field := rv.Field(i)
+			if field.IsNil() {
+				return nil, true
+			}
+			return field.Interface().(*carbon.Carbon), true
+		}
+	}
+	return nil, false
 }
 
 // phpTimeLayout translates the PHP date patterns used by the date-part methods into Go layouts.
@@ -735,10 +853,10 @@ func (b *Builder) whereJsonLength(column string, args []any, boolean string) *Bu
 	var operator, value any
 	switch len(args) {
 	case 1:
-		operator = args[0]
+		operator = normalizeNilDatePartArg(args[0])
 	default:
 		if len(args) >= 2 {
-			operator, value = args[0], args[1]
+			operator, value = normalizeNilDatePartArg(args[0]), normalizeNilDatePartArg(args[1])
 		}
 	}
 
@@ -939,6 +1057,22 @@ func (b *Builder) whereColumnArgs(column any, args []any, boolean string) *Build
 func (b *Builder) WhereNullSafeEquals(column any, value any, boolean string) *Builder {
 	if boolean == "" {
 		boolean = core.BooleanAnd
+	}
+	if IsQueryable(column) {
+		sub, bindings, err := b.createSub(column)
+		if err != nil {
+			return b
+		}
+		_ = b.AddBinding(bindings, "where")
+		column = Expression{Value: "(" + sub + ")"}
+	}
+	if IsQueryable(value) {
+		sub, bindings, err := b.createSub(value)
+		if err != nil {
+			return b
+		}
+		_ = b.AddBinding(bindings, "where")
+		value = Expression{Value: "(" + sub + ")"}
 	}
 	b.State().Wheres = append(b.State().Wheres, core.Where{
 		Type:    core.WhereNullSafeEqualsType,

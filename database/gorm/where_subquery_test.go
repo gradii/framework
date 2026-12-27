@@ -10,7 +10,6 @@ import (
 	databaseorm "github.com/gradii/framework/database/orm"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/errors"
-	mocksorm "github.com/gradii/framework/mocks/database/orm"
 )
 
 type subqUser struct {
@@ -626,7 +625,7 @@ func TestWhereSubquery_TypedNilAndNonOrmBuilderMock(t *testing.T) {
 	})
 
 	t.Run("non-OrmBuilder mock Query surfaces QuerySubqueryTypeInvalid", func(t *testing.T) {
-		mockQ := mocksorm.NewEngineQuery(t)
+		mockQ := &struct{ contractsorm.EngineQuery }{}
 
 		q1 := subqBase(t, &relUser{}).Where("id", mockQ).(*OrmBuilder)
 		_, _, err := q1.compileSelect()
@@ -813,7 +812,7 @@ func TestWhereSubquery_VoidNestedClosureAndNestedReturnGuards(t *testing.T) {
 
 	t.Run("nested closure returning typed-nil *OrmBuilder or mock records QuerySubqueryTypeInvalid without panicking", func(t *testing.T) {
 		var nilBuilder *OrmBuilder
-		mockQ := mocksorm.NewEngineQuery(t)
+		mockQ := &struct{ contractsorm.EngineQuery }{}
 
 		for _, returned := range []contractsorm.EngineQuery{nilBuilder, mockQ} {
 			cb := func(contractsorm.EngineQuery) contractsorm.EngineQuery { return returned }

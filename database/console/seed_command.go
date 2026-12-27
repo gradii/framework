@@ -68,6 +68,10 @@ func (r *SeedCommand) Handle(ctx console.Context) error {
 		return nil
 	}
 
+	if resetter, ok := r.seeder.(interface{ ResetCalled() }); ok {
+		defer resetter.ResetCalled()
+	}
+
 	if err := r.seeder.Call(seeders); err != nil {
 		ctx.Error(errors.DatabaseFailToRunSeeder.Args(err).Error())
 		return nil

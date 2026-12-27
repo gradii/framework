@@ -1,6 +1,8 @@
 package gorm
 
 import (
+	"context"
+
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
 	"github.com/gradii/framework/errors"
@@ -31,7 +33,7 @@ func (r *OrmBuilder) NewPivotQuery(table string, connection string) (contractsor
 		}
 
 		var err error
-		query, _, err = BuildQuery(r.ctx, r.config, connection, r.log, r.observersSnapshot(), r.telemetryResolver)
+		query, _, err = BuildQuery(context.Background(), r.config, connection, r.log, r.observersSnapshot(), r.telemetryResolver)
 		if err != nil {
 			return nil, err
 		}
@@ -42,7 +44,10 @@ func (r *OrmBuilder) NewPivotQuery(table string, connection string) (contractsor
 		r.queries[connection] = query
 	}
 
-	return query.pivotTableQuery(table), nil
+	pq := query.pivotTableQuery(table)
+	pq.ignoringAllTouch = r.ignoringAllTouch
+	pq.addIgnoringTouchTypes(r.ignoringTouchTypes...)
+	return pq.WithContext(r.ctx), nil
 }
 
 // ReadPivotParent projects the parent-model metadata AsPivot reads through its pivotParent link:

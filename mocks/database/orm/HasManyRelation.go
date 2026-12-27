@@ -26,6 +26,54 @@ func (_m *HasManyRelation) EXPECT() *HasManyRelation_Expecter {
 	return &HasManyRelation_Expecter{mock: &_m.Mock}
 }
 
+// AfterQuery provides a mock function with given fields: callback
+func (_m *HasManyRelation) AfterQuery(callback func(interface{}) error) orm.EngineQuery {
+	ret := _m.Called(callback)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AfterQuery")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(func(interface{}) error) orm.EngineQuery); ok {
+		r0 = rf(callback)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// HasManyRelation_AfterQuery_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AfterQuery'
+type HasManyRelation_AfterQuery_Call struct {
+	*mock.Call
+}
+
+// AfterQuery is a helper method to define mock.On call
+//   - callback func(interface{}) error
+func (_e *HasManyRelation_Expecter) AfterQuery(callback interface{}) *HasManyRelation_AfterQuery_Call {
+	return &HasManyRelation_AfterQuery_Call{Call: _e.mock.On("AfterQuery", callback)}
+}
+
+func (_c *HasManyRelation_AfterQuery_Call) Run(run func(callback func(interface{}) error)) *HasManyRelation_AfterQuery_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(func(interface{}) error))
+	})
+	return _c
+}
+
+func (_c *HasManyRelation_AfterQuery_Call) Return(_a0 orm.EngineQuery) *HasManyRelation_AfterQuery_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *HasManyRelation_AfterQuery_Call) RunAndReturn(run func(func(interface{}) error) orm.EngineQuery) *HasManyRelation_AfterQuery_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ApplyScope provides a mock function with given fields: name, scope
 func (_m *HasManyRelation) ApplyScope(name string, scope func(orm.EngineQuery) orm.EngineQuery) orm.EngineQuery {
 	ret := _m.Called(name, scope)
@@ -7380,6 +7428,53 @@ func (_c *HasManyRelation_Relation_Call) RunAndReturn(run func(interface{}, stri
 	return _c
 }
 
+// RemoveAllScopes provides a mock function with no fields
+func (_m *HasManyRelation) RemoveAllScopes() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemoveAllScopes")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// HasManyRelation_RemoveAllScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemoveAllScopes'
+type HasManyRelation_RemoveAllScopes_Call struct {
+	*mock.Call
+}
+
+// RemoveAllScopes is a helper method to define mock.On call
+func (_e *HasManyRelation_Expecter) RemoveAllScopes() *HasManyRelation_RemoveAllScopes_Call {
+	return &HasManyRelation_RemoveAllScopes_Call{Call: _e.mock.On("RemoveAllScopes")}
+}
+
+func (_c *HasManyRelation_RemoveAllScopes_Call) Run(run func()) *HasManyRelation_RemoveAllScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *HasManyRelation_RemoveAllScopes_Call) Return(_a0 orm.EngineQuery) *HasManyRelation_RemoveAllScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *HasManyRelation_RemoveAllScopes_Call) RunAndReturn(run func() orm.EngineQuery) *HasManyRelation_RemoveAllScopes_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RemoveScope provides a mock function with given fields: name
 func (_m *HasManyRelation) RemoveScope(name string) orm.EngineQuery {
 	ret := _m.Called(name)
@@ -7424,6 +7519,114 @@ func (_c *HasManyRelation_RemoveScope_Call) Return(_a0 orm.EngineQuery) *HasMany
 }
 
 func (_c *HasManyRelation_RemoveScope_Call) RunAndReturn(run func(string) orm.EngineQuery) *HasManyRelation_RemoveScope_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RemoveScopes provides a mock function with given fields: names
+func (_m *HasManyRelation) RemoveScopes(names ...string) orm.EngineQuery {
+	_va := make([]interface{}, len(names))
+	for _i := range names {
+		_va[_i] = names[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, _va...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemoveScopes")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...string) orm.EngineQuery); ok {
+		r0 = rf(names...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// HasManyRelation_RemoveScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemoveScopes'
+type HasManyRelation_RemoveScopes_Call struct {
+	*mock.Call
+}
+
+// RemoveScopes is a helper method to define mock.On call
+//   - names ...string
+func (_e *HasManyRelation_Expecter) RemoveScopes(names ...interface{}) *HasManyRelation_RemoveScopes_Call {
+	return &HasManyRelation_RemoveScopes_Call{Call: _e.mock.On("RemoveScopes",
+		append([]interface{}{}, names...)...)}
+}
+
+func (_c *HasManyRelation_RemoveScopes_Call) Run(run func(names ...string)) *HasManyRelation_RemoveScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]string, len(args)-0)
+		for i, a := range args[0:] {
+			if a != nil {
+				variadicArgs[i] = a.(string)
+			}
+		}
+		run(variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *HasManyRelation_RemoveScopes_Call) Return(_a0 orm.EngineQuery) *HasManyRelation_RemoveScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *HasManyRelation_RemoveScopes_Call) RunAndReturn(run func(...string) orm.EngineQuery) *HasManyRelation_RemoveScopes_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RemovedScopes provides a mock function with no fields
+func (_m *HasManyRelation) RemovedScopes() []string {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemovedScopes")
+	}
+
+	var r0 []string
+	if rf, ok := ret.Get(0).(func() []string); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]string)
+		}
+	}
+
+	return r0
+}
+
+// HasManyRelation_RemovedScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemovedScopes'
+type HasManyRelation_RemovedScopes_Call struct {
+	*mock.Call
+}
+
+// RemovedScopes is a helper method to define mock.On call
+func (_e *HasManyRelation_Expecter) RemovedScopes() *HasManyRelation_RemovedScopes_Call {
+	return &HasManyRelation_RemovedScopes_Call{Call: _e.mock.On("RemovedScopes")}
+}
+
+func (_c *HasManyRelation_RemovedScopes_Call) Run(run func()) *HasManyRelation_RemovedScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *HasManyRelation_RemovedScopes_Call) Return(_a0 []string) *HasManyRelation_RemovedScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *HasManyRelation_RemovedScopes_Call) RunAndReturn(run func() []string) *HasManyRelation_RemovedScopes_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -11524,6 +11727,53 @@ func (_c *HasManyRelation_WithoutChaperone_Call) RunAndReturn(run func() orm.Has
 	return _c
 }
 
+// WithoutEagerLoads provides a mock function with no fields
+func (_m *HasManyRelation) WithoutEagerLoads() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutEagerLoads")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// HasManyRelation_WithoutEagerLoads_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutEagerLoads'
+type HasManyRelation_WithoutEagerLoads_Call struct {
+	*mock.Call
+}
+
+// WithoutEagerLoads is a helper method to define mock.On call
+func (_e *HasManyRelation_Expecter) WithoutEagerLoads() *HasManyRelation_WithoutEagerLoads_Call {
+	return &HasManyRelation_WithoutEagerLoads_Call{Call: _e.mock.On("WithoutEagerLoads")}
+}
+
+func (_c *HasManyRelation_WithoutEagerLoads_Call) Run(run func()) *HasManyRelation_WithoutEagerLoads_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *HasManyRelation_WithoutEagerLoads_Call) Return(_a0 orm.EngineQuery) *HasManyRelation_WithoutEagerLoads_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *HasManyRelation_WithoutEagerLoads_Call) RunAndReturn(run func() orm.EngineQuery) *HasManyRelation_WithoutEagerLoads_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WithoutEvents provides a mock function with no fields
 func (_m *HasManyRelation) WithoutEvents() orm.EngineQuery {
 	ret := _m.Called()
@@ -11660,6 +11910,110 @@ func (_c *HasManyRelation_WithoutTimestamps_Call) Return(_a0 error) *HasManyRela
 }
 
 func (_c *HasManyRelation_WithoutTimestamps_Call) RunAndReturn(run func(func() error) error) *HasManyRelation_WithoutTimestamps_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithoutTouching provides a mock function with no fields
+func (_m *HasManyRelation) WithoutTouching() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutTouching")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// HasManyRelation_WithoutTouching_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutTouching'
+type HasManyRelation_WithoutTouching_Call struct {
+	*mock.Call
+}
+
+// WithoutTouching is a helper method to define mock.On call
+func (_e *HasManyRelation_Expecter) WithoutTouching() *HasManyRelation_WithoutTouching_Call {
+	return &HasManyRelation_WithoutTouching_Call{Call: _e.mock.On("WithoutTouching")}
+}
+
+func (_c *HasManyRelation_WithoutTouching_Call) Run(run func()) *HasManyRelation_WithoutTouching_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *HasManyRelation_WithoutTouching_Call) Return(_a0 orm.EngineQuery) *HasManyRelation_WithoutTouching_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *HasManyRelation_WithoutTouching_Call) RunAndReturn(run func() orm.EngineQuery) *HasManyRelation_WithoutTouching_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithoutTouchingOn provides a mock function with given fields: models
+func (_m *HasManyRelation) WithoutTouchingOn(models ...interface{}) orm.EngineQuery {
+	var _ca []interface{}
+	_ca = append(_ca, models...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutTouchingOn")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...interface{}) orm.EngineQuery); ok {
+		r0 = rf(models...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// HasManyRelation_WithoutTouchingOn_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutTouchingOn'
+type HasManyRelation_WithoutTouchingOn_Call struct {
+	*mock.Call
+}
+
+// WithoutTouchingOn is a helper method to define mock.On call
+//   - models ...interface{}
+func (_e *HasManyRelation_Expecter) WithoutTouchingOn(models ...interface{}) *HasManyRelation_WithoutTouchingOn_Call {
+	return &HasManyRelation_WithoutTouchingOn_Call{Call: _e.mock.On("WithoutTouchingOn",
+		append([]interface{}{}, models...)...)}
+}
+
+func (_c *HasManyRelation_WithoutTouchingOn_Call) Run(run func(models ...interface{})) *HasManyRelation_WithoutTouchingOn_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]interface{}, len(args)-0)
+		for i, a := range args[0:] {
+			if a != nil {
+				variadicArgs[i] = a.(interface{})
+			}
+		}
+		run(variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *HasManyRelation_WithoutTouchingOn_Call) Return(_a0 orm.EngineQuery) *HasManyRelation_WithoutTouchingOn_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *HasManyRelation_WithoutTouchingOn_Call) RunAndReturn(run func(...interface{}) orm.EngineQuery) *HasManyRelation_WithoutTouchingOn_Call {
 	_c.Call.Return(run)
 	return _c
 }

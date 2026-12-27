@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/gradii/framework/errors"
-	"github.com/gradii/framework/support/carbon"
 )
 
 // This file is S2 step 2 of the gorm reduction (LARAVEL_1TO1_ALIGNMENT_REVIEW.md §C.4): the
@@ -120,7 +119,40 @@ func MutateAssociate(b Builder, info RelationInfo, parent, owner any, isMorph bo
 		}
 	}
 
+	b.SyncRelationField(parent, info.Name, owner)
+
 	return nil
+}
+
+// ApplyAssociateKey writes a scalar owner key directly into parent's BelongsTo FK column, clears
+// any stale in-memory relation pointer on parent, and persists parent — mirroring Eloquent's
+// BelongsTo::associate($id) when passed a scalar key instead of a Model instance.
+func ApplyAssociateKey(b Builder, info RelationInfo, parent, ownerKey any) error {
+	var fkColumn string
+	if len(info.References) > 0 {
+		fkColumn = info.References[0].ForeignColumn
+	}
+	fkType, hasFK, err := b.ColumnType(parent, fkColumn)
+	if err != nil {
+		return err
+	}
+	if len(info.References) == 0 {
+		return errors.OrmRelationUnsupported.Args(info.Name, info.ParentTable, "no references")
+	}
+	if !hasFK {
+		return errors.OrmRelationUnsupported.Args(info.Name, ModelTypeName(parent), "no FK field "+fkColumn)
+	}
+	if _, err := b.SetColumn(parent, fkColumn, ownerKey); err != nil {
+		return err
+	}
+	b.SyncRelationField(parent, info.Name, nil)
+
+	session := b.ParentWriteSession(parent)
+	if cur, err := b.ColumnValue(parent, fkColumn); err == nil && (cur == nil || reflect.DeepEqual(cur, reflect.Zero(fkType).Interface())) {
+		session = session.WithZero(fkColumn)
+	}
+
+	return session.Save(parent)
 }
 
 // ApplyDissociate sets parent's FK to the zero value (and morph_type to "" for MorphTo), then
@@ -176,6 +208,8 @@ func MutateDissociate(b Builder, info RelationInfo, parent any, isMorph bool) er
 			return err
 		}
 	}
+
+	b.SyncRelationField(parent, info.Name, nil)
 
 	return nil
 }
@@ -353,60 +387,67 @@ func MergeAttrMaps(attrs, values map[string]any) map[string]any {
 // one UpdateRows compiles with no pivot scope: `update <parent table> set updated_at = ? where
 // <key> = ?`.
 func TouchIfTouching(b Builder, info RelationInfo, parent any, parentVal any) error {
-	if !info.Touches {
-		return nil
+	if info.Touches && !b.IsIgnoringTouch(parent) {
+		updatedAtCol, stamp, hasUpdatedAt, err := b.TouchTimestampOf(parent)
+		if err != nil {
+			return err
+		}
+		if hasUpdatedAt && updatedAtCol != "" {
+			pkColumn, _, hasKey, err := b.PrimaryKey(parent)
+			if err != nil {
+				return err
+			}
+			if hasKey {
+				table, err := b.TableOf(parent)
+				if err != nil {
+					return err
+				}
+				parentWrite, ok := BuilderOf(b.ParentWriteSession(parent))
+				if !ok {
+					parentWrite = b
+				}
+				wheres := []RowWhere{{Query: fmt.Sprintf("%s = ?", parentWrite.Ident(pkColumn)), Args: []any{parentVal}}}
+				if _, err := parentWrite.UpdateRows(table, wheres, nil, map[string]any{updatedAtCol: stamp}); err != nil {
+					return err
+				}
+				if _, err := b.SetColumn(parent, updatedAtCol, stamp); err != nil {
+					return err
+				}
+				if err := parentWrite.PivotTouchOwners(parent); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	// The per-pivot touch Eloquent runs on every custom-pivot save and delete is a BelongsTo
-	// touch of the parent, gated by Model::isIgnoringTouch(); the single bump here is gated the
-	// same way (oracle: a sync inside Model::withoutTouching deletes the pivot row with no
-	// `update "articles"` and the article's updated_at unchanged).
-	if b.IsIgnoringTouch(parent) {
-		return nil
-	}
-	_, hasUpdatedAt, err := b.ColumnType(parent, "updated_at")
-	if err != nil {
-		return err
-	}
-	if !hasUpdatedAt {
-		// Parent doesn't have an updated_at column — silently skip.
-		return nil
-	}
-	pkColumn, _, hasKey, err := b.PrimaryKey(parent)
-	if err != nil {
-		return err
-	}
-	if !hasKey {
-		return nil
-	}
-	table, err := b.TableOf(parent)
-	if err != nil {
-		return err
-	}
-	parentWrite, ok := BuilderOf(b.ParentWriteSession(parent))
-	if !ok {
-		parentWrite = b
-	}
-	now := carbon.Now().StdTime()
-	wheres := []RowWhere{{Query: fmt.Sprintf("%s = ?", parentWrite.Ident(pkColumn)), Args: []any{parentVal}}}
-	if _, err := parentWrite.UpdateRows(table, wheres, nil, map[string]any{"updated_at": now}); err != nil {
-		return err
-	}
-	// Mirror the change into the in-memory parent struct so subsequent reads see the bump.
-	_, err = b.SetColumn(parent, "updated_at", now)
 
-	return err
+	if info.TouchesRelated && !b.IsIgnoringTouch(info.RelatedModel) {
+		if err := b.TouchMany2ManyRelated(parent, info.Name); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // --- the find-then-write family ---------------------------------------------------------------
 
-// RelationFirst runs the relation query as a single-row read and reports whether a row was found —
-// the flag Query.First discards. writePdo forces the read onto the write connection, which the
-// createOrFirst catch does for the HasOneOrMany kinds (Laravel's useWritePdo) so the row a
-// concurrent writer just committed is visible; the through kinds read on the default connection,
-// as HasOneOrManyThrough::createOrFirst does. The attrs map is applied in sorted key order so the
-// compiled where list is stable across runs (Go map iteration is unordered).
+// ResetStructDest zeroes dest's underlying struct value before re-reading a row on unique-violation
+// retry so stale fields populated during the failed insert attempt do not survive on dest.
+func ResetStructDest(dest any) {
+	if dest == nil {
+		return
+	}
+	rv := reflect.ValueOf(dest)
+	if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+		rv.Elem().SetZero()
+	}
+}
+
+// RelationFirst runs the live relation query as a single-row read and reports whether a row was
+// found — preserving any chained Where / WithTrashed / WithTrashedParents / RemoveScope /
+// WithPivot / As / WherePivot clauses on the relation builder.
 func RelationFirst(b Builder, parent any, relation string, attrs map[string]any, dest any, writePdo bool) (bool, error) {
-	query, ok := BuilderOf(b.Related(parent, relation))
+	query, ok := BuilderOf(b.LiveRelationQuery(parent, relation))
 	if !ok {
 		return false, errors.OrmRelationUnsupported.Args(relation, fmt.Sprintf("%T", parent), "no relation query")
 	}
@@ -428,14 +469,14 @@ func RelationFirst(b Builder, parent any, relation string, attrs map[string]any,
 	return query.FirstFound(dest)
 }
 
-// CreateOrFirstEngine is the shared insert-first engine of the create-or-first family: attrs and
-// values are overlaid on dest (values win), the parent key (and morph type) is pre-set for the
-// FK-on-related kinds, the insert runs inside WithSavepoint, and a unique-constraint violation
-// reads the row relookupAttrs names back — over the write connection for the HasOneOrMany kinds
-// (Laravel's useWritePdo), on the default connection for the through kinds
-// (HasOneOrManyThrough::createOrFirst). It reports whether the violation was resolved by reading
-// an existing row back (wasRecentlyCreated false in Laravel).
+// CreateOrFirstEngine is the shared insert-first engine of the create-or-first family:
+// DefaultAttributes < pendingAttributes (WithAttributes) < attrs < values < relation FK/morph,
+// inserted inside WithSavepoint, resetting dest before re-reading on unique-constraint violation.
 func CreateOrFirstEngine(b Builder, info RelationInfo, parent any, relation string, attrs, values map[string]any, dest any, relookupAttrs map[string]any) (bool, error) {
+	pendingZeroCols, err := b.SeedNewModel(dest)
+	if err != nil {
+		return false, err
+	}
 	if err := ApplyAttrMap(b, dest, attrs); err != nil {
 		return false, err
 	}
@@ -448,13 +489,15 @@ func CreateOrFirstEngine(b Builder, info RelationInfo, parent any, relation stri
 		}
 	}
 
-	err := b.WithSavepoint(func() error { return b.NewQuery().Create(dest) })
+	err = b.WithSavepoint(func() error { return b.CreateRelationRecord(dest, pendingZeroCols) })
 	if err == nil {
 		return false, nil
 	}
 	if !b.IsUniqueConstraintViolation(err) {
 		return false, err
 	}
+
+	ResetStructDest(dest)
 
 	// HasOneOrMany::createOrFirst re-reads with useWritePdo; HasOneOrManyThrough::createOrFirst
 	// reads on the default connection — mirror each.
@@ -470,11 +513,10 @@ func CreateOrFirstEngine(b Builder, info RelationInfo, parent any, relation stri
 }
 
 // FindOrNew is the HasOneOrMany arm of FindOrNewRelation: finds the related row with primary key
-// id through the relation read; when absent, pre-sets the FK (and morph type) on the zero-valued
-// dest — HasOneOrMany::findOrNew (vendor v12.55.1, HasOneOrMany.php:228-236) — and does NOT
-// persist. Whether Find populated dest is read off dest's primary key.
+// id through the live relation read; when absent, seeds defaults/pending attributes and pre-sets
+// the FK (and morph type) on dest without persisting.
 func FindOrNew(b Builder, info RelationInfo, parent any, relation string, id any, dest any) error {
-	if err := b.Related(parent, relation).Find(dest, id); err != nil {
+	if err := b.LiveRelationQuery(parent, relation).Find(dest, id); err != nil {
 		return err
 	}
 	// Check if Find actually populated dest by inspecting the PK field.
@@ -486,6 +528,9 @@ func FindOrNew(b Builder, info RelationInfo, parent any, relation string, id any
 		return errors.OrmRelationUnsupported.Args(relation, ModelTypeName(dest), "no primary key")
 	}
 	if isZero {
+		if _, err := b.SeedNewModel(dest); err != nil {
+			return err
+		}
 		// Not found — set FK on the zero-valued dest.
 		return SetRelationFKOnChild(b, info, parent, dest)
 	}
@@ -494,10 +539,9 @@ func FindOrNew(b Builder, info RelationInfo, parent any, relation string, id any
 }
 
 // FirstOrNew is the HasOneOrMany / through arm of FirstOrNewRelation: the first related row
-// matching attrs, or dest filled with attrs+values (values win) and — for the HasOneOrMany kinds
-// — the pre-set FK (and morph type); nothing is persisted. HasOneOrMany::firstOrNew
-// (HasOneOrMany.php:244-254) and HasOneOrManyThrough::firstOrNew, whose through kinds carry no key
-// on the related row, so newInstance() alone is the whole response.
+// matching attrs on the live relation query, or dest filled with DefaultAttributes <
+// pendingAttributes < attrs < values and — for the HasOneOrMany kinds — the pre-set FK (and morph
+// type); nothing is persisted.
 func FirstOrNew(b Builder, info RelationInfo, parent any, relation string, attrs map[string]any, values map[string]any, dest any) error {
 	found, err := RelationFirst(b, parent, relation, attrs, dest, false)
 	if err != nil {
@@ -506,7 +550,9 @@ func FirstOrNew(b Builder, info RelationInfo, parent any, relation string, attrs
 	if found {
 		return nil
 	}
-	// Not found — newModelInstance(array_merge(attrs, values)), then the foreign attributes.
+	if _, err := b.SeedNewModel(dest); err != nil {
+		return err
+	}
 	if err := ApplyAttrMap(b, dest, attrs); err != nil {
 		return err
 	}
@@ -571,5 +617,5 @@ func UpdateOrCreate(b Builder, info RelationInfo, parent any, relation string, a
 		return err
 	}
 
-	return b.NewQuery().Save(dest)
+	return b.WriteSession().Save(dest)
 }

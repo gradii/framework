@@ -261,11 +261,18 @@ func (e *errEngineQuery) WhereKeyNot(_ any) EngineQuery                      { r
 func (e *errEngineQuery) Except(_ any) EngineQuery                           { return e }
 func (e *errEngineQuery) WithAttributes(_ any, _ ...any) EngineQuery         { return e }
 func (e *errEngineQuery) WithoutEvents() EngineQuery                         { return e }
+func (e *errEngineQuery) WithoutTouching() EngineQuery                       { return e }
+func (e *errEngineQuery) WithoutTouchingOn(_ ...any) EngineQuery             { return e }
 func (e *errEngineQuery) ApplyScope(_ string, _ func(EngineQuery) EngineQuery) EngineQuery {
 	return e
 }
 func (e *errEngineQuery) RemoveScope(_ string) EngineQuery                   { return e }
+func (e *errEngineQuery) RemoveScopes(_ ...string) EngineQuery               { return e }
+func (e *errEngineQuery) RemoveAllScopes() EngineQuery                       { return e }
+func (e *errEngineQuery) RemovedScopes() []string                            { return nil }
 func (e *errEngineQuery) Without(_ ...string) EngineQuery                    { return e }
+func (e *errEngineQuery) WithoutEagerLoads() EngineQuery                     { return e }
+func (e *errEngineQuery) AfterQuery(_ func(any) error) EngineQuery           { return e }
 func (e *errEngineQuery) WithoutTimestamps(_ func() error) error             { return e.err }
 func (e *errEngineQuery) WithTrashed() EngineQuery                           { return e }
 func (e *errEngineQuery) WithoutTrashed() EngineQuery                        { return e }

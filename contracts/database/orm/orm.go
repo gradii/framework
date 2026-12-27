@@ -596,6 +596,12 @@ type EngineQuery interface {
 	WithAttributes(attributes any, args ...any) EngineQuery
 	// WithoutEvents disables event firing for the query.
 	WithoutEvents() EngineQuery
+	// WithoutTouching returns an isolated query handle with relationship touching disabled for all
+	// models across this query/session and any derived relation writes.
+	WithoutTouching() EngineQuery
+	// WithoutTouchingOn returns an isolated query handle with relationship touching disabled for
+	// the given model types (and models embedding them) across this query/session.
+	WithoutTouchingOn(models ...any) EngineQuery
 	// ApplyScope mounts a named scope on this query — Laravel's withGlobalScope($name, $scope) — and
 	// returns the query. The scope runs when a statement is prepared from the query, not at call
 	// time (Scopes() is the immediate form), on the copy that statement compiles from, in mount
@@ -618,9 +624,24 @@ type EngineQuery interface {
 	//
 	// The built-in scopes answer to the names in contracts/database/orm/scope.go.
 	RemoveScope(name string) EngineQuery
+	// RemoveScopes removes the named scopes from this query and records their removal, mirroring
+	// Eloquent's Builder::withoutGlobalScopes($scopes) when specific scope names are given.
+	RemoveScopes(names ...string) EngineQuery
+	// RemoveAllScopes removes every scope mounted on this query and suppresses built-in soft-delete
+	// scopes, mirroring Eloquent's Builder::withoutGlobalScopes() with no arguments.
+	RemoveAllScopes() EngineQuery
+	// RemovedScopes returns the names of scopes removed from this query, mirroring Eloquent's
+	// Builder::removedScopes().
+	RemovedScopes() []string
 	// Without removes the given relations from the eager-load list set by With.
 	// Mirrors fedaco's without().
 	Without(relations ...string) EngineQuery
+	// WithoutEagerLoads clears every relationship queued for eager loading on this query, mirroring
+	// Eloquent's Builder::withoutEagerLoads().
+	WithoutEagerLoads() EngineQuery
+	// AfterQuery registers a callback invoked on hydrated query results, mirroring Eloquent's
+	// Builder::afterQuery().
+	AfterQuery(callback func(dest any) error) EngineQuery
 	// WithoutTimestamps runs the callback with the query's automatic created_at / updated_at
 	// stamping suspended, mirroring Eloquent's HasTimestamps::withoutTimestamps for the query-level
 	// Go surface: while a scope is active, writes through the query write neither column — a value

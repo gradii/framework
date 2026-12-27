@@ -227,9 +227,20 @@ func (b *Builder) ToAggregateSQL(aggregate core.Aggregate) (string, []any) {
 
 	clone := b.Clone()
 	if len(clone.State().Unions) == 0 && len(clone.State().Havings) == 0 {
+		preserveSelectBindings := false
+		if len(clone.State().Bindings["select"]) > 0 {
+			for _, col := range aggregate.Columns {
+				if IsExpression(col) && (!core.IsUnboundExpression(col) || strings.Contains(core.GetValueString(col), "?")) {
+					preserveSelectBindings = true
+					break
+				}
+			}
+		}
 		clone.State().Columns = nil
-		if _, ok := clone.State().Bindings["select"]; ok {
-			clone.State().Bindings["select"] = []any{}
+		if !preserveSelectBindings {
+			if _, ok := clone.State().Bindings["select"]; ok {
+				clone.State().Bindings["select"] = []any{}
+			}
 		}
 	}
 
@@ -289,7 +300,7 @@ func (b *Builder) GetCountForPagination(columns ...any) (string, []any) {
 		clone.clearBindings("order")
 
 		if clone.State().Columns == nil && len(b.State().Joins) > 0 {
-			clone.Select(core.AsString(clone.State().From) + ".*")
+			clone.Select(fromWildcard(clone.State().From))
 		}
 
 		query := b.NewQuery()

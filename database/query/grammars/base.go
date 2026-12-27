@@ -9,6 +9,7 @@ import (
 
 	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/database/schema"
+	"github.com/gradii/framework/errors"
 )
 
 // SelectComponents is Laravel's $selectComponents order. The grammar compiles in this order.
@@ -352,10 +353,18 @@ func (g *BaseGrammar) CompileComponents(b core.Query) []string {
 			}
 			compiled = d.CompileFrom(b, b.State().From)
 		case "indexHint":
-			if b.State().IndexHint == nil {
+			hint := b.State().IndexHint
+			if hint == nil {
 				continue
 			}
-			compiled = d.CompileIndexHint(b, b.State().IndexHint)
+			compiled = d.CompileIndexHint(b, hint)
+			if b.Error() != nil {
+				return nil
+			}
+			if compiled != "" && !ValidIndexHintName(hint.Index, d.Wrap("a") == "`a`") {
+				b.SetError(errors.QueryIndexNameInvalid)
+				return nil
+			}
 		case "joins":
 			if len(b.State().Joins) == 0 {
 				continue
@@ -440,6 +449,23 @@ func (g *BaseGrammar) CompileFrom(b core.Query, table any) string {
 
 // CompileIndexHint is dialect specific. The base compiles nothing.
 func (g *BaseGrammar) CompileIndexHint(b core.Query, hint *core.IndexHint) string { return "" }
+
+var indexHintNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_$]+$`)
+
+// ValidIndexHintName validates an index hint name against Laravel's /^[a-zA-Z0-9_$]+$/ guard.
+// When allowList is true (MySQL), comma-separated trimmed index names are permitted.
+func ValidIndexHintName(index string, allowList bool) bool {
+	if !allowList {
+		return indexHintNamePattern.MatchString(index)
+	}
+	parts := strings.Split(index, ",")
+	for _, part := range parts {
+		if !indexHintNamePattern.MatchString(strings.TrimSpace(part)) {
+			return false
+		}
+	}
+	return len(parts) > 0
+}
 
 // CompileJoins mirrors Grammar::compileJoins().
 func (g *BaseGrammar) CompileJoins(b core.Query, joins []core.Join) string {

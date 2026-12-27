@@ -467,7 +467,13 @@ func relatedModels(related any) []any {
 		for index := 0; index < indirect.Len(); index++ {
 			element := indirect.Index(index)
 			if element.Kind() != reflect.Pointer {
-				element = element.Addr()
+				if element.CanAddr() {
+					element = element.Addr()
+				} else {
+					ptr := reflect.New(element.Type())
+					ptr.Elem().Set(element)
+					element = ptr
+				}
 			}
 			if !element.IsNil() {
 				models = append(models, element.Interface())

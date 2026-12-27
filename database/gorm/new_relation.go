@@ -92,6 +92,8 @@ func (r *OrmBuilder) newRelationQuery(parent any, relation string) contractsorm.
 
 	state := builder.ensureRelationState()
 	state.parentSession = parentSession
+	state.liveParent = parent
+	state.liveName = relation
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany, relKindHasOneThrough, relKindHasManyThrough:
 		state.relParent = parent
@@ -757,9 +759,10 @@ func relationHooks(built *OrmBuilder, desc *relationDescriptor) relations.Hooks 
 			if relatedModel == nil {
 				return false
 			}
+			if built != nil {
+				return built.IsIgnoringTouch(relatedModel)
+			}
 
-			// Read per call: a WithoutTouching scope toggles the ignore list only for the span of
-			// its callback.
 			return databaseorm.IsIgnoringTouch(relatedModel)
 		},
 	}

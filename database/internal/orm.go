@@ -106,7 +106,7 @@ func BuildOrm(ctx context.Context, config config.Config, connection string, log 
 	if connection == "" {
 		connection = config.GetString("database.default")
 	}
-	query, dbConfig, err := gorm.BuildQuery(ctx, config, connection, log, nil, telemetryResolver)
+	query, dbConfig, err := gorm.BuildQuery(context.Background(), config, connection, log, nil, telemetryResolver)
 	if err != nil {
 		return NewOrm(ctx, config, connection, dbConfig, nil, NewQueriesCache(nil, nil), log, nil, fresh, telemetryResolver), err
 	}
@@ -170,7 +170,7 @@ func (r *Orm) connectionOrm(name string, explicit bool) *Orm {
 		orm.explicitConnection = explicit
 		return orm
 	}
-	query, dbConfig, err := gorm.BuildQuery(r.ctx, r.config, name, r.log, observers, r.telemetryResolver)
+	query, dbConfig, err := gorm.BuildQuery(context.Background(), r.config, name, r.log, observers, r.telemetryResolver)
 	if err != nil || query == nil {
 		if r.log != nil {
 			r.log.Errorf("[Orm] Init %s connection error: %v", name, err)

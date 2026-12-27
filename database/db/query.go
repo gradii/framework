@@ -141,17 +141,16 @@ func (r *Query) applyWhere(query any, args []any, boolean string) *Query {
 			r.addSimpleWhere(value, args, boolean)
 		}
 	case map[string]any:
-		// A map has always expanded into flat equality clauses here. Laravel groups an array
-		// condition in parentheses instead, which the ORM layer follows.
-		columns := make([]string, 0, len(value))
-		for column := range value {
-			columns = append(columns, column)
+		if len(value) == 0 {
+			return r
 		}
-		sort.Strings(columns)
-
-		for _, column := range columns {
-			r.addSimpleWhere(column, []any{value[column]}, boolean)
+		if len(value) == 1 && boolean == core.BooleanAnd {
+			for column, item := range value {
+				r.addSimpleWhere(column, []any{item}, core.BooleanAnd)
+			}
+			return r
 		}
+		r.addSimpleWhere(value, args, boolean)
 	case func(db.Query) db.Query:
 		if len(args) == 0 {
 			r.builder.WhereNested(func(b *querybuilder.Builder) *querybuilder.Builder {
@@ -563,23 +562,49 @@ func (r *Query) GroupBy(column ...string) db.Query {
 // column name, so it is routed to HavingRaw; anything else keeps the builder's Laravel-faithful
 // Having, which takes a column, an operator and a value (or a raw expression).
 func (r *Query) Having(query any, args ...any) db.Query {
-	r.applyHaving(query, args)
-
-	return r
+	return r.applyHaving(query, args, core.BooleanAnd)
 }
 
-// applyHaving routes the DB facade's Having shorthands onto the builder. Laravel's Having takes a
-// column, an operator and a value (or a raw expression); Goravel additionally accepts the
-// string-with-placeholder form GORM allowed, which is a raw fragment and must keep its placeholders
-// and bindings intact. This mirrors applyWhere's placeholder handling for Where.
-func (r *Query) applyHaving(query any, args []any) {
-	if value, ok := query.(string); ok && strings.Contains(value, "?") {
-		r.builder.HavingRaw(value, args, core.BooleanAnd)
-
-		return
+// applyHaving routes the DB facade's Having/OrHaving shorthands onto the builder. Laravel's Having
+// takes a column, an operator and a value (or a raw expression / nested closure); Goravel
+// additionally accepts the string-with-placeholder form GORM allowed, which is a raw fragment and
+// must keep its placeholders and bindings intact.
+func (r *Query) applyHaving(query any, args []any, boolean string) db.Query {
+	switch value := query.(type) {
+	case string:
+		trimmed := strings.TrimSpace(value)
+		if strings.Contains(value, "?") || (len(args) == 0 && strings.Contains(trimmed, " ")) {
+			r.builder.HavingRaw(value, args, boolean)
+			return r
+		}
+	case func(db.Query) db.Query:
+		if len(args) == 0 {
+			r.builder.HavingNested(func(b *querybuilder.Builder) *querybuilder.Builder {
+				return r.nested(value, b)
+			}, boolean)
+			return r
+		}
+	case func(db.Query):
+		if len(args) == 0 {
+			r.builder.HavingNested(func(b *querybuilder.Builder) *querybuilder.Builder {
+				return r.nested(func(child db.Query) db.Query {
+					value(child)
+					return child
+				}, b)
+			}, boolean)
+			return r
+		}
 	}
 
-	r.builder.Having(query, args...)
+	adaptedQuery := r.subquery(query)
+	adaptedArgs := r.subqueries(args)
+	if boolean == core.BooleanOr {
+		r.builder.OrHaving(adaptedQuery, adaptedArgs...)
+	} else {
+		r.builder.Having(adaptedQuery, adaptedArgs...)
+	}
+
+	return r
 }
 
 // OrderBy adds an order clause.
@@ -842,17 +867,77 @@ func buildSelectForCount(q *Query) error {
 
 	columns := []any{"*"}
 	if len(selects) == 1 {
-		column := asString(selects[0])
-		if str.Of(column).Trim().Contains(" ") {
-			column = str.Of(column).Split(" ")[0]
+		if querybuilder.IsExpression(selects[0]) {
+			columns = []any{stripTopLevelExpressionAlias(selects[0])}
+		} else {
+			column := asString(selects[0])
+			if str.Of(column).Trim().Contains(" ") {
+				column = str.Of(column).Split(" ")[0]
+			}
+			columns = []any{column}
 		}
-		columns = []any{column}
 	}
 
 	q.builder = q.builder.CloneWithout("orders", "limit", "offset").CloneWithoutBindings("order")
 	q.builder.SetAggregate("count", columns)
 
 	return nil
+}
+
+// stripTopLevelExpressionAlias strips a trailing top-level " as <alias>" from a select expression
+// (such as one created by SelectSub or SelectRaw("expr as alias")) so it compiles validly inside
+// COUNT(...), while preserving expressions without a top-level alias (e.g. CAST(x AS INT)).
+func stripTopLevelExpressionAlias(expr any) any {
+	raw := core.GetValueString(expr)
+	stripped := stripTopLevelAs(raw)
+	if stripped == raw {
+		return expr
+	}
+	return core.Expression{Value: stripped, Unbound: core.IsUnboundExpression(expr)}
+}
+
+func stripTopLevelAs(sql string) string {
+	depth := 0
+	var quote byte
+	lastAsPos := -1
+	lower := strings.ToLower(sql)
+
+	for i := 0; i < len(sql); i++ {
+		ch := sql[i]
+		if quote != 0 {
+			if ch == quote {
+				if i+1 < len(sql) && sql[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
+			} else if ch == '\\' && quote == '\'' {
+				i++
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"', '`':
+			quote = ch
+		case '[':
+			quote = ']'
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && i+4 <= len(sql) && lower[i:i+4] == " as " {
+				lastAsPos = i
+			}
+		}
+	}
+
+	if lastAsPos > 0 {
+		return strings.TrimSpace(sql[:lastAsPos])
+	}
+	return sql
 }
 
 // --- reads -------------------------------------------------------------------
@@ -871,13 +956,14 @@ func (r *Query) Count() (int64, error) {
 
 	var count int64
 	now := carbon.Now()
-	if err := q.readBuilder.GetContext(q.ctx, &count, sql, args...); err != nil {
-		q.trace(q.readBuilder, sql, args, now, -1, err)
-
+	err = q.readBuilder.GetContext(q.ctx, &count, sql, args...)
+	if errors.Is(err, databasesql.ErrNoRows) {
+		err = nil
+	}
+	q.trace(q.readBuilder, sql, args, now, -1, err)
+	if err != nil {
 		return 0, err
 	}
-
-	q.trace(q.readBuilder, sql, args, now, -1, nil)
 
 	return count, nil
 }
@@ -1027,7 +1113,28 @@ func (r *Query) FindOr(dest any, id any, callback func() error) error {
 
 // Value retrieves a single column of the first row.
 func (r *Query) Value(column string, dest any) error {
-	return r.onceWithColumns([]any{column}, func() error { return r.First(dest) })
+	if r.builder.Selects() == nil {
+		return r.onceWithColumns([]any{column}, func() error { return r.First(dest) })
+	}
+
+	target := reflect.ValueOf(dest)
+	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() {
+		return errors.DatabaseUnsupportedType.Args(fmt.Sprintf("%T", dest), "non-nil pointer")
+	}
+	if isPluckRowTarget(target.Elem().Type()) {
+		return r.onceWithColumns([]any{column}, func() error { return r.First(dest) })
+	}
+
+	var row map[string]any
+	if err := r.onceWithColumns([]any{column}, func() error { return r.First(&row) }); err != nil {
+		return err
+	}
+	if row == nil {
+		clearDestination(dest)
+		return nil
+	}
+
+	return assignPluckValue(target.Elem(), extractColumnFromRow(row, column))
 }
 
 // RawValue retrieves a single raw expression value from the first row. It mirrors Laravel's
@@ -1061,24 +1168,10 @@ func (r *Query) Pluck(column string, dest any) error {
 		return err
 	}
 
-	key := strings.TrimSpace(stripTableForPluck(column))
 	slice := reflect.MakeSlice(sliceType, 0, len(rows))
 	for _, row := range rows {
-		value, ok := row[key]
-		if !ok && key != column {
-			value, ok = row[column]
-		}
-		if !ok {
-			for k, v := range row {
-				if strings.EqualFold(k, key) {
-					value = v
-					break
-				}
-			}
-		}
-
 		elem := reflect.New(elemType).Elem()
-		if err := assignPluckValue(elem, value); err != nil {
+		if err := assignPluckValue(elem, extractColumnFromRow(row, column)); err != nil {
 			return err
 		}
 		slice = reflect.Append(slice, elem)
@@ -1087,6 +1180,22 @@ func (r *Query) Pluck(column string, dest any) error {
 	destValue.Elem().Set(slice)
 
 	return nil
+}
+
+func extractColumnFromRow(row map[string]any, column string) any {
+	key := strings.TrimSpace(stripTableForPluck(column))
+	value, ok := row[key]
+	if !ok && key != column {
+		value, ok = row[column]
+	}
+	if !ok {
+		for k, v := range row {
+			if strings.EqualFold(k, key) {
+				return v
+			}
+		}
+	}
+	return value
 }
 
 // isPluckRowTarget reports whether a slice element type represents a whole-row destination (a map
@@ -1687,7 +1796,7 @@ func (r *Query) Insert(data any) (*db.Result, error) {
 	}
 
 	now := carbon.Now()
-	result, err := r.writeBuilder.ExecContext(r.ctx, sql, args...)
+	result, err := r.writeBuilder.ExecContext(operationContext(r.ctx, r.writeBuilder, statementOperation), sql, args...)
 	if err != nil {
 		r.trace(r.writeBuilder, sql, args, now, -1, err)
 
@@ -1956,14 +2065,18 @@ func (r *Query) expandInGroup(columns []string, operator, value any, innerBoolea
 		return false
 	}
 
-	values, ok := sliceValues(value)
-	if !ok {
+	var inValues any
+	if querybuilder.IsQueryable(value) {
+		inValues = value
+	} else if values, isSlice := sliceValues(value); isSlice {
+		inValues = values
+	} else {
 		return false
 	}
 
 	r.builder.WhereNested(func(b *querybuilder.Builder) *querybuilder.Builder {
 		for _, column := range columns {
-			b.WhereIn(column, values, innerBoolean, not)
+			b.WhereIn(column, inValues, innerBoolean, not)
 		}
 
 		return b

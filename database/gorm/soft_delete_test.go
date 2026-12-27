@@ -102,19 +102,21 @@ func TestSoftDeleteOrDelete_RewritesFrameworkTypeToUpdate(t *testing.T) {
 	assert.Equal(t, 1, bindings[1])
 }
 
-// Asking for the trashed rows too removes the row instead of stamping it.
-func TestSoftDeleteOrDelete_UnscopedStaysADelete(t *testing.T) {
+// WithTrashed removes only SoftDeletingScope, so Delete still soft-deletes (stamping deleted_at)
+// without appending `AND deleted_at IS NULL`, matching Laravel's User::withTrashed()->where(...)->delete().
+// Only ForceDelete executes a physical DELETE FROM on soft-deletable models.
+func TestSoftDeleteOrDelete_WithTrashedStillSoftDeletesWithoutNullPredicate(t *testing.T) {
 	q := newRelQueryWith(t, &softDeleteUser{}).Where("id", 1).(*OrmBuilder).WithTrashed().(*OrmBuilder)
 
-	_, ok := q.softDeleteColumn()
-	assert.False(t, ok, "an unscoped delete must not be rewritten")
+	column, ok := q.softDeleteColumn()
+	require.True(t, ok, "WithTrashed().Delete() must still soft-delete soft-deletable models")
 
-	statement, bindings, err := q.compileDelete()
+	statement, bindings, err := q.compileSoftDeleteUpdate(map[string]any{column: q.softDeleteValue()})
 	require.NoError(t, err)
 
-	assert.Contains(t, statement, `delete from "soft_users"`)
-	assert.NotContains(t, statement, "deleted_at")
-	assert.Equal(t, []any{1}, bindings)
+	assert.Equal(t, `update "soft_users" set "deleted_at" = ? where "id" = ?`, statement)
+	assert.Len(t, bindings, 2)
+	assert.Equal(t, 1, bindings[1])
 }
 
 // A delete with nothing naming its rows is refused rather than compiled into a statement that would

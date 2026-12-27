@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gradii/framework/contracts/database/factory"
+	ormcontract "github.com/gradii/framework/contracts/database/orm"
 	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
@@ -228,4 +229,161 @@ func TestFactoryNilAndInvalidDestinationGuards(t *testing.T) {
 	var model MappedModel
 	assert.ErrorIs(t, fac.Create(&model), errors.OrmInstanceNotInitialized)
 	assert.ErrorIs(t, fac.CreateQuietly(&model), errors.OrmInstanceNotInitialized)
+}
+
+type ZeroAttrModel struct {
+	ID     uint
+	Name   string
+	Active bool
+	Score  int
+}
+
+func (*ZeroAttrModel) Factory() factory.Factory { return &ZeroAttrModelFactory{} }
+
+type ZeroAttrModelFactory struct{}
+
+func (*ZeroAttrModelFactory) Definition() map[string]any {
+	return map[string]any{
+		"Name":   "DefaultName",
+		"Active": true,
+		"Score":  10,
+	}
+}
+
+type recordedFactoryCreate struct {
+	withoutEvents bool
+	withZero      []string
+	model         ZeroAttrModel
+}
+
+type recordingFactoryQuery struct {
+	ormcontract.EngineQuery
+	records       *[]recordedFactoryCreate
+	nextID        *uint
+	withoutEvents bool
+	withZero      []string
+}
+
+func newRecordingFactoryQuery() (*recordingFactoryQuery, *[]recordedFactoryCreate) {
+	records := &[]recordedFactoryCreate{}
+	nextID := uint(1)
+	return &recordingFactoryQuery{records: records, nextID: &nextID}, records
+}
+
+func (q *recordingFactoryQuery) NewSessionQuery() ormcontract.EngineQuery {
+	return &recordingFactoryQuery{
+		records:       q.records,
+		nextID:        q.nextID,
+		withoutEvents: q.withoutEvents,
+	}
+}
+
+func (q *recordingFactoryQuery) WithoutEvents() ormcontract.EngineQuery {
+	cp := *q
+	cp.withoutEvents = true
+	return &cp
+}
+
+func (q *recordingFactoryQuery) WithZero(columns ...string) ormcontract.EngineQuery {
+	cp := *q
+	cp.withZero = append(append([]string(nil), q.withZero...), columns...)
+	return &cp
+}
+
+func (q *recordingFactoryQuery) Create(value any) error {
+	m := value.(*ZeroAttrModel)
+	if m.ID == 0 {
+		m.ID = *q.nextID
+		*q.nextID++
+	}
+	if !q.withoutEvents {
+		m.Name = m.Name + "[event]"
+	}
+	*q.records = append(*q.records, recordedFactoryCreate{
+		withoutEvents: q.withoutEvents,
+		withZero:      append([]string(nil), q.withZero...),
+		model:         *m,
+	})
+	return nil
+}
+
+func TestS6_VariadicAttributesMergeAndMakeReplacesPreExistingSlice(t *testing.T) {
+	models := []ZeroAttrModel{{ID: 99, Name: "stale"}}
+	err := NewFactoryImpl(nil).Count(2).Make(
+		&models,
+		map[string]any{"Name": "First", "Score": 5},
+		nil,
+		map[string]any{"Name": "Final", "Active": false},
+	)
+	require.NoError(t, err)
+	require.Len(t, models, 2, "Make must allocate a fresh slice instead of appending to stale elements")
+	for _, m := range models {
+		assert.Equal(t, uint(0), m.ID)
+		assert.Equal(t, "Final", m.Name)
+		assert.False(t, m.Active)
+		assert.Equal(t, 5, m.Score)
+	}
+}
+
+func TestS6_CreateAndCreateQuietlyPreserveExplicitZerosAndFirePerModelCreate(t *testing.T) {
+	t.Run("single model Create preserves explicit zero values and fires events", func(t *testing.T) {
+		query, records := newRecordingFactoryQuery()
+		var user ZeroAttrModel
+		err := NewFactoryImpl(query).Create(
+			&user,
+			map[string]any{"Active": false},
+			map[string]any{"Score": 0, "Name": ""},
+		)
+		require.NoError(t, err)
+		require.Len(t, *records, 1)
+		assert.False(t, (*records)[0].withoutEvents)
+		assert.Equal(t, []string{"Active", "Name", "Score"}, (*records)[0].withZero)
+		assert.Equal(t, uint(1), user.ID)
+		assert.Equal(t, "[event]", user.Name)
+		assert.False(t, user.Active)
+		assert.Equal(t, 0, user.Score)
+	})
+
+	t.Run("slice and pointer slice Create persist per model and replace stale slice", func(t *testing.T) {
+		query, records := newRecordingFactoryQuery()
+		users := []ZeroAttrModel{{ID: 777, Name: "stale"}}
+		err := NewFactoryImpl(query).Count(2).Create(&users, map[string]any{"Score": 0})
+		require.NoError(t, err)
+		require.Len(t, users, 2)
+		require.Len(t, *records, 2)
+		assert.Equal(t, uint(1), users[0].ID)
+		assert.Equal(t, uint(2), users[1].ID)
+		assert.Equal(t, "DefaultName[event]", users[0].Name)
+		assert.Equal(t, []string{"Score"}, (*records)[0].withZero)
+		assert.Equal(t, []string{"Score"}, (*records)[1].withZero)
+
+		// Subsequent call without zero overrides must not inherit WithZero from earlier call.
+		var ptrUsers []*ZeroAttrModel
+		require.NoError(t, NewFactoryImpl(query).Count(2).CreateQuietly(&ptrUsers))
+		require.Len(t, ptrUsers, 2)
+		require.Len(t, *records, 4)
+		assert.True(t, (*records)[2].withoutEvents)
+		assert.Empty(t, (*records)[2].withZero)
+		assert.Equal(t, "DefaultName", ptrUsers[0].Name)
+		assert.Equal(t, uint(3), ptrUsers[0].ID)
+		assert.Equal(t, uint(4), ptrUsers[1].ID)
+	})
+
+	t.Run("arrays and pointer arrays work with Create and CreateQuietly", func(t *testing.T) {
+		query, records := newRecordingFactoryQuery()
+		var arr [2]ZeroAttrModel
+		require.NoError(t, NewFactoryImpl(query).Create(&arr, map[string]any{"Active": false}))
+		require.Len(t, *records, 2)
+		assert.Equal(t, uint(1), arr[0].ID)
+		assert.Equal(t, uint(2), arr[1].ID)
+		assert.False(t, arr[0].Active)
+		assert.Equal(t, []string{"Active"}, (*records)[0].withZero)
+
+		var ptrArr [2]*ZeroAttrModel
+		require.NoError(t, NewFactoryImpl(query).Count(1).CreateQuietly(&ptrArr, map[string]any{"Score": 0}))
+		require.NotNil(t, ptrArr[0])
+		assert.Nil(t, ptrArr[1])
+		assert.Equal(t, uint(3), ptrArr[0].ID)
+		assert.Equal(t, "DefaultName", ptrArr[0].Name)
+	})
 }

@@ -3,6 +3,7 @@ package gorm
 import (
 	"reflect"
 
+	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/internal/annotation"
 	"github.com/gradii/framework/database/internal/reflectx"
 	rowscan "github.com/gradii/framework/database/internal/scan"
@@ -37,26 +38,47 @@ func (r *Row) Scan(value any) error {
 		return err
 	}
 
+	if r.query == nil {
+		return nil
+	}
+
 	// A cursor row of a many-to-many relation read carries its pivot_ aliases like any other
 	// relation row, so the streamed row hydrates the model's declared Pivot struct before the
 	// caller sees it.
-	if r.query != nil {
-		if err := r.query.hydratePivotRow(r.row, reflect.ValueOf(value)); err != nil {
+	if err := r.query.hydratePivotRow(r.row, reflect.ValueOf(value)); err != nil {
+		return err
+	}
+
+	if len(r.query.eagerLoad) > 0 {
+		// Per-row eager loading for the Cursor() path on an isolated fresh query handle carrying
+		// the cursor statement's eager-load entries.
+		query := r.query.fresh()
+		query.withoutEvents = r.query.withoutEvents
+		query.eagerLoad = append([]eagerLoadEntry(nil), r.query.eagerLoad...)
+		if err := query.applyEagerLoads(value); err != nil {
 			return err
 		}
 	}
 
-	if r.query == nil || len(r.query.eagerLoad) == 0 {
-		return nil
+	if isModelStructTarget(value) {
+		if _, err := r.query.event(contractsorm.EventRetrieved, r.query.model, value); err != nil {
+			return err
+		}
 	}
 
-	// Per-row eager loading for the Cursor() path on an isolated fresh query handle carrying the
-	// cursor statement's eager-load entries.
-	query := r.query.fresh()
-	query.withoutEvents = r.query.withoutEvents
-	query.eagerLoad = append([]eagerLoadEntry(nil), r.query.eagerLoad...)
+	return r.query.ApplyAfterQueryCallbacks(value)
+}
 
-	return query.applyEagerLoads(value)
+func isModelStructTarget(value any) bool {
+	if value == nil {
+		return false
+	}
+	rv := reflect.ValueOf(value)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return false
+	}
+	elem := rv.Elem()
+	return elem.Kind() == reflect.Struct && !isColumnType(elem.Type())
 }
 
 // scanRow maps cursor results with the same gorm tags used by SQL row scanning.

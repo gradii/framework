@@ -321,12 +321,9 @@ func TestBelongsToManySyncTouchesParent_SyncInsideWithoutTouchingDoesNotBump(t *
 	carbon.SetTestNow(carbon.Parse("2021-07-20 19:13:14"))
 
 	// Eloquent::withoutTouching in the oracle probe; the Go stand-in for the article's class is
-	// WithoutTouchingOn([TestArticle]) — the fixture embeds Timestamps, not the base Model, so the
-	// Model-scoped WithoutTouching does not reach it.
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&belongsToManySyncTouchesParentArticle{}}, func() error {
-		_, err := tx.Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Sync([]any{1})
-		return err
-	}))
+	// WithoutTouchingOn(&TestArticle{}), scoped to the derived session handle.
+	_, err = tx.WithoutTouchingOn(&belongsToManySyncTouchesParentArticle{}).Many2Many[belongsToManySyncTouchesParentUser](&article, "Users").Sync([]any{1})
+	require.NoError(t, err)
 
 	// The pivot row is gone — the detach still wrote — but the article's timestamps stayed put,
 	// in the row and on the in-memory instance.

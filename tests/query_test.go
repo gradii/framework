@@ -1922,7 +1922,7 @@ func (s *QueryTestSuite) TestEvent_Restoring() {
 		s.Nil(err)
 		s.Require().NotNil(user1)
 		s.True(user1.ID > 0)
-		s.Equal("event_restoring_name", user1.Name)
+		s.Equal("event_restoring_name1", user1.Name)
 		s.Equal("event_restoring_avatar", user1.Avatar)
 	}
 }
@@ -1948,7 +1948,7 @@ func (s *QueryTestSuite) TestEvent_Retrieved() {
 				},
 			},
 			{
-				name: "not trigger when Find by slice struct",
+				name: "trigger when Get by slice struct",
 				setup: func() {
 					ctx := context.WithValue(context.Background(), "event", "retrieved event with slice struct")
 
@@ -1956,7 +1956,7 @@ func (s *QueryTestSuite) TestEvent_Retrieved() {
 					s.Nil(err)
 					s.Require().Equal(1, len(users))
 					s.True(users[0].ID > 0)
-					s.Equal("event_retrieved_name", users[0].Name)
+					s.Equal("event_retrieved_name1", users[0].Name)
 				},
 			},
 			{
@@ -2691,7 +2691,7 @@ func (s *QueryTestSuite) TestAppliedScopes() {
 				s.Equal("name_scope", globalScope.Name)
 
 				globalScope1, err := AppliedScopes(query.Query[GlobalScope]()).Where("avatar", "avatar_scope1").FindOrFail()
-				s.EqualError(err, errors.OrmRecordNotFound.Error())
+				s.ErrorIs(err, errors.OrmRecordNotFound)
 				s.Nil(globalScope1)
 			})
 

@@ -38,7 +38,7 @@ func TestPostgresCreateTableOptions(t *testing.T) {
 		})
 		assert.Equal(t, []string{
 			`create table "public"."app_users" ("id" bigserial not null primary key, "email" varchar(120) not null)`,
-			`alter sequence "public"."app_users_id_seq" restart with 500`,
+			`select setval(pg_get_serial_sequence('"public"."app_users"', 'id'), 500, false)`,
 		}, sqls)
 	})
 
@@ -51,7 +51,7 @@ func TestPostgresCreateTableOptions(t *testing.T) {
 		})
 		assert.Equal(t, []string{
 			`create temporary table "temp_jobs" ("id" bigserial not null primary key, "payload" text not null)`,
-			`alter sequence "temp_jobs_id_seq" restart with 42`,
+			`select setval(pg_get_serial_sequence('"temp_jobs"', 'id'), 42, false)`,
 		}, sqls)
 	})
 
@@ -80,8 +80,8 @@ func TestPostgresAlterChangeIdentityAndGeneratedColumns(t *testing.T) {
 		})
 		assert.Equal(t, []string{
 			`alter table "users" add column "nickname" varchar(60) null default 'guest'`,
-			`alter table "users" alter column "title" type varchar(120) collate "C", alter column "title" set not null, alter column "title" set default 'member'`,
-			`alter table "users" alter column "visits" type integer, alter column "visits" drop not null, alter column "visits" drop default`,
+			`alter table "users" alter column "title" type varchar(120) collate "C", alter column "title" set not null, alter column "title" set default 'member', alter column "title" drop identity if exists`,
+			`alter table "users" alter column "visits" type integer, alter column "visits" drop not null, alter column "visits" drop default, alter column "visits" drop identity if exists`,
 			`comment on column "users"."title" is 'Role title'`,
 			`comment on column "users"."visits" is NULL`,
 		}, sqls)
@@ -139,7 +139,7 @@ func TestPostgresAlterChangeIdentityAndGeneratedColumns(t *testing.T) {
 			bp.Integer("stored_total").StoredAs(nil).Default(0).Change()
 		})
 		assert.Equal(t, []string{
-			`alter table "products" alter column "stored_total" drop expression if exists, alter column "stored_total" type integer, alter column "stored_total" set not null, alter column "stored_total" set default '0'`,
+			`alter table "products" alter column "stored_total" drop expression if exists, alter column "stored_total" type integer, alter column "stored_total" set not null, alter column "stored_total" set default '0', alter column "stored_total" drop identity if exists`,
 			`comment on column "products"."stored_total" is NULL`,
 		}, dropExprSqls)
 
@@ -336,7 +336,7 @@ func TestPostgresAllColumnTypes(t *testing.T) {
 		require.True(t, handled)
 		assert.Equal(t, []contractsdriver.SchemaStatement{
 			{SQL: `alter table "users" drop constraint "` + oldName + `"`},
-			{SQL: `alter table "users" alter column "state" type varchar(255), alter column "state" set not null, alter column "state" set default 'active'`},
+			{SQL: `alter table "users" alter column "state" type varchar(255), alter column "state" set not null, alter column "state" set default 'active', alter column "state" drop identity if exists`},
 			{SQL: `alter table "users" add constraint "` + oldName + `" check ("state" in ('active', 'inactive', 'pending'))`},
 			{SQL: `comment on column "users"."state" is NULL`},
 		}, stmts)

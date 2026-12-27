@@ -98,6 +98,28 @@ func (c relationChain[R, Self]) Clone() Self {
 	return c.wrapNext(raw)
 }
 
+func (c relationChain[R, Self]) cloneRaw() RelationQuery {
+	raw := c.safeRel()
+	if ic, ok := raw.(interface{ InternalClone() EngineQuery }); ok {
+		return rewrapRelationQuery(raw, ic.InternalClone())
+	}
+	if unwrapper, ok := raw.(interface{ UnwrapBuilder() EngineQuery }); ok {
+		if inner := unwrapper.UnwrapBuilder(); inner != nil {
+			if ic, ok := inner.(interface{ InternalClone() EngineQuery }); ok {
+				return rewrapRelationQuery(raw, ic.InternalClone())
+			}
+			if cloner, ok := inner.(QueryWithClone); ok {
+				return rewrapRelationQuery(raw, cloner.Clone())
+			}
+		}
+	}
+	if cloner, ok := raw.(QueryWithClone); ok {
+		return rewrapRelationQuery(raw, cloner.Clone())
+	}
+
+	return raw
+}
+
 // WithContext returns a copy of this typed relation builder bound to ctx.
 func (c relationChain[R, Self]) WithContext(ctx context.Context) Self {
 	raw := c.safeRel()
@@ -733,6 +755,14 @@ func (c relationChain[R, Self]) WithoutEvents() Self {
 	return c.wrap(c.safeRel().WithoutEvents())
 }
 
+func (c relationChain[R, Self]) WithoutTouching() Self {
+	return c.wrapNext(c.cloneRaw().WithoutTouching())
+}
+
+func (c relationChain[R, Self]) WithoutTouchingOn(models ...any) Self {
+	return c.wrapNext(c.cloneRaw().WithoutTouchingOn(models...))
+}
+
 func (c relationChain[R, Self]) WithTrashed() Self {
 	return c.wrap(c.safeRel().WithTrashed())
 }
@@ -772,6 +802,32 @@ func (c relationChain[R, Self]) ApplyScope(name string, scope func(Query[R]) Que
 
 func (c relationChain[R, Self]) RemoveScope(name string) Self {
 	return c.wrapNext(c.safeRel().RemoveScope(name))
+}
+
+func (c relationChain[R, Self]) RemoveScopes(names ...string) Self {
+	return c.wrapNext(c.safeRel().RemoveScopes(names...))
+}
+
+func (c relationChain[R, Self]) RemoveAllScopes() Self {
+	return c.wrapNext(c.safeRel().RemoveAllScopes())
+}
+
+func (c relationChain[R, Self]) RemovedScopes() []string {
+	return c.safeRel().RemovedScopes()
+}
+
+func (c relationChain[R, Self]) AfterQuery(callback func(items []*R) error) Self {
+	if callback == nil {
+		return c.wrapNext(c.safeRel())
+	}
+
+	return c.wrapNext(c.safeRel().AfterQuery(func(dest any) error {
+		items, ok := adaptAfterQueryItems[R](dest)
+		if !ok {
+			return nil
+		}
+		return callback(items)
+	}))
 }
 
 func (c relationChain[R, Self]) When(condition bool, callback func(Query[R]) Query[R], falseCallback ...func(Query[R]) Query[R]) Self {
@@ -832,6 +888,10 @@ func (c relationChain[R, Self]) WithOnly(args ...any) Self {
 
 func (c relationChain[R, Self]) Without(relations ...string) Self {
 	return c.wrap(c.safeRel().Without(relations...))
+}
+
+func (c relationChain[R, Self]) WithoutEagerLoads() Self {
+	return c.wrap(c.safeRel().WithoutEagerLoads())
 }
 
 func (c relationChain[R, Self]) Has(relation string, args ...any) Self {
@@ -1702,6 +1762,15 @@ func (b BelongsToQuery[R]) Associate(owner *R) error {
 		return b.typed.Associate(nil)
 	}
 	return b.typed.Associate(owner)
+}
+
+// AssociateKey sets parent's BelongsTo foreign key directly to the given scalar owner key (or clears
+// it when key is nil), clearing any stale in-memory relation pointer on parent and persisting parent.
+func (b BelongsToQuery[R]) AssociateKey(key any) error {
+	if b.typed == nil {
+		return relationBuilderError(b.rel)
+	}
+	return b.typed.Associate(key)
 }
 
 func (b BelongsToQuery[R]) Dissociate() error {

@@ -54,9 +54,6 @@ func (r *OrmBuilder) ApplyScope(name string, scope func(contractsorm.EngineQuery
 	remounted := slices.Contains(r.removedScopes, name)
 	r.scopes = setMountedScope(r.scopes, name, scope, remounted)
 	r.removedScopes = dropScopeName(r.removedScopes, name)
-	if name == contractsorm.SoftDeletingScope {
-		r.unscopedDelete = false
-	}
 
 	return r
 }
@@ -67,6 +64,16 @@ func (r *OrmBuilder) RemoveScope(name string) contractsorm.EngineQuery {
 	r.scopes = removeMountedScope(r.scopes, name)
 	if !slices.Contains(r.removedScopes, name) {
 		r.removedScopes = append(r.removedScopes, name)
+	}
+
+	return r
+}
+
+// RemoveScopes removes the named scopes from this query and records their removal, mirroring
+// Eloquent's Builder::withoutGlobalScopes($scopes).
+func (r *OrmBuilder) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	for _, name := range names {
+		r.RemoveScope(name)
 	}
 
 	return r
@@ -103,14 +110,12 @@ func (r *OrmBuilder) RemoveAllScopes() contractsorm.EngineQuery {
 
 func (r *OrmBuilder) WithTrashed() contractsorm.EngineQuery {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
-	r.unscopedDelete = true
 
 	return r
 }
 
 func (r *OrmBuilder) WithoutTrashed() contractsorm.EngineQuery {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
-	r.unscopedDelete = false
 	r.deferWhere(core.BooleanAnd, &deferredWhere{withoutTrashed: true})
 
 	return r
@@ -118,7 +123,6 @@ func (r *OrmBuilder) WithoutTrashed() contractsorm.EngineQuery {
 
 func (r *OrmBuilder) OnlyTrashed() contractsorm.EngineQuery {
 	r.RemoveScope(contractsorm.SoftDeletingScope)
-	r.unscopedDelete = false
 	r.deferWhere(core.BooleanAnd, &deferredWhere{onlyTrashed: true})
 
 	return r

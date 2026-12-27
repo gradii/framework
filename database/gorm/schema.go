@@ -129,11 +129,11 @@ func findStructField(model any, predicate func(reflect.StructField) bool) (refle
 func findFieldIn(structType reflect.Type, predicate func(reflect.StructField) bool) (reflect.StructField, bool) {
 	for i := 0; i < structType.NumField(); i++ {
 		field := structType.Field(i)
-		if !field.IsExported() {
+		if !field.IsExported() && !field.Anonymous {
 			continue
 		}
 
-		if predicate(field) {
+		if field.IsExported() && predicate(field) {
 			return field, true
 		}
 

@@ -3039,10 +3039,8 @@ func TestIntegration_TouchingChildModelRespectsParentNoTouching(t *testing.T) {
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingUser{}}, func() error {
-		_, err := tx.Query[integrationTouchingPost]().Model(&post).Touch()
-		return err
-	}))
+	_, err := tx.WithoutTouchingOn(&integrationTouchingUser{}).Query[integrationTouchingPost]().Model(&post).Touch()
+	require.NoError(t, err)
 
 	reloadedPost := integrationReloadTouching[integrationTouchingPost](t, tx, 1)
 	require.NotNil(t, reloadedPost.UpdatedAt)
@@ -3068,10 +3066,8 @@ func TestIntegration_UpdatingChildPostRespectsNoTouchingDefinition(t *testing.T)
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingUser{}}, func() error {
-		_, err := tx.Query[integrationTouchingPost]().Model(&post).Update(map[string]any{"name": "Updated"})
-		return err
-	}))
+	_, err := tx.WithoutTouchingOn(&integrationTouchingUser{}).Query[integrationTouchingPost]().Model(&post).Update(map[string]any{"name": "Updated"})
+	require.NoError(t, err)
 
 	reloadedPost := integrationReloadTouching[integrationTouchingPost](t, tx, 1)
 	require.NotNil(t, reloadedPost.UpdatedAt)
@@ -3097,10 +3093,8 @@ func TestIntegration_UpdatingModelInTheDisabledScopeTouchesItsOwnTimestamps(t *t
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouching(func() error {
-		_, err := tx.Query[integrationTouchingPost]().Model(&post).Update(map[string]any{"name": "Updated"})
-		return err
-	}))
+	_, err := tx.WithoutTouching().Query[integrationTouchingPost]().Model(&post).Update(map[string]any{"name": "Updated"})
+	require.NoError(t, err)
 
 	reloadedPost := integrationReloadTouching[integrationTouchingPost](t, tx, 1)
 	require.NotNil(t, reloadedPost.UpdatedAt)
@@ -3126,10 +3120,8 @@ func TestIntegration_DeletingChildModelRespectsTheNoTouchingRule(t *testing.T) {
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingUser{}}, func() error {
-		_, err := tx.Query[integrationTouchingPost]().Delete(&post)
-		return err
-	}))
+	_, err := tx.WithoutTouchingOn(&integrationTouchingUser{}).Query[integrationTouchingPost]().Delete(&post)
+	require.NoError(t, err)
 
 	reloadedUser := integrationReloadTouching[integrationTouchingUser](t, tx, 1)
 	require.NotNil(t, reloadedUser.UpdatedAt)
@@ -3151,9 +3143,7 @@ func TestIntegration_RespectedMultiLevelTouchingChain(t *testing.T) {
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingUser{}}, func() error {
-		return tx.Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"})
-	}))
+	require.NoError(t, tx.WithoutTouchingOn(&integrationTouchingUser{}).Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"}))
 
 	reloadedPost := integrationReloadTouching[integrationTouchingPost](t, tx, 1)
 	require.NotNil(t, reloadedPost.UpdatedAt)
@@ -3179,9 +3169,7 @@ func TestIntegration_TouchesGreatParentEvenWhenParentIsInNoTouchScope(t *testing
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingPost{}}, func() error {
-		return tx.Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"})
-	}))
+	require.NoError(t, tx.WithoutTouchingOn(&integrationTouchingPost{}).Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"}))
 
 	reloadedPost := integrationReloadTouching[integrationTouchingPost](t, tx, 1)
 	require.NotNil(t, reloadedPost.UpdatedAt)
@@ -3207,11 +3195,8 @@ func TestIntegration_CanNestCallsOfNoTouching(t *testing.T) {
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingUser{}}, func() error {
-		return databaseorm.WithoutTouchingOn([]any{&integrationTouchingPost{}}, func() error {
-			return tx.Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"})
-		})
-	}))
+	nested := tx.WithoutTouchingOn(&integrationTouchingUser{}).WithoutTouchingOn(&integrationTouchingPost{})
+	require.NoError(t, nested.Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"}))
 
 	reloadedPost := integrationReloadTouching[integrationTouchingPost](t, tx, 1)
 	require.NotNil(t, reloadedPost.UpdatedAt)
@@ -3237,9 +3222,7 @@ func TestIntegration_CanPassArrayOfModelsToIgnore(t *testing.T) {
 	carbon.SetTestNow(future)
 	t.Cleanup(carbon.ClearTestNow)
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingUser{}, &integrationTouchingPost{}}, func() error {
-		return tx.Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"})
-	}))
+	require.NoError(t, tx.WithoutTouchingOn([]any{&integrationTouchingUser{}, &integrationTouchingPost{}}).Query[integrationTouchingComment]().Create(&integrationTouchingComment{PostID: 1, Content: "Comment content"}))
 
 	reloadedPost := integrationReloadTouching[integrationTouchingPost](t, tx, 1)
 	require.NotNil(t, reloadedPost.UpdatedAt)
@@ -3254,12 +3237,9 @@ func TestIntegration_WhenBaseModelIsIgnoredAllChildModelsAreIgnored(t *testing.T
 	assert.False(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
 	assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}))
 
-	require.NoError(t, databaseorm.WithoutTouching(func() error {
-		assert.True(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
-		assert.True(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}))
-
-		return nil
-	}))
+	ignored := databaseorm.ModelTypesOf(&databaseorm.Model{})
+	assert.True(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}, ignored...))
+	assert.True(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}, ignored...))
 
 	assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}))
 	assert.False(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
@@ -3270,13 +3250,10 @@ func TestIntegration_ChildModelsAreIgnored(t *testing.T) {
 	assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}))
 	assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingPost{}))
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&integrationTouchingUser{}}, func() error {
-		assert.False(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}))
-		assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingPost{}))
-		assert.True(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}))
-
-		return nil
-	}))
+	ignored := databaseorm.ModelTypesOf(&integrationTouchingUser{})
+	assert.False(t, databaseorm.IsIgnoringTouch(&databaseorm.Model{}, ignored...))
+	assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingPost{}, ignored...))
+	assert.True(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}, ignored...))
 
 	assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingPost{}))
 	assert.False(t, databaseorm.IsIgnoringTouch(&integrationTouchingUser{}))

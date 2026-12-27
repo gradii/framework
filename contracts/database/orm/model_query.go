@@ -210,6 +210,62 @@ func (q Query[T]) Clone() Query[T] {
 	return q
 }
 
+func (q Query[T]) cloneRaw() EngineQuery {
+	raw := q.rawQuery()
+	if ic, ok := raw.(interface{ InternalClone() EngineQuery }); ok {
+		return ic.InternalClone()
+	}
+	if unwrapper, ok := raw.(interface{ UnwrapBuilder() EngineQuery }); ok {
+		if inner := unwrapper.UnwrapBuilder(); inner != nil {
+			if ic, ok := inner.(interface{ InternalClone() EngineQuery }); ok {
+				if rel, isRel := raw.(RelationQuery); isRel {
+					return rewrapRelationQuery(rel, ic.InternalClone())
+				}
+				return ic.InternalClone()
+			}
+			if cloner, ok := inner.(QueryWithClone); ok {
+				if rel, isRel := raw.(RelationQuery); isRel {
+					return rewrapRelationQuery(rel, cloner.Clone())
+				}
+				return cloner.Clone()
+			}
+		}
+	}
+	if cloner, ok := raw.(QueryWithClone); ok {
+		return cloner.Clone()
+	}
+
+	return raw
+}
+
+func adaptAfterQueryItems[T any](dest any) ([]*T, bool) {
+	switch typed := dest.(type) {
+	case *T:
+		if typed == nil {
+			return nil, false
+		}
+		return []*T{typed}, true
+	case *[]T:
+		if typed == nil {
+			return nil, false
+		}
+		items := make([]*T, len(*typed))
+		for i := range *typed {
+			items[i] = &(*typed)[i]
+		}
+		return items, true
+	case *[]*T:
+		if typed == nil {
+			return nil, false
+		}
+		return *typed, true
+	case []*T:
+		return typed, true
+	default:
+		return nil, false
+	}
+}
+
 // WithContext returns a copy of this Query[T] bound to ctx.
 func (q Query[T]) WithContext(ctx context.Context) Query[T] {
 	raw := q.rawQuery()
@@ -1667,6 +1723,18 @@ func (q Query[T]) WithoutEvents() Query[T] {
 	return q.withQuery(q.rawQuery().WithoutEvents())
 }
 
+// WithoutTouching returns an isolated copy of Query[T] with relationship touching disabled for all
+// models, leaving q untouched.
+func (q Query[T]) WithoutTouching() Query[T] {
+	return q.withQuery(q.cloneRaw().WithoutTouching())
+}
+
+// WithoutTouchingOn returns an isolated copy of Query[T] with relationship touching disabled for
+// the given model types (and models embedding them), leaving q untouched.
+func (q Query[T]) WithoutTouchingOn(models ...any) Query[T] {
+	return q.withQuery(q.cloneRaw().WithoutTouchingOn(models...))
+}
+
 func (q Query[T]) WithoutTimestamps(callback func() error) error {
 	return q.rawQuery().WithoutTimestamps(callback)
 }
@@ -1714,6 +1782,32 @@ func (q Query[T]) ApplyScope(name string, scope func(Query[T]) Query[T]) Query[T
 
 func (q Query[T]) RemoveScope(name string) Query[T] {
 	return q.withQuery(q.rawQuery().RemoveScope(name))
+}
+
+func (q Query[T]) RemoveScopes(names ...string) Query[T] {
+	return q.withQuery(q.rawQuery().RemoveScopes(names...))
+}
+
+func (q Query[T]) RemoveAllScopes() Query[T] {
+	return q.withQuery(q.rawQuery().RemoveAllScopes())
+}
+
+func (q Query[T]) RemovedScopes() []string {
+	return q.rawQuery().RemovedScopes()
+}
+
+func (q Query[T]) AfterQuery(callback func(items []*T) error) Query[T] {
+	if callback == nil {
+		return q
+	}
+
+	return q.withQuery(q.rawQuery().AfterQuery(func(dest any) error {
+		items, ok := adaptAfterQueryItems[T](dest)
+		if !ok {
+			return nil
+		}
+		return callback(items)
+	}))
 }
 
 func (q Query[T]) When(condition bool, callback func(Query[T]) Query[T], falseCallback ...func(Query[T]) Query[T]) Query[T] {
@@ -1779,6 +1873,10 @@ func (q Query[T]) WithOnly(args ...any) Query[T] {
 
 func (q Query[T]) Without(relations ...string) Query[T] {
 	return q.withQuery(q.rawQuery().Without(relations...))
+}
+
+func (q Query[T]) WithoutEagerLoads() Query[T] {
+	return q.withQuery(q.rawQuery().WithoutEagerLoads())
 }
 
 func (q Query[T]) Has(relation string, args ...any) Query[T] {

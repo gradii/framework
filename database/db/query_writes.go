@@ -184,7 +184,7 @@ func (r *Query) Truncate() error {
 	for _, statement := range statements {
 		sql := querybuilder.ReplacePlaceholdersForBindings(statement.SQL, r.driver, len(statement.Bindings))
 		begin := carbon.Now()
-		_, err := r.writeBuilder.ExecContext(r.ctx, sql, statement.Bindings...)
+		_, err := r.writeBuilder.ExecContext(operationContext(r.ctx, r.writeBuilder, statementOperation), sql, statement.Bindings...)
 		r.trace(r.writeBuilder, sql, statement.Bindings, begin, -1, err)
 		if err != nil {
 			return err

@@ -25,19 +25,25 @@ func (r *ToSql) Count() string {
 }
 
 func (r *ToSql) Delete() string {
-	sql, args, err := r.query.buildDelete()
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	query := r.query.clone()
+	sql, args, err := query.buildDelete()
 
 	return r.generate(sql, args, err)
 }
 
 func (r *ToSql) First() string {
-	sql, args, err := r.query.Limit(1).(*Query).buildSelect()
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	query := r.query.clone()
+	sql, args, err := query.Limit(1).(*Query).buildSelect()
 
 	return r.generate(sql, args, err)
 }
 
 func (r *ToSql) Get() string {
-	sql, args, err := r.query.buildSelect()
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	query := r.query.clone()
+	sql, args, err := query.buildSelect()
 
 	return r.generate(sql, args, err)
 }
@@ -51,17 +57,21 @@ func (r *ToSql) Insert(data any) string {
 		return r.generate("", nil, errors.DatabaseDataIsEmpty)
 	}
 
-	sql, args, err := r.query.buildInsert(mapData)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	query := r.query.clone()
+	sql, args, err := query.buildInsert(mapData)
 
 	return r.generate(sql, args, err)
 }
 
 func (r *ToSql) Pluck(column string, dest any) string {
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	query := r.query.clone()
 	var statement string
 	var bindings []any
-	err := r.query.onceWithColumns([]any{column}, func() error {
+	err := query.onceWithColumns([]any{column}, func() error {
 		var err error
-		statement, bindings, err = r.query.buildSelect()
+		statement, bindings, err = query.buildSelect()
 		return err
 	})
 
@@ -83,7 +93,9 @@ func (r *ToSql) Update(column any, value ...any) string {
 		return r.generate("", nil, err)
 	}
 
-	sql, args, err := r.query.buildUpdate(mapData)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	query := r.query.clone()
+	sql, args, err := query.buildUpdate(mapData)
 
 	return r.generate(sql, args, err)
 }

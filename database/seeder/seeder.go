@@ -19,7 +19,10 @@ func NewSeederFacade() *SeederFacade {
 }
 
 func (s *SeederFacade) Register(seeders []seeder.Seeder) {
-	existingSignatures := make(map[string]bool)
+	existingSignatures := make(map[string]bool, len(s.Seeders)+len(seeders))
+	for _, existing := range s.Seeders {
+		existingSignatures[existing.Signature()] = true
+	}
 
 	for _, seeder := range seeders {
 		signature := seeder.Signature()
@@ -31,6 +34,11 @@ func (s *SeederFacade) Register(seeders []seeder.Seeder) {
 			s.Seeders = append(s.Seeders, seeder)
 		}
 	}
+}
+
+// ResetCalled clears the tracked CallOnce history after a top-level seeding run finishes.
+func (s *SeederFacade) ResetCalled() {
+	s.Called = nil
 }
 
 func (s *SeederFacade) GetSeeder(name string) seeder.Seeder {

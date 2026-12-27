@@ -75,13 +75,14 @@ type OrmBuilder struct {
 	onCloneCallbacks    []onCloneEntry
 
 	// Write-path & subquery correlation state:
-	unscopedDelete     bool
 	explicitConnection bool
 	omit               []string
 	withZero           []string
 	withoutEvents      bool
 	withoutTimestamps  int
 	withoutTouch       bool
+	ignoringAllTouch   bool
+	ignoringTouchTypes []reflect.Type
 	existenceAlias     string
 	relation           *relationState
 }
@@ -1197,13 +1198,6 @@ func (r *OrmBuilder) Destroy(ids ...any) (int64, error) {
 	}
 
 	slice := slicePtr.Elem()
-	for i := 0; i < slice.Len(); i++ {
-		elemPtr := slice.Index(i).Addr().Interface()
-		if _, err := bound.event(contractsorm.EventRetrieved, modelPtr, elemPtr); err != nil {
-			return 0, err
-		}
-	}
-
 	declared := stripTableAlias(bound.declaredTable())
 	exprSource := bound.query.TableSource()
 	isExprTable := querybuilder.IsExpression(exprSource)
@@ -1308,15 +1302,30 @@ func (r *OrmBuilder) Exists() (bool, error) {
 	return exists, nil
 }
 
-func (r *OrmBuilder) Find(dest any, conds ...any) error {
-	if err := filterFindConditions(conds...); err != nil {
-		return err
+func (r *OrmBuilder) allowsEmptyStringFindKey(dest any, conds []any) bool {
+	return len(conds) == 1 && conds[0] == "" && !isSlicePointer(dest) && r.qualifiedPrimaryKeyColumnFor(dest) != ""
+}
+
+func (r *OrmBuilder) modelNotFoundNoIdsError(dest any) error {
+	mName := modelName(r.resolveModel(dest))
+	if mName != "" && mName != "<nil>" {
+		return errors.OrmModelNotFoundNoIds.Args(mName)
 	}
 
+	return errors.OrmRecordNotFound
+}
+
+func (r *OrmBuilder) Find(dest any, conds ...any) error {
 	if len(conds) == 1 && isSlice(conds[0]) && !isBinaryKey(conds[0]) && isSlicePointer(dest) {
 		keys, _ := r.keyValues(conds[0])
 
 		return r.FindMany(dest, keys)
+	}
+
+	if !r.allowsEmptyStringFindKey(dest, conds) {
+		if err := filterFindConditions(conds...); err != nil {
+			return err
+		}
 	}
 
 	origModel := r.model
@@ -1338,10 +1347,6 @@ func (r *OrmBuilder) Find(dest any, conds ...any) error {
 }
 
 func (r *OrmBuilder) FindFound(dest any, conds ...any) (bool, error) {
-	if err := filterFindConditions(conds...); err != nil {
-		return false, err
-	}
-
 	if len(conds) == 1 && isSlice(conds[0]) && !isBinaryKey(conds[0]) && isSlicePointer(dest) {
 		keys, _ := r.keyValues(conds[0])
 		if err := r.FindMany(dest, keys); err != nil {
@@ -1349,6 +1354,12 @@ func (r *OrmBuilder) FindFound(dest any, conds ...any) (bool, error) {
 		}
 		rv := reflect.ValueOf(dest)
 		return rv.IsValid() && rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Len() > 0, nil
+	}
+
+	if !r.allowsEmptyStringFindKey(dest, conds) {
+		if err := filterFindConditions(conds...); err != nil {
+			return false, err
+		}
 	}
 
 	origModel := r.model
@@ -1404,11 +1415,11 @@ func (r *OrmBuilder) execFindWith(origModel, dest any, statement string, binding
 
 	errors.Ignore(rows.Close)
 
-	if err := r.retrievedWith(origModel, dest); err != nil {
-		return err
-	}
 	if count == 0 && !isSlice(dest) {
 		return nil
+	}
+	if err := r.retrievedWith(origModel, dest); err != nil {
+		return err
 	}
 
 	return r.ApplyAfterQueryCallbacks(dest)
@@ -1488,8 +1499,10 @@ func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
 		return r.findOrFailKeyList(dest, conds[0])
 	}
 
-	if err := filterFindConditions(conds...); err != nil {
-		return err
+	if !r.allowsEmptyStringFindKey(dest, conds) {
+		if err := filterFindConditions(conds...); err != nil {
+			return err
+		}
 	}
 
 	origModel := r.model
@@ -1521,7 +1534,14 @@ func (r *OrmBuilder) FindOrFail(dest any, conds ...any) error {
 	errors.Ignore(rows.Close)
 
 	if count == 0 {
-		return errors.OrmRecordNotFound
+		if len(conds) == 1 && isScalarFindKey(conds) && !isSlicePointer(dest) {
+			if mName := modelName(scoped.resolveModel(dest)); mName != "" && mName != "<nil>" {
+				keys, _ := scoped.keyValues(conds[0])
+				return errors.OrmModelNotFound.Args(mName, keyListString(keys))
+			}
+		}
+
+		return scoped.modelNotFoundNoIdsError(dest)
 	}
 
 	if err := scoped.retrievedWith(origModel, dest); err != nil {
@@ -1536,8 +1556,10 @@ func (r *OrmBuilder) FindOr(dest any, id any, callback func() error) error {
 		return r.findOrKeyList(dest, id, callback)
 	}
 
-	if err := filterFindConditions(id); err != nil {
-		return err
+	if !r.allowsEmptyStringFindKey(dest, []any{id}) {
+		if err := filterFindConditions(id); err != nil {
+			return err
+		}
 	}
 
 	origModel := r.model
@@ -1579,7 +1601,7 @@ func (r *OrmBuilder) FindOr(dest any, id any, callback func() error) error {
 func (r *OrmBuilder) findOrFailKeyList(dest any, id any) error {
 	keys, _ := r.keyValues(id)
 
-	found, err := r.readKeyList(dest, keys)
+	found, missing, err := r.readKeyListWithMissing(dest, keys)
 	if err != nil {
 		return err
 	}
@@ -1587,14 +1609,21 @@ func (r *OrmBuilder) findOrFailKeyList(dest any, id any) error {
 		return nil
 	}
 
-	return errors.OrmModelNotFound.Args(modelName(r.resolveModel(dest)), keyListString(keys))
+	// HasOneOrManyThrough::findOrFail reports the full requested key list, whereas
+	// Eloquent\Builder::findOrFail reports array_diff($id, $result->modelKeys()).
+	reportedKeys := missing
+	if r.throughRead() != nil || len(reportedKeys) == 0 {
+		reportedKeys = keys
+	}
+
+	return errors.OrmModelNotFound.Args(modelName(r.resolveModel(dest)), keyListString(reportedKeys))
 }
 
 // findOrKeyList implements the key-list half of FindOr: a short result is answered by the callback.
 func (r *OrmBuilder) findOrKeyList(dest any, id any, callback func() error) error {
 	keys, _ := r.keyValues(id)
 
-	found, err := r.readKeyList(dest, keys)
+	found, _, err := r.readKeyListWithMissing(dest, keys)
 	if err != nil {
 		return err
 	}
@@ -1605,50 +1634,68 @@ func (r *OrmBuilder) findOrKeyList(dest any, id any, callback func() error) erro
 	return callback()
 }
 
-func (r *OrmBuilder) readKeyList(dest any, keys []any) (bool, error) {
+func (r *OrmBuilder) readKeyListWithMissing(dest any, keys []any) (bool, []any, error) {
 	if len(keys) == 0 {
-		return true, nil
+		return true, nil, nil
 	}
 
 	origModel := r.model
 	keyed := r.whereKeyFor(dest, keys, false)
 	listQuery, ok := keyed.(*OrmBuilder)
 	if !ok {
-		return false, errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", keyed))
+		return false, nil, errors.OrmQueryInvalidModel.Args(fmt.Sprintf("%T", keyed))
 	}
 
 	scoped := listQuery.forTarget(dest).applyScopes()
 
 	statement, bindings, err := scoped.compileSelect()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	rows, err := scoped.queryRows(statement, bindings)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer errors.Ignore(rows.Close)
 
 	found := reflect.New(reflect.TypeOf(dest).Elem())
 	count, err := scoped.scanRows(rows, found.Interface())
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
+		return false, nil, err
 	}
 
 	errors.Ignore(rows.Close)
 
 	if count != uniqueKeyCount(keys) {
-		return false, nil
+		_, foundKeys := scoped.modelKey(found.Interface())
+		foundSet := make(map[string]struct{}, len(foundKeys))
+		for _, fk := range foundKeys {
+			foundSet[fmt.Sprint(fk)] = struct{}{}
+		}
+		seen := make(map[string]struct{}, len(keys))
+		var missing []any
+		for _, key := range keys {
+			ks := fmt.Sprint(key)
+			if _, dup := seen[ks]; dup {
+				continue
+			}
+			seen[ks] = struct{}{}
+			if _, okFound := foundSet[ks]; !okFound {
+				missing = append(missing, key)
+			}
+		}
+
+		return false, missing, nil
 	}
 
 	reflect.ValueOf(dest).Elem().Set(found.Elem())
 
 	if err := scoped.retrievedWith(origModel, dest); err != nil {
-		return true, err
+		return true, nil, err
 	}
 
-	return true, scoped.ApplyAfterQueryCallbacks(dest)
+	return true, nil, scoped.ApplyAfterQueryCallbacks(dest)
 }
 
 // uniqueKeyCount counts the requested keys the way Laravel's array_unique does: duplicate ids add
@@ -1757,7 +1804,7 @@ func (r *OrmBuilder) FirstOrFail(dest any) error {
 		return err
 	}
 	if !found {
-		return errors.OrmRecordNotFound
+		return r.forTarget(dest).modelNotFoundNoIdsError(dest)
 	}
 
 	return nil
@@ -1833,11 +1880,18 @@ func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
 		}
 	}
 
+	isSoftDeletable := query.usesFrameworkSoftDelete() || (targetModel != nil && usesFrameworkSoftDeleteModel(targetModel))
+
 	for _, d := range dests {
-		if err := query.forceDeletingWith(origModel, d); err != nil {
+		if isSoftDeletable {
+			if err := query.forceDeletingWith(origModel, d); err != nil {
+				return nil, err
+			}
+		}
+		if err := query.deletingWith(origModel, d); err != nil {
 			return nil, err
 		}
-		if query.hasPrimaryKey(d) {
+		if query.hasPrimaryKey(d) && !query.withoutTouch {
 			if err := query.touchOwners(d); err != nil {
 				return nil, err
 			}
@@ -1851,8 +1905,13 @@ func (r *OrmBuilder) ForceDelete(dests ...any) (*contractsdb.Result, error) {
 
 	if res.RowsAffected > 0 {
 		for _, d := range dests {
-			if err := query.forceDeletedWith(origModel, d); err != nil {
+			if err := query.deletedWith(origModel, d); err != nil {
 				return nil, err
+			}
+			if isSoftDeletable {
+				if err := query.forceDeletedWith(origModel, d); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -2665,10 +2724,7 @@ func (r *OrmBuilder) Make(dest any, attributes ...any) error {
 		return err
 	}
 
-	if err := r.applyPendingAttributes(dest); err != nil {
-		return err
-	}
-	if err := r.applyModelDefaults(dest); err != nil {
+	if _, err := r.applyDefaultsAndPendingAttributes(dest); err != nil {
 		return err
 	}
 
@@ -2993,6 +3049,10 @@ func (r *OrmBuilder) SimplePaginate(page, limit int, dest any) (bool, error) {
 // The statement runs exactly once and is never counted. Unlike Paginate there is no total; the page
 // carries only the rows and the cursors that reach its neighbours.
 func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contractsdb.CursorPaginator, error) {
+	if perPage <= 0 {
+		perPage = 15
+	}
+
 	anchor, err := decodeCursorAnchor(cursor)
 	if err != nil {
 		return contractsdb.CursorPaginator{}, err
@@ -3002,15 +3062,49 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 		return contractsdb.CursorPaginator{}, err
 	}
 
-	r.normalizeCursorOrders()
-
-	page, err := r.query.CursorPaginate(perPage, anchor)
-	if err != nil {
-		return contractsdb.CursorPaginator{}, err
+	origModel := r.model
+	var (
+		scoped *OrmBuilder
+		page   querybuilder.CursorPaginator
+	)
+	if len(r.query.State().Orders) > 0 || len(r.query.State().UnionOrders) > 0 {
+		r.normalizeCursorOrders()
+		page, err = r.query.CursorPaginate(perPage, anchor)
+		if err != nil {
+			return contractsdb.CursorPaginator{}, err
+		}
+		scoped = r.forReadTarget(dest).applyScopes()
+		if err := scoped.err(); err != nil {
+			return contractsdb.CursorPaginator{}, err
+		}
+	} else {
+		scoped = r.forReadTarget(dest).applyScopes()
+		if err := scoped.err(); err != nil {
+			return contractsdb.CursorPaginator{}, err
+		}
+		if len(scoped.query.State().Orders) == 0 && len(scoped.query.State().UnionOrders) == 0 {
+			pkCol := scoped.qualifiedPrimaryKeyColumnFor(dest)
+			if pkCol == "" {
+				return contractsdb.CursorPaginator{}, errors.QueryOrderRequired
+			}
+			r.query.OrderBy(pkCol, "asc")
+			r.normalizeCursorOrders()
+			page, err = r.query.CursorPaginate(perPage, anchor)
+			if err != nil {
+				return contractsdb.CursorPaginator{}, err
+			}
+			scoped = r.forReadTarget(dest).applyScopes()
+		} else {
+			scoped.normalizeCursorOrders()
+			page, err = scoped.query.CursorPaginate(perPage, anchor)
+			if err != nil {
+				return contractsdb.CursorPaginator{}, err
+			}
+			r.query.Limit(perPage + 1)
+		}
 	}
 
-	scoped := r.forReadTarget(dest).applyScopes()
-	builder, restore, err := scoped.compileBuilder(compileModeRawSelect, false)
+	builder, restore, err := scoped.compileBuilder(compileModeSelect, false)
 	if err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
@@ -3030,7 +3124,11 @@ func (r *OrmBuilder) CursorPaginate(perPage int, cursor string, dest any) (contr
 	}
 
 	paginator := querybuilder.NewCursorPaginator(items, page.PerPage, page.Cursor, page.HasCursor, page.Parameters)
-	if err := assignCursorRows(dest, paginator.Items); err != nil {
+	if err := scoped.assignCursorRowsWithPivot(dest, paginator.Items); err != nil {
+		return contractsdb.CursorPaginator{}, err
+	}
+
+	if err := scoped.retrievedWith(origModel, dest); err != nil {
 		return contractsdb.CursorPaginator{}, err
 	}
 
@@ -3164,7 +3262,7 @@ func (r *OrmBuilder) cursorRows(statement string, bindings []any) ([]map[string]
 // the rows as they are; any other pointer to a slice has each row decoded into its element type by
 // the framework's row scanner, so a typed page and the paginator's own map-keyed rows come from the
 // same single execution.
-func assignCursorRows(dest any, items []map[string]any) error {
+func (r *OrmBuilder) assignCursorRowsWithPivot(dest any, items []map[string]any) error {
 	if dest == nil {
 		return errors.DatabaseUnsupportedType.Args("nil", "pointer to slice")
 	}
@@ -3188,6 +3286,11 @@ func assignCursorRows(dest any, items []map[string]any) error {
 			if err := scanRow(item, element.Interface()); err != nil {
 				return err
 			}
+			if r != nil {
+				if err := r.hydratePivotRow(item, element); err != nil {
+					return err
+				}
+			}
 
 			slice = reflect.Append(slice, element)
 
@@ -3198,6 +3301,11 @@ func assignCursorRows(dest any, items []map[string]any) error {
 		if err := scanRow(item, element.Addr().Interface()); err != nil {
 			return err
 		}
+		if r != nil {
+			if err := r.hydratePivotRow(item, element); err != nil {
+				return err
+			}
+		}
 
 		slice = reflect.Append(slice, element)
 	}
@@ -3205,6 +3313,11 @@ func assignCursorRows(dest any, items []map[string]any) error {
 	target.Elem().Set(slice)
 
 	return nil
+}
+
+func assignCursorRows(dest any, items []map[string]any) error {
+	var q *OrmBuilder
+	return q.assignCursorRowsWithPivot(dest, items)
 }
 
 // cursorPaginatorPage projects the query builder's paginator onto the contract's page value. A cursor
@@ -3274,40 +3387,64 @@ func (r *OrmBuilder) Restore(dests ...any) (*contractsdb.Result, error) {
 		return nil, err
 	}
 
-	if len(dests) == 0 {
-		if err := query.restoringWith(origModel, nil); err != nil {
+	hasKeyedDest := false
+	for _, d := range dests {
+		if query.hasPrimaryKey(d) {
+			hasKeyedDest = true
+			break
+		}
+	}
+
+	if !hasKeyedDest {
+		assignKey := query.qualifiedSoftDeleteAssignmentKey(deletedAtColumnName)
+		return query.updateScopedWith(map[string]any{assignKey: nil}, origModel, dest, true)
+	}
+
+	var totalAffected int64
+	for _, d := range dests {
+		if !query.hasPrimaryKey(d) {
+			continue
+		}
+		if err := query.restoringWith(origModel, d); err != nil {
 			return nil, err
 		}
-	} else {
-		for _, d := range dests {
-			if query.hasPrimaryKey(d) {
-				if err := query.restoringWith(origModel, d); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-
-	res, err := query.updateScopedWith(map[string]any{deletedAtColumnName: nil}, origModel, dest, true)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(dests) == 0 {
-		if err := query.restoredWith(origModel, nil); err != nil {
+		if err := query.clearDeletedAtInMemory(d, deletedAtColumnName); err != nil {
 			return nil, err
 		}
-	} else {
-		for _, d := range dests {
-			if query.hasPrimaryKey(d) {
-				if err := query.restoredWith(origModel, d); err != nil {
-					return nil, err
-				}
-			}
+
+		saveQ := query.modelSaveQuery(d)
+		saveQ.WithZero(deletedAtColumnName)
+		affected, err := saveQ.saveKeyedModel(origModel, d)
+		if err != nil {
+			return nil, err
+		}
+		totalAffected += affected
+
+		if err := query.restoredWith(origModel, d); err != nil {
+			return nil, err
 		}
 	}
 
-	return res, nil
+	return &contractsdb.Result{RowsAffected: totalAffected}, nil
+}
+
+func (r *OrmBuilder) clearDeletedAtInMemory(model any, deletedAtCol string) error {
+	if model == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(model)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
+		return nil
+	}
+	schema, err := parseSchemaWithTable(model, r.declaredTable())
+	if err != nil || schema == nil {
+		return nil
+	}
+	if field, ok := schema.FieldsByDBName[deletedAtCol]; ok {
+		return field.Set(r.ctx, rv, databaseorm.DeletedAt{Valid: false})
+	}
+
+	return nil
 }
 
 func (r *OrmBuilder) Rollback() error {
@@ -3334,43 +3471,29 @@ func (r *OrmBuilder) Save(dest any) error {
 	query := r.forTarget(dest)
 	update := query.hasPrimaryKey(dest)
 
+	if update {
+		_, err := query.saveKeyedModel(origModel, dest)
+		return err
+	}
+
 	var err error
 	if dest, err = query.savingWith(origModel, dest); err != nil {
 		return err
 	}
+	if err := query.applyUniqueIdsToDest(dest); err != nil {
+		return err
+	}
+	if dest, err = query.creatingWith(origModel, dest); err != nil {
+		return err
+	}
 
-	var wrote bool
-	if update {
-		assignments, err := query.saveAssignments(dest)
-		if err != nil {
+	wrote, err := query.execInsert(dest)
+	if err != nil {
+		return err
+	}
+	if wrote {
+		if err := query.createdWith(origModel, dest); err != nil {
 			return err
-		}
-		if len(assignments) > 0 {
-			if dest, err = query.updatingWith(origModel, dest); err != nil {
-				return err
-			}
-
-			if wrote, err = query.saveWith(origModel, dest); err != nil {
-				return err
-			}
-			if wrote {
-				if _, err := query.updatedWith(origModel, dest); err != nil {
-					return err
-				}
-			}
-		}
-	} else {
-		if dest, err = query.creatingWith(origModel, dest); err != nil {
-			return err
-		}
-
-		if wrote, err = query.saveWith(origModel, dest); err != nil {
-			return err
-		}
-		if wrote {
-			if err := query.createdWith(origModel, dest); err != nil {
-				return err
-			}
 		}
 	}
 
@@ -3385,6 +3508,81 @@ func (r *OrmBuilder) Save(dest any) error {
 	}
 
 	return nil
+}
+
+func (r *OrmBuilder) saveKeyedModel(origModel, dest any) (int64, error) {
+	var err error
+	if dest, err = r.savingWith(origModel, dest); err != nil {
+		return 0, err
+	}
+
+	assignments, err := r.saveAssignments(dest)
+	if err != nil {
+		return 0, err
+	}
+
+	var (
+		wrote        bool
+		rowsAffected int64
+	)
+	if len(assignments) > 0 {
+		if dest, err = r.updatingWith(origModel, dest); err != nil {
+			return 0, err
+		}
+
+		updateQuery := r
+		if !r.hasWhereConditions(r.query) {
+			updateQuery = r.cloneInternal().RemoveAllScopes().(*OrmBuilder)
+		}
+
+		wrote, rowsAffected, err = updateQuery.execKeyedSaveUpdate(origModel, dest)
+		if err != nil {
+			return 0, err
+		}
+		if wrote {
+			if _, err := r.updatedWith(origModel, dest); err != nil {
+				return 0, err
+			}
+		}
+	}
+
+	if _, err := r.savedWith(origModel, dest); err != nil {
+		return 0, err
+	}
+
+	if wrote && !r.withoutTouch {
+		if err := r.touchOwners(dest); err != nil {
+			return 0, err
+		}
+	}
+
+	return rowsAffected, nil
+}
+
+func (r *OrmBuilder) execKeyedSaveUpdate(origModel, value any) (bool, int64, error) {
+	assignments, err := r.saveAssignments(value)
+	if err != nil {
+		return false, 0, err
+	}
+	if len(assignments) == 0 {
+		return false, 0, nil
+	}
+
+	statement, bindings, err := r.compileUpdateScoped(assignments, origModel, value, true)
+	if err != nil {
+		return false, 0, err
+	}
+
+	res, err := r.execStatement(statement, bindings)
+	if err != nil {
+		return false, 0, err
+	}
+
+	if err := r.assignSavedTimestamps(value, assignments); err != nil {
+		return false, 0, err
+	}
+
+	return true, res.RowsAffected, nil
 }
 
 func (r *OrmBuilder) SaveQuietly(value any) error {
@@ -3695,6 +3893,9 @@ func (r *OrmBuilder) Update(column any, value ...any) (*contractsdb.Result, erro
 	if name, ok := column.(string); ok && len(value) > 0 {
 		values = map[string]any{name: value[0]}
 	}
+	if _, isMap := asColumnMap(values); isMap {
+		defer query.withZeroFor(values)()
+	}
 
 	if singleUpdate {
 		var err error
@@ -3797,10 +3998,7 @@ func (r *OrmBuilder) firstOrInit(dest any, find any, attrs []any, assigns []any)
 	}
 
 	if !found {
-		if err := query.applyPendingAttributes(dest); err != nil {
-			return false, err
-		}
-		if err := query.applyModelDefaults(dest); err != nil {
+		if _, err := query.applyDefaultsAndPendingAttributes(dest); err != nil {
 			return false, err
 		}
 		if find != nil {
@@ -4856,6 +5054,37 @@ func (r *OrmBuilder) WithoutEvents() contractsorm.EngineQuery {
 	return r
 }
 
+func (r *OrmBuilder) InternalClone() contractsorm.EngineQuery {
+	return r.cloneInternal()
+}
+
+func (r *OrmBuilder) WithoutTouching() contractsorm.EngineQuery {
+	next := r.cloneInternal()
+	next.ignoringAllTouch = true
+
+	return next
+}
+
+func (r *OrmBuilder) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	next := r.cloneInternal()
+	next.addIgnoringTouchTypes(databaseorm.ModelTypesOf(models...)...)
+
+	return next
+}
+
+func (r *OrmBuilder) addIgnoringTouchTypes(types ...reflect.Type) {
+	if len(types) == 0 {
+		return
+	}
+	merged := slices.Clone(r.ignoringTouchTypes)
+	for _, t := range types {
+		if t != nil && !slices.Contains(merged, t) {
+			merged = append(merged, t)
+		}
+	}
+	r.ignoringTouchTypes = merged
+}
+
 func (r *OrmBuilder) WithoutTimestamps(callback func() error) error {
 	r.withoutTimestamps++
 
@@ -4961,6 +5190,8 @@ func (r *OrmBuilder) newQueryWithoutRelationships() *OrmBuilder {
 	child.withoutEvents = r.withoutEvents
 	child.withoutTimestamps = r.withoutTimestamps
 	child.withoutTouch = r.withoutTouch
+	child.ignoringAllTouch = r.ignoringAllTouch
+	child.ignoringTouchTypes = slices.Clone(r.ignoringTouchTypes)
 	child.explicitConnection = r.explicitConnection
 	child.existenceAlias = r.existenceAlias
 	child.pendingAttributes = maps.Clone(r.pendingAttributes)
@@ -4991,15 +5222,16 @@ func (r *OrmBuilder) bindConnection() *OrmBuilder {
 }
 
 func (r *OrmBuilder) createWith(origModel, dest any) error {
-	if err := r.applyPendingAttributes(dest); err != nil {
+	pendingZeroCols, err := r.applyDefaultsAndPendingAttributes(dest)
+	if err != nil {
 		return err
 	}
-	if err := r.applyModelDefaults(dest); err != nil {
-		return err
-	}
+	defer r.withZeroColumns(pendingZeroCols)()
 
-	var err error
 	if dest, err = r.savingWith(origModel, dest); err != nil {
+		return err
+	}
+	if err := r.applyUniqueIdsToDest(dest); err != nil {
 		return err
 	}
 	if dest, err = r.creatingWith(origModel, dest); err != nil {
@@ -5020,8 +5252,86 @@ func (r *OrmBuilder) createWith(origModel, dest any) error {
 		return err
 	}
 
-	if err := r.touchOwners(dest); err != nil {
-		return err
+	if !r.withoutTouch {
+		if err := r.touchOwners(dest); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (r *OrmBuilder) applyUniqueIdsToDest(dest any) error {
+	if dest == nil {
+		return nil
+	}
+
+	if mapping, ok := dest.(map[string]any); ok {
+		return r.applyMapUniqueIds(mapping)
+	}
+
+	reflected := indirectValue(reflect.ValueOf(dest))
+	if !reflected.IsValid() {
+		return nil
+	}
+
+	switch reflected.Kind() {
+	case reflect.Slice, reflect.Array:
+		for index := 0; index < reflected.Len(); index++ {
+			item := reflected.Index(index)
+			if item.Kind() == reflect.Interface && !item.IsNil() {
+				item = item.Elem()
+			}
+			if item.Kind() == reflect.Map {
+				if m, ok := item.Interface().(map[string]any); ok {
+					if err := r.applyMapUniqueIds(m); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if item.Kind() == reflect.Struct && item.CanAddr() {
+				item = item.Addr()
+			}
+			if err := r.applyUniqueIdsToDest(item.Interface()); err != nil {
+				return err
+			}
+		}
+		return nil
+	case reflect.Struct:
+		if !reflected.CanSet() {
+			return nil
+		}
+		schema, err := parseSchemaWithTable(dest, r.declaredTable())
+		if err != nil {
+			return err
+		}
+		return r.applyStructUniqueIds(reflected, schema, dest)
+	}
+
+	return nil
+}
+
+func (r *OrmBuilder) applyMapUniqueIds(mapping map[string]any) error {
+	model := r.parentModel()
+	u, ok := asModelWithUniqueIds(model)
+	if !ok || !u.UsesUniqueIds() {
+		return nil
+	}
+	schema := r.insertSchema()
+	for _, rawCol := range uniqueIdColumnsFor(u, schema) {
+		col := resolveInsertColumn(schema, rawCol)
+		if val, exists := mapping[col]; exists && val != nil && !emptyKeyValue(val) {
+			continue
+		}
+		if schema != nil {
+			if field, exists := schema.FieldsByDBName[col]; exists {
+				if val, hasName := mapping[field.Name]; hasName && val != nil && !emptyKeyValue(val) {
+					continue
+				}
+			}
+		}
+		mapping[col] = u.NewUniqueId()
 	}
 
 	return nil
@@ -5058,39 +5368,75 @@ func (r *OrmBuilder) event(event contractsorm.EventType, model, dest any) (any, 
 	return instance.dest, nil
 }
 
-// dispatch runs the handlers registered for one event.
-func (r *OrmBuilder) dispatch(event contractsorm.EventType, model, dest any, instance *Event) error {
-	if model != nil {
-		if dispatchesEvents, exist := model.(contractsorm.DispatchesEvents); exist {
-			if dispatchesEvent, exists := dispatchesEvents.DispatchesEvents()[event]; exists {
-				return dispatchesEvent(instance)
-			}
-
-			return nil
+func resolveDispatchesEvents(target any) (contractsorm.DispatchesEvents, bool) {
+	if target == nil {
+		return nil, false
+	}
+	if de, ok := target.(contractsorm.DispatchesEvents); ok {
+		return de, true
+	}
+	rv := reflect.ValueOf(target)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil, false
 		}
-
-		if observer := r.getObserver(model); observer != nil {
-			if observerEvent := getObserverEvent(event, observer); observerEvent != nil {
-				return observerEvent(instance)
-			}
-
-			return nil
+		rv = rv.Elem()
+	}
+	if rv.IsValid() && rv.Kind() == reflect.Struct {
+		if de, ok := rv.Interface().(contractsorm.DispatchesEvents); ok {
+			return de, true
+		}
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(rv)
+		if de, ok := ptr.Interface().(contractsorm.DispatchesEvents); ok {
+			return de, true
 		}
 	}
 
-	if dest != nil {
-		if dispatchesEvents, exist := dest.(contractsorm.DispatchesEvents); exist {
-			if dispatchesEvent, exists := dispatchesEvents.DispatchesEvents()[event]; exists {
-				return dispatchesEvent(instance)
+	return nil, false
+}
+
+// dispatch runs the handlers registered for one event: first DispatchesEvents()[event] on the
+// model (if declared), and then every matching Observer registered for that model type in
+// registration order, deduplicating when model and dest share the same struct type.
+func (r *OrmBuilder) dispatch(event contractsorm.EventType, model, dest any, instance *Event) error {
+	var targets []any
+	var seenTypes []reflect.Type
+	addTarget := func(candidate any) {
+		if candidate == nil {
+			return
+		}
+		st := indirectStructType(reflect.TypeOf(candidate))
+		if st == nil {
+			return
+		}
+		if slices.Contains(seenTypes, st) {
+			return
+		}
+		seenTypes = append(seenTypes, st)
+		targets = append(targets, candidate)
+	}
+
+	// Prefer dest when dest is a struct/pointer-to-struct so DispatchesEvents() sees dest's state;
+	// fall back to or include model when dest is a map or a distinct model type.
+	addTarget(dest)
+	addTarget(model)
+
+	for _, target := range targets {
+		if dispatchesEvents, ok := resolveDispatchesEvents(target); ok {
+			if handler, exists := dispatchesEvents.DispatchesEvents()[event]; exists && handler != nil {
+				if err := handler(instance); err != nil {
+					return err
+				}
 			}
-			return nil
 		}
 
-		if observer := r.getObserver(dest); observer != nil {
+		for _, observer := range r.getObservers(target) {
 			if observerEvent := getObserverEvent(event, observer); observerEvent != nil {
-				return observerEvent(instance)
+				if err := observerEvent(instance); err != nil {
+					return err
+				}
 			}
-			return nil
 		}
 	}
 
@@ -5380,20 +5726,32 @@ func (r *OrmBuilder) getModelConnection() string {
 	return declaredConnectionName(r.parentModel())
 }
 
-func (r *OrmBuilder) getObserver(dest any) contractsorm.Observer {
-	destType := reflect.TypeOf(dest)
-	if destType.Kind() == reflect.Pointer {
-		destType = destType.Elem()
+func (r *OrmBuilder) getObservers(dest any) []contractsorm.Observer {
+	destType := indirectStructType(reflect.TypeOf(dest))
+	if destType == nil {
+		return nil
 	}
 
-	for _, observer := range r.observersSnapshot() {
-		modelType := reflect.TypeOf(observer.Model)
-		if modelType.Kind() == reflect.Pointer {
-			modelType = modelType.Elem()
+	var matched []contractsorm.Observer
+	for _, entry := range r.observersSnapshot() {
+		if entry.Observer == nil {
+			continue
+		}
+		modelType := indirectStructType(reflect.TypeOf(entry.Model))
+		if modelType == nil {
+			continue
 		}
 		if destType.PkgPath() == modelType.PkgPath() && destType.Name() == modelType.Name() {
-			return observer.Observer
+			matched = append(matched, entry.Observer)
 		}
+	}
+
+	return matched
+}
+
+func (r *OrmBuilder) getObserver(dest any) contractsorm.Observer {
+	if observers := r.getObservers(dest); len(observers) > 0 {
+		return observers[0]
 	}
 
 	return nil
@@ -5421,6 +5779,8 @@ func (r *OrmBuilder) new(tx *sql.Tx) *OrmBuilder {
 func (r *OrmBuilder) fresh() *OrmBuilder {
 	query := NewOrmBuilder(r.ctx, r.config, r.dbConfig, r.writer, r.tx, r.grammar, r.log, r.observersSnapshot(), r.telemetryResolver, r.components)
 	query.connection = r.connection
+	query.ignoringAllTouch = r.ignoringAllTouch
+	query.ignoringTouchTypes = slices.Clone(r.ignoringTouchTypes)
 	if r.tx != nil && r.txManager != nil {
 		query.txManager = r.txManager
 		query.txRecord = r.txRecord
@@ -5457,7 +5817,7 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 	observers := r.observersSnapshot()
 	if !ok || !query.ConnectionIsCurrent() {
 		var err error
-		query, _, err = BuildQuery(r.ctx, r.config, connection, r.log, observers, r.telemetryResolver)
+		query, _, err = BuildQuery(context.Background(), r.config, connection, r.log, observers, r.telemetryResolver)
 		if err != nil {
 			return nil, err
 		}
@@ -5485,11 +5845,11 @@ func (r *OrmBuilder) copyStateFrom(src *OrmBuilder) {
 	r.targetModel = src.targetModel
 	r.scopesApplied = src.scopesApplied
 	r.onDelete = src.onDelete
-	r.unscopedDelete = src.unscopedDelete
 	r.explicitConnection = src.explicitConnection
 	r.withoutEvents = src.withoutEvents
 	r.withoutTimestamps = src.withoutTimestamps
 	r.withoutTouch = src.withoutTouch
+	r.ignoringAllTouch = src.ignoringAllTouch
 	r.existenceAlias = src.existenceAlias
 	r.cloneSlicesFrom(src)
 }
@@ -5508,6 +5868,7 @@ func (r *OrmBuilder) cloneSlicesFrom(src *OrmBuilder) {
 	r.onCloneCallbacks = slices.Clone(src.onCloneCallbacks)
 	r.omit = slices.Clone(src.omit)
 	r.withZero = slices.Clone(src.withZero)
+	r.ignoringTouchTypes = slices.Clone(src.ignoringTouchTypes)
 	r.pendingAttributes = maps.Clone(src.pendingAttributes)
 	r.relation = src.relation.clone()
 }
@@ -5532,39 +5893,59 @@ func (r *OrmBuilder) retrievedWith(origModel, dest any) error {
 	if err := r.applyEagerLoads(dest); err != nil {
 		return err
 	}
+	if r.withoutEvents || dest == nil {
+		return nil
+	}
 	if isSlice(dest) {
+		rv := reflect.Indirect(reflect.ValueOf(dest))
+		if !rv.IsValid() || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) || rv.Len() == 0 {
+			return nil
+		}
+		elemType := rv.Type().Elem()
+		isPtrElem := elemType.Kind() == reflect.Pointer
+		structType := elemType
+		if isPtrElem {
+			structType = elemType.Elem()
+		}
+		if structType.Kind() != reflect.Struct || isColumnType(structType) {
+			return nil
+		}
+		for i := 0; i < rv.Len(); i++ {
+			elem := rv.Index(i)
+			var elemPtr any
+			if isPtrElem {
+				if elem.IsNil() {
+					continue
+				}
+				elemPtr = elem.Interface()
+			} else if elem.CanAddr() {
+				elemPtr = elem.Addr().Interface()
+			} else {
+				cp := reflect.New(structType)
+				cp.Elem().Set(elem)
+				elemPtr = cp.Interface()
+			}
+			updated, err := r.event(contractsorm.EventRetrieved, origModel, elemPtr)
+			if err != nil {
+				return err
+			}
+			if !isPtrElem && elem.CanSet() && updated != nil && updated != elemPtr {
+				if uv := reflect.Indirect(reflect.ValueOf(updated)); uv.IsValid() && uv.Type() == structType {
+					elem.Set(uv)
+				}
+			}
+		}
+
+		return nil
+	}
+
+	if st := indirectStructType(reflect.TypeOf(dest)); st == nil || isColumnType(st) {
 		return nil
 	}
 
 	_, err := r.event(contractsorm.EventRetrieved, origModel, dest)
 
 	return err
-}
-
-func (r *OrmBuilder) saveWith(origModel, value any) (bool, error) {
-	if !r.hasPrimaryKey(value) {
-		return r.execInsert(value)
-	}
-
-	assignments, err := r.saveAssignments(value)
-	if err != nil {
-		return false, err
-	}
-	if len(assignments) == 0 {
-		return false, nil
-	}
-
-	statement, bindings, err := r.compileUpdateScoped(assignments, origModel, value, true)
-	if err != nil {
-		return false, err
-	}
-
-	_, err = r.execStatement(statement, bindings)
-	if err != nil {
-		return false, err
-	}
-
-	return true, r.assignSavedTimestamps(value, assignments)
 }
 
 func (r *OrmBuilder) savedWith(origModel, dest any) (any, error) {

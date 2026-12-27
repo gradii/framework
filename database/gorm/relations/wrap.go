@@ -136,6 +136,9 @@ type RelationInfo struct {
 	// changed rows — desc.touches (Many2Many.Touches / MorphToMany.Touches / MorphedByMany.Touches),
 	// the declaration-time answer to BelongsToMany::touchIfTouching's touchingParent().
 	Touches bool
+	// TouchesRelated reports that the many-to-many declaration asked parent save/delete and
+	// row-changing pivot writes to touch the related rows via BelongsToMany::touch().
+	TouchesRelated bool
 	// PivotCreatedAtColumn / PivotUpdatedAtColumn name the pivot-table columns the pivot writes
 	// stamp with the current time — both on insert, the updated one on update —
 	// desc.pivotCreatedAtColumn / desc.pivotUpdatedAtColumn, resolved at declaration from the
@@ -405,6 +408,39 @@ type Builder interface {
 	// carries a primary key at all (ok false: column "" and isZero true, the "no primary key"
 	// branch). err is the schema parse error.
 	PrimaryKey(model any) (column string, isZero bool, ok bool, err error)
+	// LiveRelationQuery returns a clone of this builder when it already backs (parent, relation)
+	// so chained Where / WithTrashed / WithTrashedParents / RemoveScope / WithPivot / As /
+	// WherePivot clauses survive find-or-write lookups, falling back to Related(parent, relation)
+	// when invoked on an unscoped root RelationWriter builder.
+	LiveRelationQuery(parent any, relation string) contractsorm.EngineQuery
+	// RelatedModelQuery returns a fresh unscoped-of-joins query bound to related's model and
+	// connection while keeping related's global scopes (such as SoftDeletingScope) and session
+	// flags — Eloquent's $this->getRelated()->newQueryWithoutRelationships().
+	RelatedModelQuery(related any) contractsorm.EngineQuery
+	// SeedNewModel seeds DefaultAttributes() and overlays the builder's WithAttributes pending
+	// attributes onto unset fields of dest (DefaultAttributes < pendingAttributes < caller values),
+	// returning any zero-valued pending DB column names that must be persisted on insert.
+	SeedNewModel(dest any) ([]string, error)
+	// CreateRelationRecord inserts dest on a clean relation create session preserving pending
+	// attributes and registering zeroCols in WithZero.
+	CreateRelationRecord(dest any, zeroCols []string) error
+	// WithPivotClauses returns a derived Builder carrying call-time WherePivot / WherePivotIn /
+	// WherePivotNull replay buckets so Sync*, Detach*, Toggle*, and UpdateExistingPivot* replay
+	// them onto pivot-table queries identically to AllRelatedIds.
+	WithPivotClauses(wheres, whereIns, whereNulls []func(contractsorm.EngineQuery) contractsorm.EngineQuery) Builder
+	// TouchTimestampOf resolves model's automatic updated-at column name and a schema-typed current
+	// timestamp value (supporting custom column names and integer Unix timestamps).
+	TouchTimestampOf(model any) (column string, value any, ok bool, err error)
+	// TouchMany2ManyRelated touches the related rows attached to parent through relation via
+	// BelongsToMany::touch(), respecting call-time pivot clauses and related SoftDeletingScope.
+	TouchMany2ManyRelated(parent any, relation string) error
+	// SyncRelationField best-effort syncs or clears (when value == nil) model's exported struct
+	// field named relation in memory without erroring when model declares no field by that name.
+	SyncRelationField(model any, relation string, value any)
+	// UpsertLiveRelation runs Upsert on a write clone of this live relation builder, stripping the
+	// relation's read-only JOIN/WHERE clauses while preserving connection, scopes, WithAttributes,
+	// WithoutTimestamps, WithZero, Select, and Omit.
+	UpsertLiveRelation(values any, uniqueBy []string, update ...any) (*dbcontract.Result, error)
 }
 
 // Hooks carries the GORM-internal services the object layer cannot express through the contracts:
@@ -1676,8 +1712,56 @@ func (r *relationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.
 	return withRelationBuilder(r, next)
 }
 
+func (r *relationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.WithoutTouching())
+}
+
+func (r *relationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.WithoutTouchingOn(models...))
+}
+
+func (r *relationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.RemoveScopes(names...))
+}
+
+func (r *relationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.RemoveAllScopes())
+}
+
+func (r *relationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.WithoutEagerLoads())
+}
+
+func (r *relationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.AfterQuery(callback))
+}
+
 func (h *hasOneRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(h, next)
+}
+
+func (h *hasOneRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutTouching())
+}
+
+func (h *hasOneRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutTouchingOn(models...))
+}
+
+func (h *hasOneRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.RemoveScopes(names...))
+}
+
+func (h *hasOneRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.RemoveAllScopes())
+}
+
+func (h *hasOneRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutEagerLoads())
+}
+
+func (h *hasOneRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.AfterQuery(callback))
 }
 
 func (h *hasOneRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
@@ -1688,12 +1772,60 @@ func (m *morphOneRelationQuery) WithBuilder(next contractsorm.EngineQuery) contr
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphOneRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
+}
+
+func (m *morphOneRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouchingOn(models...))
+}
+
+func (m *morphOneRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveScopes(names...))
+}
+
+func (m *morphOneRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveAllScopes())
+}
+
+func (m *morphOneRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEagerLoads())
+}
+
+func (m *morphOneRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.AfterQuery(callback))
+}
+
 func (m *morphOneRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
 	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
 }
 
 func (h *hasManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(h, next)
+}
+
+func (h *hasManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutTouching())
+}
+
+func (h *hasManyRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutTouchingOn(models...))
+}
+
+func (h *hasManyRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.RemoveScopes(names...))
+}
+
+func (h *hasManyRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.RemoveAllScopes())
+}
+
+func (h *hasManyRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutEagerLoads())
+}
+
+func (h *hasManyRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.AfterQuery(callback))
 }
 
 func (h *hasManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
@@ -1704,12 +1836,60 @@ func (m *morphManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) cont
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
+}
+
+func (m *morphManyRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouchingOn(models...))
+}
+
+func (m *morphManyRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveScopes(names...))
+}
+
+func (m *morphManyRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveAllScopes())
+}
+
+func (m *morphManyRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEagerLoads())
+}
+
+func (m *morphManyRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.AfterQuery(callback))
+}
+
 func (m *morphManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
 	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
 }
 
 func (b *belongsToRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(b, next)
+}
+
+func (b *belongsToRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.WithoutTouching())
+}
+
+func (b *belongsToRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.WithoutTouchingOn(models...))
+}
+
+func (b *belongsToRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.RemoveScopes(names...))
+}
+
+func (b *belongsToRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.RemoveAllScopes())
+}
+
+func (b *belongsToRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.WithoutEagerLoads())
+}
+
+func (b *belongsToRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.AfterQuery(callback))
 }
 
 func (b *belongsToRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
@@ -1720,12 +1900,60 @@ func (m *morphToRelationQuery) WithBuilder(next contractsorm.EngineQuery) contra
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphToRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
+}
+
+func (m *morphToRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouchingOn(models...))
+}
+
+func (m *morphToRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveScopes(names...))
+}
+
+func (m *morphToRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveAllScopes())
+}
+
+func (m *morphToRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEagerLoads())
+}
+
+func (m *morphToRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.AfterQuery(callback))
+}
+
 func (m *morphToRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
 	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
 }
 
 func (m *belongsToManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(m, next)
+}
+
+func (m *belongsToManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
+}
+
+func (m *belongsToManyRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouchingOn(models...))
+}
+
+func (m *belongsToManyRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveScopes(names...))
+}
+
+func (m *belongsToManyRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveAllScopes())
+}
+
+func (m *belongsToManyRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEagerLoads())
+}
+
+func (m *belongsToManyRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.AfterQuery(callback))
 }
 
 func (m *belongsToManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
@@ -1736,6 +1964,30 @@ func (m *morphToManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) co
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphToManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
+}
+
+func (m *morphToManyRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTouchingOn(models...))
+}
+
+func (m *morphToManyRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveScopes(names...))
+}
+
+func (m *morphToManyRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.RemoveAllScopes())
+}
+
+func (m *morphToManyRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEagerLoads())
+}
+
+func (m *morphToManyRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.AfterQuery(callback))
+}
+
 func (m *morphToManyRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
 	return m.validateTypedRelation(m, allowedKinds, expectedLabel, targetType)
 }
@@ -1744,12 +1996,60 @@ func (t *hasOneThroughRelationQuery) WithBuilder(next contractsorm.EngineQuery) 
 	return withRelationBuilder(t, next)
 }
 
+func (t *hasOneThroughRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutTouching())
+}
+
+func (t *hasOneThroughRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutTouchingOn(models...))
+}
+
+func (t *hasOneThroughRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.RemoveScopes(names...))
+}
+
+func (t *hasOneThroughRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.RemoveAllScopes())
+}
+
+func (t *hasOneThroughRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutEagerLoads())
+}
+
+func (t *hasOneThroughRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.AfterQuery(callback))
+}
+
 func (t *hasOneThroughRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {
 	return t.validateTypedRelation(t, allowedKinds, expectedLabel, targetType)
 }
 
 func (t *hasManyThroughRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(t, next)
+}
+
+func (t *hasManyThroughRelationQuery) WithoutTouching() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutTouching())
+}
+
+func (t *hasManyThroughRelationQuery) WithoutTouchingOn(models ...any) contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutTouchingOn(models...))
+}
+
+func (t *hasManyThroughRelationQuery) RemoveScopes(names ...string) contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.RemoveScopes(names...))
+}
+
+func (t *hasManyThroughRelationQuery) RemoveAllScopes() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.RemoveAllScopes())
+}
+
+func (t *hasManyThroughRelationQuery) WithoutEagerLoads() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutEagerLoads())
+}
+
+func (t *hasManyThroughRelationQuery) AfterQuery(callback func(dest any) error) contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.AfterQuery(callback))
 }
 
 func (t *hasManyThroughRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm.RelationKind, expectedLabel string, targetType reflect.Type) (contractsorm.RelationQuery, bool) {

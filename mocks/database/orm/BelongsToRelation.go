@@ -26,6 +26,54 @@ func (_m *BelongsToRelation) EXPECT() *BelongsToRelation_Expecter {
 	return &BelongsToRelation_Expecter{mock: &_m.Mock}
 }
 
+// AfterQuery provides a mock function with given fields: callback
+func (_m *BelongsToRelation) AfterQuery(callback func(interface{}) error) orm.EngineQuery {
+	ret := _m.Called(callback)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AfterQuery")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(func(interface{}) error) orm.EngineQuery); ok {
+		r0 = rf(callback)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// BelongsToRelation_AfterQuery_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AfterQuery'
+type BelongsToRelation_AfterQuery_Call struct {
+	*mock.Call
+}
+
+// AfterQuery is a helper method to define mock.On call
+//   - callback func(interface{}) error
+func (_e *BelongsToRelation_Expecter) AfterQuery(callback interface{}) *BelongsToRelation_AfterQuery_Call {
+	return &BelongsToRelation_AfterQuery_Call{Call: _e.mock.On("AfterQuery", callback)}
+}
+
+func (_c *BelongsToRelation_AfterQuery_Call) Run(run func(callback func(interface{}) error)) *BelongsToRelation_AfterQuery_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(func(interface{}) error))
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_AfterQuery_Call) Return(_a0 orm.EngineQuery) *BelongsToRelation_AfterQuery_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_AfterQuery_Call) RunAndReturn(run func(func(interface{}) error) orm.EngineQuery) *BelongsToRelation_AfterQuery_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ApplyScope provides a mock function with given fields: name, scope
 func (_m *BelongsToRelation) ApplyScope(name string, scope func(orm.EngineQuery) orm.EngineQuery) orm.EngineQuery {
 	ret := _m.Called(name, scope)
@@ -7100,6 +7148,53 @@ func (_c *BelongsToRelation_Relation_Call) RunAndReturn(run func(interface{}, st
 	return _c
 }
 
+// RemoveAllScopes provides a mock function with no fields
+func (_m *BelongsToRelation) RemoveAllScopes() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemoveAllScopes")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// BelongsToRelation_RemoveAllScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemoveAllScopes'
+type BelongsToRelation_RemoveAllScopes_Call struct {
+	*mock.Call
+}
+
+// RemoveAllScopes is a helper method to define mock.On call
+func (_e *BelongsToRelation_Expecter) RemoveAllScopes() *BelongsToRelation_RemoveAllScopes_Call {
+	return &BelongsToRelation_RemoveAllScopes_Call{Call: _e.mock.On("RemoveAllScopes")}
+}
+
+func (_c *BelongsToRelation_RemoveAllScopes_Call) Run(run func()) *BelongsToRelation_RemoveAllScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_RemoveAllScopes_Call) Return(_a0 orm.EngineQuery) *BelongsToRelation_RemoveAllScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_RemoveAllScopes_Call) RunAndReturn(run func() orm.EngineQuery) *BelongsToRelation_RemoveAllScopes_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RemoveScope provides a mock function with given fields: name
 func (_m *BelongsToRelation) RemoveScope(name string) orm.EngineQuery {
 	ret := _m.Called(name)
@@ -7144,6 +7239,114 @@ func (_c *BelongsToRelation_RemoveScope_Call) Return(_a0 orm.EngineQuery) *Belon
 }
 
 func (_c *BelongsToRelation_RemoveScope_Call) RunAndReturn(run func(string) orm.EngineQuery) *BelongsToRelation_RemoveScope_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RemoveScopes provides a mock function with given fields: names
+func (_m *BelongsToRelation) RemoveScopes(names ...string) orm.EngineQuery {
+	_va := make([]interface{}, len(names))
+	for _i := range names {
+		_va[_i] = names[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, _va...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemoveScopes")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...string) orm.EngineQuery); ok {
+		r0 = rf(names...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// BelongsToRelation_RemoveScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemoveScopes'
+type BelongsToRelation_RemoveScopes_Call struct {
+	*mock.Call
+}
+
+// RemoveScopes is a helper method to define mock.On call
+//   - names ...string
+func (_e *BelongsToRelation_Expecter) RemoveScopes(names ...interface{}) *BelongsToRelation_RemoveScopes_Call {
+	return &BelongsToRelation_RemoveScopes_Call{Call: _e.mock.On("RemoveScopes",
+		append([]interface{}{}, names...)...)}
+}
+
+func (_c *BelongsToRelation_RemoveScopes_Call) Run(run func(names ...string)) *BelongsToRelation_RemoveScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]string, len(args)-0)
+		for i, a := range args[0:] {
+			if a != nil {
+				variadicArgs[i] = a.(string)
+			}
+		}
+		run(variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_RemoveScopes_Call) Return(_a0 orm.EngineQuery) *BelongsToRelation_RemoveScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_RemoveScopes_Call) RunAndReturn(run func(...string) orm.EngineQuery) *BelongsToRelation_RemoveScopes_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RemovedScopes provides a mock function with no fields
+func (_m *BelongsToRelation) RemovedScopes() []string {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemovedScopes")
+	}
+
+	var r0 []string
+	if rf, ok := ret.Get(0).(func() []string); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]string)
+		}
+	}
+
+	return r0
+}
+
+// BelongsToRelation_RemovedScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemovedScopes'
+type BelongsToRelation_RemovedScopes_Call struct {
+	*mock.Call
+}
+
+// RemovedScopes is a helper method to define mock.On call
+func (_e *BelongsToRelation_Expecter) RemovedScopes() *BelongsToRelation_RemovedScopes_Call {
+	return &BelongsToRelation_RemovedScopes_Call{Call: _e.mock.On("RemovedScopes")}
+}
+
+func (_c *BelongsToRelation_RemovedScopes_Call) Run(run func()) *BelongsToRelation_RemovedScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_RemovedScopes_Call) Return(_a0 []string) *BelongsToRelation_RemovedScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_RemovedScopes_Call) RunAndReturn(run func() []string) *BelongsToRelation_RemovedScopes_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -11153,6 +11356,53 @@ func (_c *BelongsToRelation_Without_Call) RunAndReturn(run func(...string) orm.E
 	return _c
 }
 
+// WithoutEagerLoads provides a mock function with no fields
+func (_m *BelongsToRelation) WithoutEagerLoads() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutEagerLoads")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// BelongsToRelation_WithoutEagerLoads_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutEagerLoads'
+type BelongsToRelation_WithoutEagerLoads_Call struct {
+	*mock.Call
+}
+
+// WithoutEagerLoads is a helper method to define mock.On call
+func (_e *BelongsToRelation_Expecter) WithoutEagerLoads() *BelongsToRelation_WithoutEagerLoads_Call {
+	return &BelongsToRelation_WithoutEagerLoads_Call{Call: _e.mock.On("WithoutEagerLoads")}
+}
+
+func (_c *BelongsToRelation_WithoutEagerLoads_Call) Run(run func()) *BelongsToRelation_WithoutEagerLoads_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_WithoutEagerLoads_Call) Return(_a0 orm.EngineQuery) *BelongsToRelation_WithoutEagerLoads_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_WithoutEagerLoads_Call) RunAndReturn(run func() orm.EngineQuery) *BelongsToRelation_WithoutEagerLoads_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WithoutEvents provides a mock function with no fields
 func (_m *BelongsToRelation) WithoutEvents() orm.EngineQuery {
 	ret := _m.Called()
@@ -11242,6 +11492,110 @@ func (_c *BelongsToRelation_WithoutTimestamps_Call) Return(_a0 error) *BelongsTo
 }
 
 func (_c *BelongsToRelation_WithoutTimestamps_Call) RunAndReturn(run func(func() error) error) *BelongsToRelation_WithoutTimestamps_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithoutTouching provides a mock function with no fields
+func (_m *BelongsToRelation) WithoutTouching() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutTouching")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// BelongsToRelation_WithoutTouching_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutTouching'
+type BelongsToRelation_WithoutTouching_Call struct {
+	*mock.Call
+}
+
+// WithoutTouching is a helper method to define mock.On call
+func (_e *BelongsToRelation_Expecter) WithoutTouching() *BelongsToRelation_WithoutTouching_Call {
+	return &BelongsToRelation_WithoutTouching_Call{Call: _e.mock.On("WithoutTouching")}
+}
+
+func (_c *BelongsToRelation_WithoutTouching_Call) Run(run func()) *BelongsToRelation_WithoutTouching_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_WithoutTouching_Call) Return(_a0 orm.EngineQuery) *BelongsToRelation_WithoutTouching_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_WithoutTouching_Call) RunAndReturn(run func() orm.EngineQuery) *BelongsToRelation_WithoutTouching_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithoutTouchingOn provides a mock function with given fields: models
+func (_m *BelongsToRelation) WithoutTouchingOn(models ...interface{}) orm.EngineQuery {
+	var _ca []interface{}
+	_ca = append(_ca, models...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutTouchingOn")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...interface{}) orm.EngineQuery); ok {
+		r0 = rf(models...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// BelongsToRelation_WithoutTouchingOn_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutTouchingOn'
+type BelongsToRelation_WithoutTouchingOn_Call struct {
+	*mock.Call
+}
+
+// WithoutTouchingOn is a helper method to define mock.On call
+//   - models ...interface{}
+func (_e *BelongsToRelation_Expecter) WithoutTouchingOn(models ...interface{}) *BelongsToRelation_WithoutTouchingOn_Call {
+	return &BelongsToRelation_WithoutTouchingOn_Call{Call: _e.mock.On("WithoutTouchingOn",
+		append([]interface{}{}, models...)...)}
+}
+
+func (_c *BelongsToRelation_WithoutTouchingOn_Call) Run(run func(models ...interface{})) *BelongsToRelation_WithoutTouchingOn_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]interface{}, len(args)-0)
+		for i, a := range args[0:] {
+			if a != nil {
+				variadicArgs[i] = a.(interface{})
+			}
+		}
+		run(variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *BelongsToRelation_WithoutTouchingOn_Call) Return(_a0 orm.EngineQuery) *BelongsToRelation_WithoutTouchingOn_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *BelongsToRelation_WithoutTouchingOn_Call) RunAndReturn(run func(...interface{}) orm.EngineQuery) *BelongsToRelation_WithoutTouchingOn_Call {
 	_c.Call.Return(run)
 	return _c
 }

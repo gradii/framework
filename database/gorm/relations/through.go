@@ -1,6 +1,9 @@
 package relations
 
-import contractsorm "github.com/gradii/framework/contracts/database/orm"
+import (
+	dbcontract "github.com/gradii/framework/contracts/database/db"
+	contractsorm "github.com/gradii/framework/contracts/database/orm"
+)
 
 // hasOneOrManyThroughRelation carries the write surface shared by the HasOneThrough /
 // HasManyThrough objects — Eloquent's HasOneOrManyThrough create subset. The through kinds hold
@@ -22,6 +25,10 @@ func (t *hasOneOrManyThroughRelation) UpdateOrCreate(dest any, attributes any, v
 
 func (t *hasOneOrManyThroughRelation) CreateOrFirst(dest any, conds ...any) error {
 	return t.Builder.CreateOrFirstRelation(t.parent, t.name, attributeMapFrom(conds...), attributeMapAt(conds, 1), dest)
+}
+
+func (t *hasOneOrManyThroughRelation) Upsert(values any, uniqueBy []string, update ...any) (*dbcontract.Result, error) {
+	return t.Builder.UpsertLiveRelation(values, uniqueBy, update...)
 }
 
 // WithDefault overrides the relation's default related instance at call time — HasOneThrough's

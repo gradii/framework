@@ -429,10 +429,10 @@ func TestShouldUseExists(t *testing.T) {
 }
 
 func TestValidAggregateFn(t *testing.T) {
-	for _, fn := range []string{"count", "max", "min", "sum", "avg", "exists"} {
+	for _, fn := range []string{"", "count", "max", "min", "sum", "avg", "exists"} {
 		assert.True(t, validAggregateFn(fn), fn)
 	}
-	for _, fn := range []string{"", "median", "stddev"} {
+	for _, fn := range []string{"median", "stddev"} {
 		assert.False(t, validAggregateFn(fn), fn)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/gradii/framework/contracts/database/seeder"
+	databaseseeder "github.com/gradii/framework/database/seeder"
 	"github.com/gradii/framework/errors"
 	mocksconfig "github.com/gradii/framework/mocks/config"
 	mocksconsole "github.com/gradii/framework/mocks/console"
@@ -145,4 +146,48 @@ func (m *MockSeeder2) Run() error {
 
 func (m *MockSeeder2) Signature() string {
 	return "mock2"
+}
+
+type callOnceCountingSeeder struct {
+	facade seeder.Facade
+	leaf   *leafCountingSeeder
+}
+
+func (c *callOnceCountingSeeder) Signature() string { return "root" }
+
+func (c *callOnceCountingSeeder) Run() error {
+	if err := c.facade.CallOnce([]seeder.Seeder{c.leaf}); err != nil {
+		return err
+	}
+	return c.facade.CallOnce([]seeder.Seeder{c.leaf})
+}
+
+type leafCountingSeeder struct {
+	runs int
+}
+
+func (l *leafCountingSeeder) Signature() string { return "leaf" }
+func (l *leafCountingSeeder) Run() error {
+	l.runs++
+	return nil
+}
+
+func (s *SeedCommandTestSuite) TestHandleResetsCalledAfterCompletion() {
+	facade := databaseseeder.NewSeederFacade()
+	leaf := &leafCountingSeeder{}
+	root := &callOnceCountingSeeder{facade: facade, leaf: leaf}
+	facade.Register([]seeder.Seeder{root, leaf})
+
+	cmd := NewSeedCommand(s.mockConfig, facade)
+
+	for run := 1; run <= 2; run++ {
+		s.mockContext.EXPECT().OptionBool("force").Return(false).Once()
+		s.mockConfig.EXPECT().GetString("app.env").Return("development").Once()
+		s.mockContext.EXPECT().OptionSlice("seeder").Return([]string{"root"}).Once()
+		s.mockContext.EXPECT().Success("Database seeding completed successfully.").Once()
+
+		s.NoError(cmd.Handle(s.mockContext))
+		s.Empty(facade.Called)
+		s.Equal(run, leaf.runs)
+	}
 }

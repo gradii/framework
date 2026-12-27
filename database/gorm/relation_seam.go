@@ -1,12 +1,17 @@
 package gorm
 
 import (
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 
+	dbcontract "github.com/gradii/framework/contracts/database/db"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
 	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/errors"
+	"github.com/gradii/framework/support/carbon"
 )
 
 // This file is the gorm-side implementation of the S2 seam widening (step 1): the exported twins
@@ -258,7 +263,34 @@ func (r *OrmBuilder) scopedRowQuery(table string, columns []string, wheres []rel
 		}
 		query.query.SetSelects(selects)
 	}
-	if scoped, ok := applyOnPivotQueryToQueryBare(r.queryGrammar, query, pivotScopeDescriptor(table, scope)).(*OrmBuilder); ok {
+	if r.relation != nil && (len(r.relation.pivotCallWheres) > 0 || len(r.relation.pivotCallWhereIns) > 0 || len(r.relation.pivotCallWhereNulls) > 0) {
+		var recorder pivotBucketRecorder
+		if scope != nil {
+			scope(&recorder)
+		}
+		var current contractsorm.EngineQuery = query
+		for _, clause := range recorder.pivotWheres {
+			current = clause(current)
+		}
+		for _, clause := range r.relation.pivotCallWheres {
+			current = clause(current)
+		}
+		for _, clause := range recorder.pivotWhereIns {
+			current = clause(current)
+		}
+		for _, clause := range r.relation.pivotCallWhereIns {
+			current = clause(current)
+		}
+		for _, clause := range recorder.pivotWhereNulls {
+			current = clause(current)
+		}
+		for _, clause := range r.relation.pivotCallWhereNulls {
+			current = clause(current)
+		}
+		if b, ok := ormBuilderOf(current); ok {
+			query = b
+		}
+	} else if scoped, ok := applyOnPivotQueryToQueryBare(r.queryGrammar, query, pivotScopeDescriptor(table, scope)).(*OrmBuilder); ok {
 		query = scoped
 	}
 	for _, where := range wheres {
@@ -266,6 +298,48 @@ func (r *OrmBuilder) scopedRowQuery(table string, columns []string, wheres []rel
 	}
 
 	return query
+}
+
+type pivotBucketRecorder struct {
+	pivotWheres     []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotWhereIns   []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotWhereNulls []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+}
+
+func (p *pivotBucketRecorder) Where(column string, args ...any) contractsorm.PivotQuery {
+	copiedArgs := append([]any(nil), args...)
+	p.pivotWheres = append(p.pivotWheres, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.Where(column, copiedArgs...)
+	})
+	return p
+}
+
+func (p *pivotBucketRecorder) WhereIn(column string, values any) contractsorm.PivotQuery {
+	p.pivotWhereIns = append(p.pivotWhereIns, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereIn(column, values)
+	})
+	return p
+}
+
+func (p *pivotBucketRecorder) WhereNotIn(column string, values any) contractsorm.PivotQuery {
+	p.pivotWhereIns = append(p.pivotWhereIns, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereNotIn(column, values)
+	})
+	return p
+}
+
+func (p *pivotBucketRecorder) WhereNull(column string) contractsorm.PivotQuery {
+	p.pivotWhereNulls = append(p.pivotWhereNulls, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereNull(column)
+	})
+	return p
+}
+
+func (p *pivotBucketRecorder) WhereNotNull(column string) contractsorm.PivotQuery {
+	p.pivotWhereNulls = append(p.pivotWhereNulls, func(q contractsorm.EngineQuery) contractsorm.EngineQuery {
+		return q.WhereNotNull(column)
+	})
+	return p
 }
 
 // pivotScopeDescriptor carries exactly the two descriptor fields the pivot-scope adapter reads —
@@ -278,10 +352,24 @@ func pivotScopeDescriptor(table string, scope contractsorm.PivotCallback) *relat
 
 // --- gorm-bound helpers the relations package cannot reach (cycle) or duplicate (single source) -
 
-// IsIgnoringTouch reports whether a model's class ignores touches — database/orm's
-// IsIgnoringTouch, read per call.
+// IsIgnoringTouch reports whether a model's class ignores touches in this builder's session.
 func (r *OrmBuilder) IsIgnoringTouch(model any) bool {
-	return databaseorm.IsIgnoringTouch(model)
+	class := databaseorm.StructTypeOf(model)
+	if class == nil {
+		return false
+	}
+	if !databaseorm.CarriesUpdatedAt(class) {
+		return true
+	}
+	if r != nil && r.ignoringAllTouch {
+		return true
+	}
+	var ignored []reflect.Type
+	if r != nil {
+		ignored = r.ignoringTouchTypes
+	}
+
+	return databaseorm.IsIgnoringTouch(model, ignored...)
 }
 
 // MorphAliasOf reports the morph alias a model registers through MorphClass() or the morph map,
@@ -350,4 +438,210 @@ func (r *OrmBuilder) PrimaryKey(model any) (string, bool, bool, error) {
 	_, isZero := field.ValueOf(r.ctx, value)
 
 	return field.DBName, isZero, true, nil
+}
+
+// LiveRelationQuery returns a clone of r when r already backs (parent, relation), preserving live
+// chained constraints (Where, WithTrashed, WithTrashedParents, RemoveScope, WithPivot, As,
+// WherePivot*), or falls back to newRelationQuery(parent, relation) on unscoped root builders.
+func (r *OrmBuilder) LiveRelationQuery(parent any, relation string) contractsorm.EngineQuery {
+	if r.relation != nil && r.relation.liveName == relation && sameModel(r.relation.liveParent, parent) {
+		return r.cloneInternal()
+	}
+
+	return r.newRelationQuery(parent, relation)
+}
+
+// RelatedModelQuery returns a fresh related-model query preserving related's global scopes and
+// session flags without relation joins.
+func (r *OrmBuilder) RelatedModelQuery(related any) contractsorm.EngineQuery {
+	return r.relatedQuery(related)
+}
+
+// SeedNewModel seeds DefaultAttributes() and overlays WithAttributes pending attributes onto unset
+// fields of dest, returning any zero-valued pending DB column names.
+func (r *OrmBuilder) SeedNewModel(dest any) ([]string, error) {
+	return r.applyDefaultsAndPendingAttributes(dest)
+}
+
+// CreateRelationRecord inserts dest on a clean relation create session preserving pending
+// attributes and registering zeroCols in WithZero.
+func (r *OrmBuilder) CreateRelationRecord(dest any, zeroCols []string) error {
+	session := r.relationCreateSession()
+	if len(zeroCols) > 0 {
+		session.WithZero(zeroCols...)
+	}
+
+	return session.Create(dest)
+}
+
+// WithPivotClauses returns an internal clone carrying call-time pivot replay buckets.
+func (r *OrmBuilder) WithPivotClauses(wheres, whereIns, whereNulls []func(contractsorm.EngineQuery) contractsorm.EngineQuery) relations.Builder {
+	cloned := r.cloneInternal()
+	state := cloned.ensureRelationState()
+	state.pivotCallWheres = append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), wheres...)
+	state.pivotCallWhereIns = append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), whereIns...)
+	state.pivotCallWhereNulls = append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), whereNulls...)
+
+	return cloned
+}
+
+// TouchTimestampOf resolves model's automatic updated-at column name and schema-typed timestamp.
+func (r *OrmBuilder) TouchTimestampOf(model any) (string, any, bool, error) {
+	return touchedUpdatedAtStamp(model, carbon.Now().StdTime())
+}
+
+// TouchMany2ManyRelated touches related rows attached to parent through relation via
+// BelongsToMany::touch() semantics, honouring OnPivotQuery, call-time pivot clauses, and related
+// global scopes.
+func (r *OrmBuilder) TouchMany2ManyRelated(parent any, relation string) error {
+	desc, err := relations.ResolveRelation(parent, relation)
+	if err != nil {
+		return err
+	}
+	if desc.RelatedModel == nil || r.IsIgnoringTouch(desc.RelatedModel) {
+		return nil
+	}
+	updatedCol, err := touchedUpdatedAtColumn(desc.RelatedModel)
+	if err != nil || updatedCol == "" {
+		return err
+	}
+	parentVal, err := readParentColumn(r, parent, desc.PivotParentRef.PrimaryColumn)
+	if err != nil {
+		return err
+	}
+	wheres := []relations.RowWhere{{
+		Query: fmt.Sprintf("%s = ?", r.Ident(desc.PivotTable, desc.PivotParentRef.ForeignColumn)),
+		Args:  []any{parentVal},
+	}}
+	if desc.Kind == relKindMorphToMany && desc.MorphTypeColumn != "" {
+		wheres = append(wheres, relations.RowWhere{
+			Query: fmt.Sprintf("%s = ?", r.Ident(desc.MorphTypeColumn)),
+			Args:  []any{desc.MorphValue},
+		})
+	}
+	rows, err := r.SelectRows(desc.PivotTable, []string{desc.PivotRelatedRef.ForeignColumn}, wheres, desc.OnPivotQuery)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	ids := make([]any, 0, len(rows))
+	for _, row := range rows {
+		if id, exists := row[desc.PivotRelatedRef.ForeignColumn]; exists && id != nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err = r.relatedQuery(desc.RelatedModel).WhereKey(ids).Touch()
+
+	return err
+}
+
+// SyncRelationField best-effort updates or clears model's exported struct field named relation in
+// memory without failing when model has no exported field by that name.
+func (r *OrmBuilder) SyncRelationField(model any, relation string, value any) {
+	if model == nil || relation == "" {
+		return
+	}
+	target := reflect.ValueOf(model)
+	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() {
+		return
+	}
+	target = target.Elem()
+	if target.Kind() != reflect.Struct {
+		return
+	}
+	field, ok := findExportedFieldByName(target, relation)
+	if !ok || !field.IsValid() || !field.CanSet() {
+		return
+	}
+
+	if value == nil || relationOwnerIsNil(value) {
+		field.Set(reflect.Zero(field.Type()))
+		return
+	}
+
+	rv := reflect.ValueOf(value)
+	switch field.Kind() {
+	case reflect.Pointer:
+		if rv.Type() == field.Type() {
+			field.Set(rv)
+		} else if rv.Kind() == reflect.Pointer && rv.Type().Elem() == field.Type().Elem() {
+			field.Set(rv)
+		} else if rv.Kind() == reflect.Struct && rv.Type() == field.Type().Elem() {
+			ptr := reflect.New(rv.Type())
+			ptr.Elem().Set(rv)
+			field.Set(ptr)
+		}
+	case reflect.Interface:
+		if field.Type().NumMethod() == 0 || rv.Type().Implements(field.Type()) {
+			field.Set(rv)
+		}
+	case reflect.Struct:
+		if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Type().Elem() == field.Type() {
+			field.Set(rv.Elem())
+		} else if rv.Type() == field.Type() {
+			field.Set(rv)
+		}
+	}
+}
+
+func (r *OrmBuilder) liveRelationWriteClone(relatedModel any) *OrmBuilder {
+	write := r.fresh()
+	write.model = r.model
+	write.targetModel = r.targetModel
+	if write.model == nil && relatedModel != nil {
+		write.model = relatedModel
+	}
+	write.withoutEvents = r.withoutEvents
+	write.withoutTimestamps = r.withoutTimestamps
+	write.withoutTouch = r.withoutTouch
+	write.ignoringAllTouch = r.ignoringAllTouch
+	write.ignoringTouchTypes = slices.Clone(r.ignoringTouchTypes)
+	write.explicitConnection = r.explicitConnection
+	write.withZero = slices.Clone(r.withZero)
+	write.omit = slices.Clone(r.omit)
+	write.pendingAttributes = maps.Clone(r.pendingAttributes)
+	write.scopes = slices.Clone(r.scopes)
+	write.removedScopes = slices.Clone(r.removedScopes)
+	if !slices.Contains(write.removedScopes, contractsorm.SoftDeletableHasManyThrough) {
+		write.removedScopes = append(write.removedScopes, contractsorm.SoftDeletableHasManyThrough)
+	}
+
+	return write
+}
+
+func (r *OrmBuilder) mergePendingIntoUpsertValues(values any) any {
+	if len(r.pendingAttributes) == 0 || values == nil {
+		return values
+	}
+	if row, ok := values.(map[string]any); ok {
+		merged := make(map[string]any, len(r.pendingAttributes)+len(row))
+		maps.Copy(merged, r.pendingAttributes)
+		maps.Copy(merged, row)
+		return merged
+	}
+	if rows, ok := values.([]map[string]any); ok {
+		out := make([]map[string]any, len(rows))
+		for i, row := range rows {
+			merged := make(map[string]any, len(r.pendingAttributes)+len(row))
+			maps.Copy(merged, r.pendingAttributes)
+			maps.Copy(merged, row)
+			out[i] = merged
+		}
+		return out
+	}
+
+	return values
+}
+
+// UpsertLiveRelation runs Upsert on a write clone of r preserving connection, scopes,
+// WithAttributes, WithoutTimestamps, WithZero, and Omit without relation JOIN/WHERE clauses.
+func (r *OrmBuilder) UpsertLiveRelation(values any, uniqueBy []string, update ...any) (*dbcontract.Result, error) {
+	if err := r.err(); err != nil {
+		return nil, err
+	}
+	write := r.liveRelationWriteClone(r.parentModel())
+
+	return write.Upsert(r.mergePendingIntoUpsertValues(values), uniqueBy, update...)
 }

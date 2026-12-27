@@ -1,7 +1,6 @@
 package relation
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -198,22 +197,16 @@ func TestRelation_CanDisableParentTouchingForAllModels(t *testing.T) {
 	require.NoError(t, err)
 	parent := relationTouchScopedUser{ID: 1}
 
-	// Laravel: inside Model::withoutTouching(fn) isIgnoringTouch() is true and HasOne::touch()'s
-	// update never runs; outside the scope isIgnoringTouch() is false again.
+	// Laravel: inside Model::withoutTouching() isIgnoringTouch() is true and HasOne::touch()'s
+	// update never runs; outside the scope isIgnoringTouch() is false. In Go, WithoutTouching()
+	// returns an immutable session-scoped handle without mutating the outer query handle.
 	require.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "outside the scope the related model's touches are enabled")
 
-	require.NoError(t, databaseorm.WithoutTouching(func() error {
-		assert.True(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "withoutTouching reaches every model that embeds the base Model")
-
-		result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		assert.EqualValues(t, 0, result.RowsAffected, "the suppressed relation touch runs no update")
-
-		return nil
-	}))
-
-	assert.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "the scope restores the state when it ends")
+	scoped := query.WithoutTouching()
+	result, err := scoped.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.EqualValues(t, 0, result.RowsAffected, "the suppressed relation touch runs no update")
 
 	reloaded, err := query.Query[RelationTouchScopedPhone]().Where("id", first.ID).First()
 	require.NoError(t, err)
@@ -221,7 +214,7 @@ func TestRelation_CanDisableParentTouchingForAllModels(t *testing.T) {
 	require.NotNil(t, reloaded.UpdatedAt)
 	assert.Equal(t, "2020-01-01 00:00:00", reloaded.UpdatedAt.ToDateTimeString(), "the suppressed touch left the related row untouched")
 
-	result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
+	result, err = query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.EqualValues(t, 1, result.RowsAffected, "outside the scope the relation touch runs again")
@@ -245,30 +238,18 @@ func TestRelation_CanDisableTouchingForSpecificModel(t *testing.T) {
 	parent := relationTouchScopedUser{ID: 1}
 	anotherParent := relationTouchScopedUser{ID: 2}
 
-	// Laravel: withoutTouching() on one model class suppresses its touches only — an unrelated
-	// model class keeps isIgnoringTouch() false and its relation's update still runs.
-	require.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
-	require.False(t, databaseorm.IsIgnoringTouch(&relationTouchAnotherPhone{}))
+	// Laravel: withoutTouchingOn() on one model class suppresses its touches only — an unrelated
+	// model class keeps its touches enabled and its relation's update still runs.
+	scoped := query.WithoutTouchingOn(&RelationTouchScopedPhone{})
+	result, err := scoped.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.EqualValues(t, 0, result.RowsAffected, "the suppressed class's relation touch runs no update")
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&RelationTouchScopedPhone{}}, func() error {
-		assert.True(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "the entered class ignores touches")
-		assert.False(t, databaseorm.IsIgnoringTouch(&relationTouchAnotherPhone{}), "an unrelated class keeps its touches")
-
-		result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		assert.EqualValues(t, 0, result.RowsAffected, "the suppressed class's relation touch runs no update")
-
-		other, err := query.HasOne[relationTouchAnotherPhone](&anotherParent, "Another").Touch()
-		require.NoError(t, err)
-		require.NotNil(t, other)
-		assert.EqualValues(t, 1, other.RowsAffected, "the unrelated class's relation touch still runs")
-
-		return nil
-	}))
-
-	assert.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
-	assert.False(t, databaseorm.IsIgnoringTouch(&relationTouchAnotherPhone{}))
+	other, err := scoped.HasOne[relationTouchAnotherPhone](&anotherParent, "Another").Touch()
+	require.NoError(t, err)
+	require.NotNil(t, other)
+	assert.EqualValues(t, 1, other.RowsAffected, "the unrelated class's relation touch still runs")
 
 	reloadedOther, err := query.Query[relationTouchAnotherPhone]().Where("id", second.ID).First()
 	require.NoError(t, err)
@@ -294,49 +275,42 @@ func TestRelation_ParentModelIsNotTouchedWhenChildModelIsIgnored(t *testing.T) {
 	require.NoError(t, err)
 	parent := relationTouchScopedUser{ID: 1}
 
-	// Laravel: suppressing a class reaches its subclasses — the child stub reports
-	// isIgnoringTouch() true, so neither relation's update runs.
-	require.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
-	require.False(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}))
+	// Laravel: suppressing a class reaches its subclasses — the embedding child is suppressed too,
+	// so neither relation's update runs on the scoped handle.
+	scoped := query.WithoutTouchingOn(&RelationTouchScopedPhone{})
+	result, err := scoped.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.EqualValues(t, 0, result.RowsAffected, "the base class's relation touch runs no update")
 
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&RelationTouchScopedPhone{}}, func() error {
-		assert.True(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
-		assert.True(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}), "the suppression reaches the embedding child")
-
-		result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		assert.EqualValues(t, 0, result.RowsAffected, "the base class's relation touch runs no update")
-
-		childResult, err := query.HasOne[relationTouchChildPhone](&parent, "PhoneChild").Touch()
-		require.NoError(t, err)
-		require.NotNil(t, childResult)
-		assert.EqualValues(t, 0, childResult.RowsAffected, "the child class's relation touch runs no update")
-
-		return nil
-	}))
-
-	assert.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
-	assert.False(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}))
+	childResult, err := scoped.HasOne[relationTouchChildPhone](&parent, "PhoneChild").Touch()
+	require.NoError(t, err)
+	require.NotNil(t, childResult)
+	assert.EqualValues(t, 0, childResult.RowsAffected, "the child class's relation touch runs no update")
 }
 
 func TestRelation_IgnoredModelsStateIsResetWhenThereAreExceptions(t *testing.T) {
-	// Laravel: withoutTouching() resets the ignored-class state in a finally arm, so after the
-	// callback throws, isIgnoringTouch() is false again for both models.
-	require.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
-	require.False(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}))
+	// Session-scoped WithoutTouchingOn returns an immutable derived handle, so a failure while
+	// using the scoped handle never mutates or leaks ignored-class state onto the parent handle.
+	query := newRelationQuery(t)
+	runRelationSchema(t, query,
+		`create table users (id integer primary key autoincrement)`,
+		`create table phones (id integer primary key autoincrement, foreign_key integer not null, created_at datetime null, updated_at datetime null)`,
+	)
+	first := RelationTouchScopedPhone{ForeignKey: 1}
+	require.NoError(t, query.Query[RelationTouchScopedPhone]().Create(&first))
+	_, err := query.Exec(`update phones set updated_at = ? where id = ?`, "2020-01-01 00:00:00", first.ID)
+	require.NoError(t, err)
+	parent := relationTouchScopedUser{ID: 1}
 
-	expected := errors.New("callback failed")
-	err := databaseorm.WithoutTouchingOn([]any{&RelationTouchScopedPhone{}}, func() error {
-		assert.True(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}))
-		assert.True(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}), "the suppression reaches the embedding child")
+	scoped := query.WithoutTouchingOn(&RelationTouchScopedPhone{})
+	_, execErr := scoped.Exec(`select * from missing_table`)
+	require.Error(t, execErr)
 
-		return expected
-	})
-	require.ErrorIs(t, err, expected)
-
-	assert.False(t, databaseorm.IsIgnoringTouch(&RelationTouchScopedPhone{}), "the reset runs on exception")
-	assert.False(t, databaseorm.IsIgnoringTouch(&relationTouchChildPhone{}))
+	result, err := query.HasOne[RelationTouchScopedPhone](&parent, "Phone").Touch()
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.EqualValues(t, 1, result.RowsAffected, "the outer handle keeps touches enabled after an error on the scoped handle")
 }
 
 func TestRelation_GetMorphAlias(t *testing.T) {

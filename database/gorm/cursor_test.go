@@ -80,12 +80,20 @@ func TestCursorPaginateRejectsAMalformedCursor(t *testing.T) {
 	assert.ErrorIs(t, err, errors.QueryCursorInvalid)
 }
 
-// TestCursorPaginateRequiresAnOrder pins that a query with no ORDER BY cannot be keyset-paginated.
+// TestCursorPaginateRequiresAnOrder pins that a table-only query with no model PK and no ORDER BY
+// reports QueryOrderRequired, while a model query auto-adds qualified primary-key ASC ordering
+// (Eloquent\Builder::ensureOrderForCursorPagination).
 func TestCursorPaginateRequiresAnOrder(t *testing.T) {
-	query, _ := newCursorQuery(t, &relUser{})
+	tableOnly, _ := newCursorQuery(t, nil)
+	tableOnly = tableOnly.Table("rel_users").(*OrmBuilder)
 
 	var items []map[string]any
-
-	_, err := query.CursorPaginate(15, "", &items)
+	_, err := tableOnly.CursorPaginate(15, "", &items)
 	assert.ErrorIs(t, err, errors.QueryOrderRequired)
+
+	modelQuery, recorder := newCursorQuery(t, &relUser{})
+	page, err := modelQuery.CursorPaginate(0, "", &items)
+	require.NoError(t, err)
+	assert.Equal(t, 15, page.PerPage)
+	assert.Equal(t, `select * from "rel_users" order by "rel_users"."id" asc limit 16`, recorder.last(t).sql)
 }

@@ -809,14 +809,14 @@ func TestRound2_SM3_PrimaryKeyConsistencyAcrossSaveAndDelete(t *testing.T) {
 		)
 		assert.Equal(
 			t,
-			`update "r2_plain_users" set "name" = ? where "r2_plain_users"."deleted_at" is null and "id" = ?`,
+			`update "r2_plain_users" set "name" = ? where "id" = ?`,
 			q.clone().ToSql().Save(&r2PlainIDUser{ID: 5, Name: "existing"}),
 		)
 
 		rec.reset()
 		require.NoError(t, q.clone().Save(&r2PlainIDUser{ID: 5, Name: "existing"}))
 		require.Len(t, rec.statements, 1)
-		assert.Contains(t, rec.statements[0].sql, `update "r2_plain_users" set "name" = ? where "r2_plain_users"."deleted_at" is null and "id" = ?`)
+		assert.Contains(t, rec.statements[0].sql, `update "r2_plain_users" set "name" = ? where "id" = ?`)
 		assert.Equal(t, int64(1), obs.updating.Load())
 	})
 

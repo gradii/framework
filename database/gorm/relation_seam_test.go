@@ -10,7 +10,6 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
-	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/database/orm/morphmap"
 	"github.com/gradii/framework/errors"
 )
@@ -273,16 +272,17 @@ func TestSeam_IsIgnoringTouch_ReadsTheScopePerCall(t *testing.T) {
 	q := newRelQueryWith(t, &seamParent{})
 
 	// Model::isIgnoringTouch is true for a class with no automatic updated-at column — relUser —
-	// and for a touchable class only while a WithoutTouching scope lists it.
+	// and for a touchable class only on a session handle carrying WithoutTouching / WithoutTouchingOn.
 	assert.True(t, q.IsIgnoringTouch(&relUser{}), "no updated-at column: always ignoring")
 	assert.False(t, q.IsIgnoringTouch(&seamParent{}))
-	require.NoError(t, databaseorm.WithoutTouchingOn([]any{&seamParent{}}, func() error {
-		assert.True(t, q.IsIgnoringTouch(&seamParent{}))
-		assert.Equal(t, databaseorm.IsIgnoringTouch(&seamParent{}), q.IsIgnoringTouch(&seamParent{}))
 
-		return nil
-	}))
-	assert.False(t, q.IsIgnoringTouch(&seamParent{}), "read per call: the scope has ended")
+	scoped := q.WithoutTouchingOn(&seamParent{}).(*OrmBuilder)
+	assert.True(t, scoped.IsIgnoringTouch(&seamParent{}))
+	assert.False(t, q.IsIgnoringTouch(&seamParent{}), "immutable handle: original query stays untouched")
+
+	scopedAll := q.WithoutTouching().(*OrmBuilder)
+	assert.True(t, scopedAll.IsIgnoringTouch(&seamParent{}))
+	assert.False(t, q.IsIgnoringTouch(&seamParent{}))
 }
 
 func TestSeam_MorphAliasOf_IsResolveMorphAlias(t *testing.T) {

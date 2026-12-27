@@ -210,6 +210,9 @@ type Descriptor struct {
 	// empty id list included (oracle v12.55.1, executed, C1); the other shells only when pivot rows
 	// actually changed. Source: Many2Many.Touches / MorphToMany.Touches / MorphedByMany.Touches.
 	Touches bool
+	// TouchesRelated, when true, touches the related rows via BelongsToMany::touch() on parent
+	// save/delete (touchOwners) and when pivot writes change attached rows.
+	TouchesRelated bool
 
 	// next link for Nested resolution (e.g. "Books.Author")
 	Nested *Descriptor
@@ -312,40 +315,60 @@ func descriptorFromRelations(parent any, parentTable, name string) (*Descriptor,
 		onQuery = r.OnQuery
 		inverse = r.Inverse
 		withDefault = r.WithDefault
+		if desc != nil {
+			desc.Touches = r.Touches
+		}
 	case contractsorm.HasMany:
 		desc, err = descriptorFromHasOneOrMany(parent, parentTable, name, r.Related, r.ForeignKey, r.LocalKey, KindHasMany)
 		onQuery = r.OnQuery
 		inverse = r.Inverse
+		if desc != nil {
+			desc.Touches = r.Touches
+		}
 	case contractsorm.BelongsTo:
 		desc, err = descriptorFromBelongsTo(parent, parentTable, name, r)
 		onQuery = r.OnQuery
 		withDefault = r.WithDefault
+		if desc != nil {
+			desc.Touches = r.Touches
+		}
 	case contractsorm.Many2Many:
 		desc, err = descriptorFromMany2Many(parent, parentTable, name, r)
 		onQuery = r.OnQuery
 		if desc != nil {
 			desc.OnPivotQuery = r.OnPivotQuery
 			desc.Touches = r.Touches
+			desc.TouchesRelated = r.TouchesRelated
 		}
 	case contractsorm.MorphOne:
 		desc, err = DescriptorFromMorphOneOrMany(parent, parentTable, name, r.Related, r.Name, r.TypeColumn, r.IDColumn, r.LocalKey, KindMorphOne)
 		onQuery = r.OnQuery
 		inverse = r.Inverse
 		withDefault = r.WithDefault
+		if desc != nil {
+			desc.Touches = r.Touches
+		}
 	case contractsorm.MorphMany:
 		desc, err = DescriptorFromMorphOneOrMany(parent, parentTable, name, r.Related, r.Name, r.TypeColumn, r.IDColumn, r.LocalKey, KindMorphMany)
 		onQuery = r.OnQuery
 		inverse = r.Inverse
+		if desc != nil {
+			desc.Touches = r.Touches
+		}
 	case contractsorm.MorphTo:
 		desc, err = descriptorFromMorphTo(parent, parentTable, name, r)
 		onQuery = r.OnQuery
 		withDefault = r.WithDefault
+		if desc != nil {
+			desc.Touches = r.Touches
+		}
 	case contractsorm.MorphToMany:
 		desc, err = descriptorFromMorphToMany(parent, parentTable, name, r, false)
 		onQuery = r.OnQuery
 		if desc != nil {
 			desc.OnPivotQuery = r.OnPivotQuery
 			desc.Touches = r.Touches
+			desc.TouchesRelated = r.TouchesRelated
 		}
 	case contractsorm.MorphedByMany:
 		desc, err = descriptorFromMorphedByMany(parent, parentTable, name, r)
@@ -353,6 +376,7 @@ func descriptorFromRelations(parent any, parentTable, name string) (*Descriptor,
 		if desc != nil {
 			desc.OnPivotQuery = r.OnPivotQuery
 			desc.Touches = r.Touches
+			desc.TouchesRelated = r.TouchesRelated
 		}
 	case contractsorm.HasOneThrough:
 		desc, err = descriptorFromThrough(parent, parentTable, name, r.Related, r.Through, r.FirstKey, r.SecondKey, r.LocalKey, r.SecondLocalKey, KindHasOneThrough)
@@ -933,6 +957,7 @@ func (d *Descriptor) Info() RelationInfo {
 		PivotField:           d.PivotField,
 		Name:                 d.Name,
 		Touches:              d.Touches,
+		TouchesRelated:       d.TouchesRelated,
 		PivotCreatedAtColumn: d.PivotCreatedAtColumn,
 		PivotUpdatedAtColumn: d.PivotUpdatedAtColumn,
 		RelatedKeyType:       d.RelatedKeyType,

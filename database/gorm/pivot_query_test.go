@@ -9,7 +9,6 @@ import (
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
-	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/errors"
 )
 
@@ -310,18 +309,17 @@ func TestTouchIfTouching_NoUpdatedAtField_NoOp(t *testing.T) {
 }
 
 func TestTouchIfTouching_ParentClassIgnoresTouches_NoOp(t *testing.T) {
-	// While the bumped parent's class ignores touches, the single parent bump is suppressed — the
-	// gate Laravel's per-pivot touches ride through Relation::touch's `! $model::isIgnoringTouch()`
-	// check (oracle: a sync inside Model::withoutTouching deletes the pivot row with no
-	// `update "articles"` and the article's updated_at unchanged). The compiled query has no
-	// connection, so a bump attempt would fail this test.
+	// While the bumped parent's class ignores touches in the query session, the parent bump is
+	// suppressed — the gate Laravel's per-pivot touches ride through Relation::touch's
+	// `! $model::isIgnoringTouch()` check. The compiled query has no connection, so a bump attempt
+	// would fail this test.
 	q := newRelQueryWith(t, &touchingUnitUser{})
+	scoped := q.WithoutTouchingOn(&touchingUnitUser{}).(*OrmBuilder)
 	desc := &relationDescriptor{Touches: true}
 
-	err := databaseorm.WithoutTouchingOn([]any{&touchingUnitUser{}}, func() error {
-		return q.touchIfTouching(desc, &touchingUnitUser{ID: 1}, uint(1))
-	})
+	err := scoped.touchIfTouching(desc, &touchingUnitUser{ID: 1}, uint(1))
 	assert.NoError(t, err)
+	assert.False(t, q.IsIgnoringTouch(&touchingUnitUser{}), "original query handle remains untouched")
 }
 
 // PivotField wiring — defaults to "Pivot" when omitted, takes the user-specified value otherwise.

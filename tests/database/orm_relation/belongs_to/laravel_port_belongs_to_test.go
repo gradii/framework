@@ -470,48 +470,41 @@ func TestBelongsTo_AssociateMethodSetsForeignKeyOnModel(t *testing.T) {
 	parent := belongsToParent{ID: 1, ForeignKey: &fk}
 	require.NoError(t, tx.Query[belongsToParent]().Create(&parent))
 
-	// Laravel: $relation->associate($associate) — the mocked parent expects
-	// setAttribute('foreign_key', 1) and setRelation('relation', $associate). The Go writer sets
-	// the FK from the owner's id; two divergences are documented in the file's divergences list:
-	// it persists the parent immediately (probe: the row reads foreign_key 2 after the call),
-	// where Laravel's associate only mutates the in-memory model until save(); and it does not
-	// cache the owner on the model, so the setRelation half has no counterpart.
+	// Laravel: $relation->associate($associate) sets foreign_key and caches the owner via
+	// setRelation('relation', $associate); the Go writer also persists the parent immediately.
 	require.NoError(t, tx.BelongsTo[belongsToRelation](&parent, "Owner").Associate(&owner2))
 	require.NotNil(t, parent.ForeignKey)
 	assert.Equal(t, uint64(2), *parent.ForeignKey)
+	assert.Same(t, &owner2, parent.Owner)
 }
 
 func TestBelongsTo_DissociateMethodUnsetsForeignKeyOnModel(t *testing.T) {
 	tx := newRelationQuery(t)
 	belongsToSchema(t, tx)
-	belongsToSeedOwners(t, tx)
+	owner1, _ := belongsToSeedOwners(t, tx)
 
 	fk := uint64(1)
-	parent := belongsToParent{ID: 1, ForeignKey: &fk}
+	parent := belongsToParent{ID: 1, ForeignKey: &fk, Owner: &owner1}
 	require.NoError(t, tx.Query[belongsToParent]().Create(&parent))
 
-	// Laravel: dissociate() sets the foreign_key attribute to null and the relation to null (both
-	// mocked). The Go writer clears the FK to nil on the nullable column — probe: the field is nil
-	// and the persisted row's foreign_key is NULL — and, as with associate, persists the parent
-	// and manages no relation field, so the setRelation(null) half has no counterpart.
+	// Laravel: dissociate() sets the foreign_key attribute to null and clears the relation to null.
 	require.NoError(t, tx.BelongsTo[belongsToRelation](&parent, "Owner").Dissociate())
 	assert.Nil(t, parent.ForeignKey)
+	assert.Nil(t, parent.Owner)
 }
 
 func TestBelongsTo_AssociateMethodSetsForeignKeyOnModelById(t *testing.T) {
 	tx := newRelationQuery(t)
 	belongsToSchema(t, tx)
-	belongsToSeedOwners(t, tx)
+	_, owner2 := belongsToSeedOwners(t, tx)
 
 	fk := uint64(2)
-	parent := belongsToParent{ID: 1, ForeignKey: &fk}
+	parent := belongsToParent{ID: 1, ForeignKey: &fk, Owner: &owner2}
 	require.NoError(t, tx.Query[belongsToParent]().Create(&parent))
 
-	// Laravel: associate(1) — the id form — sets foreign_key to 1 and always unsets the relation
-	// cache, regardless of dirtiness (isDirty is never consulted). The Go writer takes a related
-	// instance, not a bare id, so a key-only instance drives the same FK write; the parent's
-	// relation field stays nil, which is the end state the by-id form leaves.
-	require.NoError(t, tx.BelongsTo[belongsToRelation](&parent, "Owner").Associate(&belongsToRelation{ID: 1}))
+	// Laravel: associate(1) — the scalar id form — sets foreign_key to 1 and always unsets the
+	// cached relation on the parent model (unsetRelation).
+	require.NoError(t, tx.BelongsTo[belongsToRelation](&parent, "Owner").AssociateKey(uint64(1)))
 	require.NotNil(t, parent.ForeignKey)
 	assert.Equal(t, uint64(1), *parent.ForeignKey)
 	assert.Nil(t, parent.Owner)

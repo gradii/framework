@@ -46,6 +46,7 @@ type DB interface {
 }
 
 type Tx interface {
+	Context() context.Context
 	BeginTransaction() (Tx, error)
 	Transaction(callback func(Tx) error, attempts ...int) error
 	TransactionLevel() int
@@ -79,6 +80,30 @@ type Tx interface {
 	Table(name string) Query
 	// Update executes a update query.
 	Update(sql string, args ...any) (*Result, error)
+}
+
+// TxWithContext is implemented by transaction and pinned write-connection handles that can
+// rebind their execution context while preserving their active transaction or connection lease.
+type TxWithContext interface {
+	WithContext(ctx context.Context) Tx
+}
+
+// BindContext returns a handle bound to ctx while preserving any active transaction, pinned
+// write connection, or DB session.
+func BindContext(tx Tx, ctx context.Context) Tx {
+	if tx == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if twc, ok := tx.(TxWithContext); ok {
+		return twc.WithContext(ctx)
+	}
+	if d, ok := tx.(DB); ok {
+		return d.WithContext(ctx)
+	}
+	return tx
 }
 
 type Query interface {
@@ -415,6 +440,10 @@ type Query interface {
 	WhereNotNull(column string) Query
 	// WhereNull adds a "where column is null" clause to the query.
 	WhereNull(column string) Query
+	// WhereNullSafeEquals adds a null-safe equality clause to the query.
+	WhereNullSafeEquals(column any, value any) Query
+	// OrWhereNullSafeEquals adds an "or" null-safe equality clause to the query.
+	OrWhereNullSafeEquals(column any, value any) Query
 	// WhereRaw adds a raw where clause to the query.
 	WhereRaw(raw string, args []any) Query
 }

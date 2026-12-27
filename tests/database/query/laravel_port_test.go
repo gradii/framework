@@ -936,15 +936,21 @@ func TestSeededRandomOrderIsIgnored(t *testing.T) {
 	})
 }
 
-// TestNullSafeOperator ports the <=> operator, which SQLite spells as IS.
+// TestNullSafeOperator ports the <=> operator across dialects.
 func TestNullSafeOperator(t *testing.T) {
 	runDialectCases(t, []dialectCase{
 		{"mysql", NewMySqlGrammar(""), func(b *Builder) *Builder {
 			return b.From("users", "").Where("name", "<=>", "x")
 		}, "select * from `users` where `name` <=> ?"},
+		{"postgres", NewPostgresGrammar(""), func(b *Builder) *Builder {
+			return b.From("users", "").Where("name", "<=>", "x")
+		}, `select * from "users" where "name" is not distinct from ?`},
 		{"sqlite", NewSqliteGrammar(""), func(b *Builder) *Builder {
 			return b.From("users", "").Where("name", "<=>", "x")
-		}, `select * from "users" where "name" IS ?`},
+		}, `select * from "users" where "name" is ?`},
+		{"sqlserver", NewSqlServerGrammar(""), func(b *Builder) *Builder {
+			return b.From("users", "").Where("name", "<=>", "x")
+		}, "select * from [users] where exists (select [name] intersect select ?)"},
 	})
 }
 
@@ -1062,7 +1068,7 @@ func TestIndexHints(t *testing.T) {
 		}, `select * from "users"`},
 		{"sqlserver force is a table hint", NewSqlServerGrammar(""), func(b *Builder) *Builder {
 			return b.From("users", "").ForceIndex("idx")
-		}, "select * from [users] with (index(idx))"},
+		}, "select * from [users] with (index([idx]))"},
 	})
 }
 

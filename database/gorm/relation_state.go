@@ -10,15 +10,20 @@ import (
 // a relation query (Related / eager loading). Plain non-relation queries keep OrmBuilder.relation
 // nil so cloning and compilation pay nothing for unused relation state.
 type relationState struct {
-	oneOfMany        *oneOfManyConfig
-	through          *throughReadConfig
-	pivot            *pivotReadConfig
-	inverse          *inverseChaperoneState
-	eager            *eagerWhereInConstraint
-	parentSession    *OrmBuilder
-	relParent        any
-	relDesc          *relationDescriptor
-	oneOfManyApplied bool
+	oneOfMany           *oneOfManyConfig
+	through             *throughReadConfig
+	pivot               *pivotReadConfig
+	inverse             *inverseChaperoneState
+	eager               *eagerWhereInConstraint
+	parentSession       *OrmBuilder
+	relParent           any
+	relDesc             *relationDescriptor
+	liveParent          any
+	liveName            string
+	pivotCallWheres     []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotCallWhereIns   []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	pivotCallWhereNulls []func(contractsorm.EngineQuery) contractsorm.EngineQuery
+	oneOfManyApplied    bool
 }
 
 func (s *relationState) clone() *relationState {
@@ -59,6 +64,15 @@ func (s *relationState) clone() *relationState {
 	}
 	if s.parentSession != nil {
 		out.parentSession = s.parentSession.cloneInternal()
+	}
+	if len(s.pivotCallWheres) > 0 {
+		out.pivotCallWheres = append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), s.pivotCallWheres...)
+	}
+	if len(s.pivotCallWhereIns) > 0 {
+		out.pivotCallWhereIns = append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), s.pivotCallWhereIns...)
+	}
+	if len(s.pivotCallWhereNulls) > 0 {
+		out.pivotCallWhereNulls = append([]func(contractsorm.EngineQuery) contractsorm.EngineQuery(nil), s.pivotCallWhereNulls...)
 	}
 
 	return &out

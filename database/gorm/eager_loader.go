@@ -1429,8 +1429,9 @@ func (r *OrmBuilder) oneOfManyJoin(builder *OrmBuilder, desc *relationDescriptor
 		levelCols []string
 	)
 
+	subCtx := r.subqueryContext(desc.RelatedModel)
 	for i, col := range columns {
-		sub := r.subqueryBuilder(desc.RelatedTable)
+		sub := subCtx.subqueryBuilder(desc.RelatedTable)
 
 		selectCols := []string{col.aggregate + "(" + r.ident(desc.RelatedTable, col.column) + ") as " + r.ident(col.column+"_aggregate")}
 		for _, prev := range levelCols {
@@ -1948,6 +1949,10 @@ func (r *OrmBuilder) assignToParents(parents []reflect.Value, parentField *schem
 					if err := setRelationField(parent, relation, rows); err != nil {
 						return err
 					}
+					continue
+				}
+				if err := setRelationField(parent, relation, nil); err != nil {
+					return err
 				}
 				continue
 			}
@@ -2062,10 +2067,7 @@ func (r *OrmBuilder) recurseNested(rows []reflect.Value, nested []eagerLoadEntry
 // the query) and stays nil otherwise, while a to-many parent gets the empty slice. Nested loads
 // are skipped either way.
 func (r *OrmBuilder) maybeRecurseEmpty(parents []reflect.Value, relation string, isMany bool, _ []eagerLoadEntry, defaultFor func(parent reflect.Value) ([]reflect.Value, error)) error {
-	if !isMany {
-		if defaultFor == nil {
-			return nil
-		}
+	if !isMany && defaultFor != nil {
 		for _, parent := range parents {
 			rows, err := defaultFor(parent)
 			if err != nil {

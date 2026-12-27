@@ -404,7 +404,7 @@ func (g *BaseGrammar) WhereRowValues(b core.Query, where core.Where) string {
 // does not support JSON operations" there, and the port records the same capability error on the
 // builder, exactly as the JSON contains, key and length compilers do.
 func (g *BaseGrammar) WhereJsonBoolean(b core.Query, where core.Where) string {
-	column := g.dialect().WrapJsonBooleanSelector(core.AsString(where.Column))
+	column := g.dialect().WrapJsonBooleanSelector(core.GetValueString(where.Column))
 	if column == "" {
 		b.SetError(errJsonSelectorNotSupported)
 		return ""
@@ -417,7 +417,7 @@ func (g *BaseGrammar) WhereJsonBoolean(b core.Query, where core.Where) string {
 
 // WhereJsonContains mirrors Grammar::whereJsonContains().
 func (g *BaseGrammar) WhereJsonContains(b core.Query, where core.Where) string {
-	compiled := g.dialect().CompileJsonContains(core.AsString(where.Column), g.dialect().Parameter(where.Value))
+	compiled := g.dialect().CompileJsonContains(core.GetValueString(where.Column), g.dialect().Parameter(where.Value))
 	if compiled == "" {
 		b.SetError(errJsonContainsNotSupported)
 		return ""
@@ -433,7 +433,7 @@ func (g *BaseGrammar) WhereJsonContains(b core.Query, where core.Where) string {
 
 // WhereJsonOverlaps mirrors Grammar::whereJsonOverlaps().
 func (g *BaseGrammar) WhereJsonOverlaps(b core.Query, where core.Where) string {
-	compiled := g.dialect().CompileJsonOverlaps(core.AsString(where.Column), g.dialect().Parameter(where.Value))
+	compiled := g.dialect().CompileJsonOverlaps(core.GetValueString(where.Column), g.dialect().Parameter(where.Value))
 	if compiled == "" {
 		b.SetError(errJsonOverlapsNotSupported)
 		return ""
@@ -449,7 +449,7 @@ func (g *BaseGrammar) WhereJsonOverlaps(b core.Query, where core.Where) string {
 
 // WhereJsonContainsKey mirrors Grammar::whereJsonContainsKey().
 func (g *BaseGrammar) WhereJsonContainsKey(b core.Query, where core.Where) string {
-	compiled := g.dialect().CompileJsonContainsKey(core.AsString(where.Column))
+	compiled := g.dialect().CompileJsonContainsKey(core.GetValueString(where.Column))
 	if compiled == "" {
 		b.SetError(errJsonContainsKeyNotSupported)
 		return ""
@@ -465,7 +465,7 @@ func (g *BaseGrammar) WhereJsonContainsKey(b core.Query, where core.Where) strin
 
 // WhereJsonLength mirrors Grammar::whereJsonLength().
 func (g *BaseGrammar) WhereJsonLength(b core.Query, where core.Where) string {
-	compiled := g.dialect().CompileJsonLength(core.AsString(where.Column), where.Operator, g.dialect().Parameter(where.Value))
+	compiled := g.dialect().CompileJsonLength(core.GetValueString(where.Column), where.Operator, g.dialect().Parameter(where.Value))
 	if compiled == "" {
 		b.SetError(errJsonLengthNotSupported)
 		return ""

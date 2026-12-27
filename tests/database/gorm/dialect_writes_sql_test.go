@@ -593,26 +593,26 @@ func TestDialectWrites_SaveAndUpdateMatrix(t *testing.T) {
 			"mysql": {
 				insertSql: "insert into `dw_users` (`created_at`, `name`, `updated_at`) values (?, ?, ?)",
 				insertRaw: "insert into `dw_users` (`created_at`, `name`, `updated_at`) values ('" + tsRaw + "', 'Fresh', '" + tsRaw + "')",
-				updateSql: "update `dw_users` set `avatar` = ?, `name` = ?, `updated_at` = ? where `dw_users`.`deleted_at` is null and `id` = ?",
-				updateRaw: "update `dw_users` set `avatar` = '', `name` = 'Saved', `updated_at` = '" + tsRaw + "' where `dw_users`.`deleted_at` is null and `id` = 5",
+				updateSql: "update `dw_users` set `avatar` = ?, `name` = ?, `updated_at` = ? where `id` = ?",
+				updateRaw: "update `dw_users` set `avatar` = '', `name` = 'Saved', `updated_at` = '" + tsRaw + "' where `id` = 5",
 			},
 			"postgres": {
 				insertSql: `insert into "dw_users" ("created_at", "name", "updated_at") values ($1, $2, $3) returning "id"`,
 				insertRaw: `insert into "dw_users" ("created_at", "name", "updated_at") values ('` + tsRaw + `', 'Fresh', '` + tsRaw + `') returning "id"`,
-				updateSql: `update "dw_users" set "avatar" = $1, "name" = $2, "updated_at" = $3 where "dw_users"."deleted_at" is null and "id" = $4`,
-				updateRaw: `update "dw_users" set "avatar" = '', "name" = 'Saved', "updated_at" = '` + tsRaw + `' where "dw_users"."deleted_at" is null and "id" = 5`,
+				updateSql: `update "dw_users" set "avatar" = $1, "name" = $2, "updated_at" = $3 where "id" = $4`,
+				updateRaw: `update "dw_users" set "avatar" = '', "name" = 'Saved', "updated_at" = '` + tsRaw + `' where "id" = 5`,
 			},
 			"sqlite": {
 				insertSql: `insert into "dw_users" ("created_at", "name", "updated_at") values (?, ?, ?)`,
 				insertRaw: `insert into "dw_users" ("created_at", "name", "updated_at") values ('` + tsRaw + `', 'Fresh', '` + tsRaw + `')`,
-				updateSql: `update "dw_users" set "avatar" = ?, "name" = ?, "updated_at" = ? where "dw_users"."deleted_at" is null and "id" = ?`,
-				updateRaw: `update "dw_users" set "avatar" = '', "name" = 'Saved', "updated_at" = '` + tsRaw + `' where "dw_users"."deleted_at" is null and "id" = 5`,
+				updateSql: `update "dw_users" set "avatar" = ?, "name" = ?, "updated_at" = ? where "id" = ?`,
+				updateRaw: `update "dw_users" set "avatar" = '', "name" = 'Saved', "updated_at" = '` + tsRaw + `' where "id" = 5`,
 			},
 			"sqlserver": {
 				insertSql: "insert into [dw_users] ([created_at], [name], [updated_at]) output inserted.[id] values (@p1, @p2, @p3)",
 				insertRaw: "insert into [dw_users] ([created_at], [name], [updated_at]) output inserted.[id] values ('" + tsRaw + "', 'Fresh', '" + tsRaw + "')",
-				updateSql: "update [dw_users] set [avatar] = @p1, [name] = @p2, [updated_at] = @p3 where [dw_users].[deleted_at] is null and [id] = @p4",
-				updateRaw: "update [dw_users] set [avatar] = '', [name] = 'Saved', [updated_at] = '" + tsRaw + "' where [dw_users].[deleted_at] is null and [id] = 5",
+				updateSql: "update [dw_users] set [avatar] = @p1, [name] = @p2, [updated_at] = @p3 where [id] = @p4",
+				updateRaw: "update [dw_users] set [avatar] = '', [name] = 'Saved', [updated_at] = '" + tsRaw + "' where [id] = 5",
 			},
 		}
 

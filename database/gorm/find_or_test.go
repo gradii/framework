@@ -52,7 +52,7 @@ func TestFindOrFailWithKeyList(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
 		assert.ErrorIs(t, err, errors.OrmModelNotFound)
-		assert.EqualError(t, err, "No query results for model [gorm.getColumnsUser] 1, 2")
+		assert.EqualError(t, err, "No query results for model [gorm.getColumnsUser] 2")
 		assert.Empty(t, users)
 		assert.Equal(t, 1, recorder.count())
 	})

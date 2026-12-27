@@ -122,6 +122,20 @@ func (r *Query) SoleValue(column string, dest any) error {
 	if !target.IsValid() || target.Kind() != reflect.Pointer || target.IsNil() {
 		return errors.DatabaseUnsupportedType.Args(fmt.Sprintf("%T", dest), "non-nil pointer")
 	}
+	if r.builder.Selects() != nil && !isPluckRowTarget(target.Elem().Type()) {
+		var rows []map[string]any
+		if err := r.onceWithColumns([]any{column}, func() error { return r.Limit(2).Get(&rows) }); err != nil {
+			return err
+		}
+		switch len(rows) {
+		case 0:
+			return errors.QueryRecordsNotFound
+		case 1:
+			return assignPluckValue(target.Elem(), extractColumnFromRow(rows[0], column))
+		default:
+			return errors.QueryMultipleRecordsFound.Args(len(rows))
+		}
+	}
 	values := reflect.New(reflect.SliceOf(target.Elem().Type()))
 	if err := r.onceWithColumns([]any{column}, func() error { return r.Limit(2).Get(values.Interface()) }); err != nil {
 		return err

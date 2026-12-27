@@ -1,6 +1,8 @@
 package query
 
 import (
+	"database/sql/driver"
+	"reflect"
 	"strings"
 
 	"github.com/gradii/framework/database/query/core"
@@ -325,15 +327,26 @@ func CleanBindings(values []any) []any {
 	return out
 }
 
-// FlattenValue collapses a slice to its first scalar. Mirrors Builder::flattenValue().
+// FlattenValue collapses a slice or array to its first scalar. Mirrors Builder::flattenValue().
 func FlattenValue(value any) any {
-	if slice, ok := value.([]any); ok {
-		if len(slice) == 0 {
-			return nil
-		}
-		return FlattenValue(slice[0])
+	if value == nil {
+		return nil
 	}
-	return value
+	if _, ok := value.(driver.Valuer); ok {
+		return value
+	}
+	if _, ok := value.([]byte); ok {
+		return value
+	}
+	rv := reflect.ValueOf(value)
+	if (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) || rv.Type().Elem().Kind() == reflect.Uint8 {
+		return value
+	}
+	flat := flatten(core.ToAnySlice(value), 0)
+	if len(flat) == 0 {
+		return nil
+	}
+	return flat[0]
 }
 
 // --- cloning ----------------------------------------------------------------

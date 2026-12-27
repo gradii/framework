@@ -536,6 +536,53 @@ func (_c *DB_Connection_Call) RunAndReturn(run func(string) db.DB) *DB_Connectio
 	return _c
 }
 
+// Context provides a mock function with no fields
+func (_m *DB) Context() context.Context {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Context")
+	}
+
+	var r0 context.Context
+	if rf, ok := ret.Get(0).(func() context.Context); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(context.Context)
+		}
+	}
+
+	return r0
+}
+
+// DB_Context_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Context'
+type DB_Context_Call struct {
+	*mock.Call
+}
+
+// Context is a helper method to define mock.On call
+func (_e *DB_Expecter) Context() *DB_Context_Call {
+	return &DB_Context_Call{Call: _e.mock.On("Context")}
+}
+
+func (_c *DB_Context_Call) Run(run func()) *DB_Context_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *DB_Context_Call) Return(_a0 context.Context) *DB_Context_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *DB_Context_Call) RunAndReturn(run func() context.Context) *DB_Context_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Delete provides a mock function with given fields: sql, args
 func (_m *DB) Delete(sql string, args ...interface{}) (*db.Result, error) {
 	var _ca []interface{}

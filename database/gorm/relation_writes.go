@@ -254,6 +254,8 @@ func (r *OrmBuilder) parentWriteSession(parent ...any) *OrmBuilder {
 	session.withoutEvents = r.withoutEvents
 	session.withoutTimestamps = r.withoutTimestamps
 	session.withoutTouch = r.withoutTouch
+	session.ignoringAllTouch = session.ignoringAllTouch || r.ignoringAllTouch
+	session.addIgnoringTouchTypes(r.ignoringTouchTypes...)
 	if session.ctx != r.ctx {
 		session = session.WithContext(r.ctx).(*OrmBuilder)
 	}
@@ -272,12 +274,55 @@ func (r *OrmBuilder) relationCreateSession() *OrmBuilder {
 	return session
 }
 
+func isAssociateModelInstance(owner any) (any, bool) {
+	if owner == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(owner)
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() || rv.Elem().Kind() != reflect.Struct || isColumnType(rv.Elem().Type()) {
+			return nil, false
+		}
+		return owner, true
+	case reflect.Struct:
+		if isColumnType(rv.Type()) {
+			return nil, false
+		}
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(rv)
+		return ptr.Interface(), true
+	default:
+		return nil, false
+	}
+}
+
+func isAssociateScalarKey(owner any) bool {
+	if owner == nil {
+		return false
+	}
+	if isBinaryKey(owner) {
+		return true
+	}
+	rt := reflect.TypeOf(owner)
+	if isColumnType(rt) {
+		return true
+	}
+	switch rt.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64,
+		reflect.String, reflect.Bool:
+		return true
+	default:
+		return false
+	}
+}
+
 // AssociateRelation sets parent's foreign key (and morph_type for MorphTo) to point at owner,
-// then persists parent. Supported kinds: BelongsTo, MorphTo. A nil owner clears the foreign key
-// (and the morph type) instead of erroring — Laravel's associate(null); a non-nil owner must be a
-// pointer to a struct.
-//
-// RelationWriter.Associate shell (contracts/database/orm/relation_writer.go:122) — reached through Query.Relation(parent, name); the flat Orm.Associate form intentionally does not exist (relation_writer.go:9).
+// syncing parent's in-memory relation field, then persists parent. Supported kinds: BelongsTo,
+// MorphTo. A nil owner clears the foreign key (and the morph type) instead of erroring —
+// Laravel's associate(null); BelongsTo also accepts a scalar owner key directly.
 func (r *OrmBuilder) AssociateRelation(parent any, relation string, owner any) error {
 	if err := r.err(); err != nil {
 		return err
@@ -286,6 +331,23 @@ func (r *OrmBuilder) AssociateRelation(parent any, relation string, owner any) e
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
 	if !relationOwnerIsNil(owner) && !isValidParent(owner) {
+		desc, err := relations.ResolveRelation(parent, relation)
+		if err != nil {
+			return errors.OrmRelationParentNotPointer.Args(owner)
+		}
+		if ownerPtr, ok := isAssociateModelInstance(owner); ok {
+			switch desc.Kind {
+			case relKindBelongsTo:
+				return relations.ApplyAssociate(r, r.writeInfo(desc, parent), parent, ownerPtr, false)
+			case relKindMorphTo:
+				return relations.ApplyAssociate(r, r.writeInfo(desc, parent), parent, ownerPtr, true)
+			default:
+				return errors.OrmRelationKindNotSupported.Args("Associate", relation, kindName(desc.Kind))
+			}
+		}
+		if desc.Kind == relKindBelongsTo && isAssociateScalarKey(owner) {
+			return relations.ApplyAssociateKey(r, r.writeInfo(desc, parent), parent, owner)
+		}
 		return errors.OrmRelationParentNotPointer.Args(owner)
 	}
 	desc, err := relations.ResolveRelation(parent, relation)
@@ -293,8 +355,6 @@ func (r *OrmBuilder) AssociateRelation(parent any, relation string, owner any) e
 		return err
 	}
 	if relationOwnerIsNil(owner) {
-		// Laravel: associate(null) sets the foreign key (and the morph type) to null and clears
-		// the relation — the same write dissociate() performs.
 		switch desc.Kind {
 		case relKindBelongsTo:
 			return relations.ApplyDissociate(r, r.writeInfo(desc, parent), parent, false)
@@ -518,16 +578,13 @@ func (r *OrmBuilder) FindOrNewRelation(parent any, relation string, id any, dest
 	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany:
 		return relations.FindOrNew(r, r.writeInfo(desc, parent), parent, relation, id, dest)
 	case relKindMany2Many, relKindMorphToMany:
-		// Laravel BelongsToMany::findOrNew (vendor BelongsToMany.php:621) delegates to
-		// BelongsToMany::find (:729): where(<related key> = id)->first() through the pivot-joined
-		// relation read, which selects the pivot aliases and hydrates the related model's Pivot
-		// struct (oracle v12.55.1, executed: select "related_table".*, "pivot_table"."source_id"
-		// as "pivot_source_id", "pivot_table"."related_id" as "pivot_related_id" from
-		// "related_table" inner join "pivot_table" on "related_table"."id" =
-		// "pivot_table"."related_id" where "pivot_table"."source_id" = ? and
-		// "related_table"."id" = ? limit 1). On a miss Laravel returns a bare newInstance() --
-		// no foreign key lands on the related row -- so a miss leaves dest as it was.
-		return r.newRelationQuery(parent, relation).Find(dest, id)
+		if err := r.LiveRelationQuery(parent, relation).Find(dest, id); err != nil {
+			return err
+		}
+		if !r.hasPrimaryKey(dest) {
+			return r.applyModelDefaults(dest)
+		}
+		return nil
 	default:
 		return errors.OrmRelationKindNotSupported.Args("FindOrNew", relation, kindName(desc.Kind))
 	}
@@ -576,6 +633,9 @@ func (r *OrmBuilder) FirstOrNewRelation(parent any, relation string, attrs map[s
 		}
 		if found {
 			return nil
+		}
+		if _, err := r.SeedNewModel(dest); err != nil {
+			return err
 		}
 		if err := relations.ApplyAttrMap(r, dest, attrs); err != nil {
 			return err
@@ -646,14 +706,18 @@ func (r *OrmBuilder) firstOrCreateMany2Many(desc *relationDescriptor, parent any
 // `insert into "pivot_table" ("related_id", "source_id") values (?, ?)`, wasRecentlyCreated =
 // true, pivot=(no pivot loaded)), false on every catch.
 func (r *OrmBuilder) createOrFirstMany2Many(desc *relationDescriptor, parent any, relation string, attrs, values map[string]any, dest any, recorded ...relations.PivotValue) (bool, error) {
+	pendingZeroCols, err := r.SeedNewModel(dest)
+	if err != nil {
+		return false, err
+	}
 	if err := relations.ApplyAttrMap(r, dest, attrs); err != nil {
 		return false, err
 	}
 	if err := relations.ApplyAttrMap(r, dest, values); err != nil {
 		return false, err
 	}
-	err := r.withSavepointIfNeeded(func() error {
-		if err := r.relationCreateSession().Create(dest); err != nil {
+	err = r.withSavepointIfNeeded(func() error {
+		if err := r.CreateRelationRecord(dest, pendingZeroCols); err != nil {
 			return err
 		}
 		childPK, err := readParentColumn(r, dest, desc.PivotRelatedRef.PrimaryColumn)
@@ -669,13 +733,7 @@ func (r *OrmBuilder) createOrFirstMany2Many(desc *relationDescriptor, parent any
 	if !isUniqueConstraintViolation(err) {
 		return false, err
 	}
-	// First catch (:687): read the row the attributes name back — the plain related read
-	// $this->related->where($attributes)->first() (:690; oracle: `select * from
-	// "related_table" where ("attr" = ?) limit 1`). A miss rethrows into the second catch, whose
-	// write-PDO pivot-joined read still runs (:694; oracle v12.55.1, executed: the pivot-joined
-	// select after the plain select, then the rethrow), so the write connection gets its chance to
-	// surface a row the read connection missed; the violation is reraised only if that read misses
-	// too.
+	resetStructDest(dest)
 	query := r.relatedQuery(desc.RelatedModel)
 	// Sorted keys keep the compiled where list stable across runs (Go map iteration is unordered).
 	for _, col := range slices.Sorted(maps.Keys(attrs)) {
@@ -725,6 +783,7 @@ func (r *OrmBuilder) createOrFirstMany2Many(desc *relationDescriptor, parent any
 	if !isUniqueConstraintViolation(attachErr) {
 		return false, attachErr
 	}
+	resetStructDest(dest)
 	found, relookupErr := relations.RelationFirst(r, parent, relation, attrs, dest, true)
 	if relookupErr != nil {
 		return false, relookupErr
@@ -1173,6 +1232,9 @@ func (r *OrmBuilder) MakeRelation(parent any, relation string, attrs map[string]
 	}
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany:
+		if _, err := r.SeedNewModel(dest); err != nil {
+			return err
+		}
 		if err := relations.ApplyAttrMap(r, dest, attrs); err != nil {
 			return err
 		}
@@ -1251,7 +1313,10 @@ func (r *OrmBuilder) UpsertRelation(parent any, relation string, values []map[st
 	}
 	rows := make([]map[string]any, 0, len(values))
 	for _, row := range values {
-		filled := make(map[string]any, len(row)+2)
+		filled := make(map[string]any, len(r.pendingAttributes)+len(row)+2)
+		for key, value := range r.pendingAttributes {
+			filled[key] = value
+		}
 		for key, value := range row {
 			filled[key] = value
 		}
@@ -1260,6 +1325,10 @@ func (r *OrmBuilder) UpsertRelation(parent any, relation string, values []map[st
 			filled[desc.MorphTypeColumn] = desc.MorphValue
 		}
 		rows = append(rows, filled)
+	}
+
+	if r.relation != nil && r.relation.liveName == relation && sameModel(r.relation.liveParent, parent) {
+		return r.liveRelationWriteClone(desc.RelatedModel).Upsert(rows, uniqueBy, update...)
 	}
 
 	query, ok := r.relatedQuery(desc.RelatedModel).(*OrmBuilder)

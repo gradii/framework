@@ -59,7 +59,7 @@ func (r *Schema) metadataTable(reference string) (string, string, error) {
 	if len(parts) == 2 {
 		return parts[0], r.prefix + parts[1], nil
 	}
-	return r.schema, r.prefix + reference, nil
+	return "", r.prefix + reference, nil
 }
 func (r *Schema) metadataResult(kind, reference string, schemas []string) (driver.SchemaMetadataResult, error) {
 	var namespace, table string
@@ -307,6 +307,10 @@ func (r *Schema) HasIndex(table string, index any, indexType ...string) bool {
 	if err != nil {
 		return false
 	}
+	wantType := ""
+	if len(indexType) > 0 {
+		wantType = strings.ToLower(indexType[0])
+	}
 	for _, value := range indexes {
 		matched := false
 		switch index := index.(type) {
@@ -318,16 +322,20 @@ func (r *Schema) HasIndex(table string, index any, indexType ...string) bool {
 		if !matched {
 			continue
 		}
-		if len(indexType) == 0 || indexType[0] == "" {
+		if wantType == "" {
 			return true
 		}
-		switch indexType[0] {
+		var typeMatched bool
+		switch wantType {
 		case "primary":
-			return value.Primary
+			typeMatched = value.Primary
 		case "unique":
-			return value.Unique
+			typeMatched = value.Unique
 		default:
-			return value.Type == indexType[0]
+			typeMatched = strings.ToLower(value.Type) == wantType
+		}
+		if typeMatched {
+			return true
 		}
 	}
 	return false

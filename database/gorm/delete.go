@@ -2,6 +2,7 @@ package gorm
 
 import (
 	"reflect"
+	"strings"
 
 	contractsdb "github.com/gradii/framework/contracts/database/db"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
@@ -32,13 +33,141 @@ func (r *OrmBuilder) deleteOrSoftDelete(origModel, dest any) (*contractsdb.Resul
 		return r.execDeleteWith(origModel, dest)
 	}
 
-	return r.updateScopedWith(map[string]any{column: r.softDeleteValue()}, origModel, dest, true)
+	softDeleted := r.softDeleteValue()
+	assignKey := r.qualifiedSoftDeleteAssignmentKey(column)
+
+	if hasStringColumns(r.query.Selects()) && len(r.omit) > 0 {
+		return nil, errors.OrmQuerySelectAndOmitsConflict
+	}
+
+	assignments, err := r.updateAssignments(map[string]any{assignKey: softDeleted})
+	if err != nil {
+		return nil, err
+	}
+	if len(assignments) == 0 {
+		return &contractsdb.Result{}, nil
+	}
+
+	statement, bindings, err := r.compileUpdateScoped(assignments, origModel, dest, true)
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := r.execStatement(statement, bindings)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.syncSoftDeleteInMemory(origModel, dest, column, softDeleted, assignments); err != nil {
+		return nil, err
+	}
+
+	return res, nil
+}
+
+func (r *OrmBuilder) qualifiedSoftDeleteAssignmentKey(column string) string {
+	if r.updateHasJoins() {
+		table, alias := r.updateTargetQualifiers(r.updateSchema())
+		qualifier := table
+		if alias != "" {
+			qualifier = alias
+		}
+		if qualifier != "" {
+			return qualifier + "." + column
+		}
+	}
+
+	return column
+}
+
+func (r *OrmBuilder) syncSoftDeleteInMemory(origModel, dest any, softDeleteCol string, softDeleted databaseorm.DeletedAt, assignments map[string]any) error {
+	applyOne := func(target any) error {
+		if target == nil {
+			return nil
+		}
+		rv := reflect.ValueOf(target)
+		if rv.Kind() != reflect.Pointer || rv.IsNil() {
+			return nil
+		}
+		elem := rv.Elem()
+		if elem.Kind() == reflect.Slice {
+			for i := 0; i < elem.Len(); i++ {
+				item := elem.Index(i)
+				if item.Kind() == reflect.Pointer {
+					if !item.IsNil() && item.Elem().Kind() == reflect.Struct {
+						if err := r.syncSoftDeleteStruct(item, softDeleteCol, softDeleted, assignments); err != nil {
+							return err
+						}
+					}
+				} else if item.Kind() == reflect.Struct && item.CanAddr() {
+					if err := r.syncSoftDeleteStruct(item.Addr(), softDeleteCol, softDeleted, assignments); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if elem.Kind() == reflect.Struct {
+			return r.syncSoftDeleteStruct(rv, softDeleteCol, softDeleted, assignments)
+		}
+		return nil
+	}
+
+	if err := applyOne(dest); err != nil {
+		return err
+	}
+	if origModel != nil && !sameModel(dest, origModel) && r.hasPrimaryKey(origModel) {
+		if err := applyOne(origModel); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (r *OrmBuilder) syncSoftDeleteStruct(ptr reflect.Value, softDeleteCol string, softDeleted databaseorm.DeletedAt, assignments map[string]any) error {
+	if !r.hasPrimaryKey(ptr.Interface()) {
+		return nil
+	}
+	schema, err := parseSchemaWithTable(ptr.Interface(), r.declaredTable())
+	if err != nil || schema == nil {
+		return nil
+	}
+	if field, ok := schema.FieldsByDBName[softDeleteCol]; ok {
+		if err := field.Set(r.ctx, ptr, softDeleted); err != nil {
+			return err
+		}
+	}
+	for rawCol, val := range assignments {
+		if querybuilder.IsExpression(val) {
+			continue
+		}
+		if _, ok := val.(*querybuilder.Builder); ok {
+			continue
+		}
+		bareCol := rawCol
+		if idx := strings.LastIndex(rawCol, "."); idx >= 0 {
+			bareCol = rawCol[idx+1:]
+		}
+		if bareCol == softDeleteCol {
+			continue
+		}
+		field, ok := schema.FieldsByDBName[bareCol]
+		if !ok || (field.AutoCreateTime == 0 && field.AutoUpdateTime == 0) {
+			continue
+		}
+		if err := field.Set(r.ctx, ptr, val); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // softDeleteColumn returns the column a soft delete stamps, when this query's delete is rewritten
 // into one.
 func (r *OrmBuilder) softDeleteColumn() (string, bool) {
-	if r.unscopedDelete || !r.usesFrameworkSoftDelete() {
+	if !r.usesFrameworkSoftDelete() {
 		return "", false
 	}
 

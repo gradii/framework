@@ -105,7 +105,7 @@ func TestMySQLAlterAndModifiers(t *testing.T) {
 		"alter table `users` modify `added_at` timestamp(4) not null default CURRENT_TIMESTAMP(4) on update CURRENT_TIMESTAMP(4)",
 		"alter table `users` modify `difficulty` enum('easy', 'hard') character set `utf8mb4` collate 'utf8mb4_unicode_ci' not null default 'easy'",
 		"alter table `users` modify `positions` multipolygon srid 4326 as (ST_GeomFromText('MULTIPOLYGON(((0 0,1 1,1 0,0 0)))', 4326)) stored",
-		"alter table `users` modify `id` bigint unsigned not null auto_increment primary key comment 'primary''s comment\\\\path' first",
+		"alter table `users` modify `id` bigint unsigned not null auto_increment comment 'primary''s comment\\\\path' first",
 		"alter table `users` add `nickname` varchar(80) not null default ('guest') after `email`, algorithm=instant",
 		"alter table `users` auto_increment = 10",
 	}, sqls)

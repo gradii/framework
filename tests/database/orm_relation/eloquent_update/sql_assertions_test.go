@@ -171,14 +171,14 @@ func TestEloquentUpdateSQL_SaveAndIncrementLoggedSQL(t *testing.T) {
 		logsInsert[0].Query,
 	)
 
-	// 2. Save on a keyed model compiles and logs UPDATE scoped to primary key and soft-delete guard.
+	// 2. Save on a keyed model compiles and logs unscoped UPDATE by primary key (Eloquent newModelQuery()).
 	t1 := carbon.Parse("2024-03-02 09:30:00")
 	carbon.SetTestNow(t1)
 	unkeyed.Name = "Promoted"
 	unkeyed.Job = strPtr("Staff")
 
 	assert.Equal(t,
-		`update "test_model2" set "created_at" = ?, "job" = ?, "name" = ?, "updated_at" = ? where "test_model2"."deleted_at" is null and "id" = ?`,
+		`update "test_model2" set "created_at" = ?, "job" = ?, "name" = ?, "updated_at" = ? where "id" = ?`,
 		tx.Query[testUpdateModel2]().ToSql().Save(&unkeyed),
 	)
 
@@ -188,7 +188,7 @@ func TestEloquentUpdateSQL_SaveAndIncrementLoggedSQL(t *testing.T) {
 	logsSaveUpdate := databasedb.GetQueryLog(ctxSaveUpdate)
 	require.Len(t, logsSaveUpdate, 1)
 	assert.Equal(t,
-		`update "test_model2" set "created_at" = '2024-03-01 08:00:00', "job" = 'Staff', "name" = 'Promoted', "updated_at" = '2024-03-02 09:30:00' where "test_model2"."deleted_at" is null and "id" = 1`,
+		`update "test_model2" set "created_at" = '2024-03-01 08:00:00', "job" = 'Staff', "name" = 'Promoted', "updated_at" = '2024-03-02 09:30:00' where "id" = 1`,
 		logsSaveUpdate[0].Query,
 	)
 

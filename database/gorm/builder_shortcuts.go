@@ -619,20 +619,38 @@ func (r *OrmBuilder) Sole(dest any) error {
 		return errors.DatabaseUnsupportedType.Args(reflect.TypeOf(dest).String(), "pointer")
 	}
 
-	rows := reflect.New(reflect.SliceOf(destValue.Elem().Type()))
-
+	origModel := r.model
 	r.query.Limit(2)
-	if err := r.Find(rows.Interface()); err != nil {
+	scoped := r.forTarget(dest).applyScopes()
+
+	statement, bindings, err := scoped.compileSelect()
+	if err != nil {
 		return err
 	}
 
-	switch count := rows.Elem().Len(); count {
+	sqlRows, err := scoped.queryRows(statement, bindings)
+	if err != nil {
+		return err
+	}
+	defer errors.Ignore(sqlRows.Close)
+
+	rows := reflect.New(reflect.SliceOf(destValue.Elem().Type()))
+	count, err := scoped.scanRows(sqlRows, rows.Interface())
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	errors.Ignore(sqlRows.Close)
+
+	switch count {
 	case 0:
-		return errors.OrmRecordNotFound
+		return scoped.modelNotFoundNoIdsError(dest)
 	case 1:
 		destValue.Elem().Set(rows.Elem().Index(0))
+		if err := scoped.retrievedWith(origModel, dest); err != nil {
+			return err
+		}
 
-		return nil
+		return scoped.ApplyAfterQueryCallbacks(dest)
 	default:
 		return errors.OrmMultipleRecordsFound.Args(count)
 	}
@@ -798,9 +816,143 @@ func (r *OrmBuilder) applyPendingAttributes(dest any) error {
 	return nil
 }
 
-// applyModelDefaults seeds DefaultAttributes() onto unset zero fields of a newly constructed model
-// (after applyPendingAttributes so WithAttributes wins over model defaults, and never on Save of an
-// already-persisted model).
+// applyDefaultsAndPendingAttributes seeds DefaultAttributes() first and then overlays the query's
+// WithAttributes pending attributes onto unset fields of dest, mirroring Eloquent's
+// newModelInstance(): DefaultAttributes < WithAttributes < caller-supplied values. Zero-valued
+// pending attributes (false, 0, "", nil) overwrite non-zero model defaults and return their DB
+// column names so Create / CreateOrFirst include them in the INSERT statement.
+func (r *OrmBuilder) applyDefaultsAndPendingAttributes(dest any) ([]string, error) {
+	if dest == nil {
+		return nil, nil
+	}
+
+	reflected := reflect.Indirect(reflect.ValueOf(dest))
+	if reflected.Kind() == reflect.Slice || reflected.Kind() == reflect.Array {
+		var zeroCols []string
+		for index := 0; index < reflected.Len(); index++ {
+			element := reflected.Index(index)
+			if element.Kind() != reflect.Pointer {
+				element = element.Addr()
+			}
+			cols, err := r.applyDefaultsAndPendingAttributes(element.Interface())
+			if err != nil {
+				return nil, err
+			}
+			for _, col := range cols {
+				if !slices.Contains(zeroCols, col) {
+					zeroCols = append(zeroCols, col)
+				}
+			}
+		}
+
+		return zeroCols, nil
+	}
+
+	if mapping, ok := asColumnMap(dest); ok {
+		schema := r.insertSchema()
+		callerKeys := make(map[string]bool, len(mapping))
+		for k := range mapping {
+			callerKeys[k] = true
+			if schema != nil {
+				callerKeys[resolveInsertColumn(schema, k)] = true
+			}
+		}
+		if defaults := modelDefaultAttributes(r.parentModel()); len(defaults) > 0 {
+			for _, k := range slices.Sorted(maps.Keys(defaults)) {
+				col := k
+				if schema != nil {
+					col = resolveInsertColumn(schema, k)
+				}
+				if !callerKeys[k] && !callerKeys[col] {
+					mapping[col] = defaults[k]
+				}
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(r.pendingAttributes)) {
+			col := k
+			if schema != nil {
+				col = resolveInsertColumn(schema, k)
+			}
+			if !callerKeys[k] && !callerKeys[col] {
+				mapping[col] = r.pendingAttributes[k]
+			}
+		}
+
+		return nil, nil
+	}
+
+	defaults := modelDefaultAttributes(dest)
+	if len(defaults) == 0 && len(r.pendingAttributes) == 0 {
+		return nil, nil
+	}
+
+	schema, err := parseSchemaWithTable(dest, r.declaredTable())
+	if err != nil {
+		return nil, err
+	}
+
+	callerProvided := make(map[string]bool, len(schema.Fields))
+	for _, field := range schema.Fields {
+		if _, zero := field.ValueOf(r.ctx, reflected); !zero || r.writesZero(schema, field.DBName) {
+			callerProvided[field.DBName] = true
+		}
+	}
+
+	if len(defaults) > 0 {
+		for _, column := range slices.Sorted(maps.Keys(defaults)) {
+			field, ok := schema.FieldsByName[column]
+			if !ok {
+				field, ok = schema.FieldsByDBName[column]
+			}
+			if !ok || callerProvided[field.DBName] {
+				continue
+			}
+
+			if err := field.Set(r.ctx, reflect.ValueOf(dest), defaults[column]); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var pendingZeroCols []string
+	if len(r.pendingAttributes) > 0 {
+		for _, column := range slices.Sorted(maps.Keys(r.pendingAttributes)) {
+			field, ok := schema.FieldsByName[column]
+			if !ok {
+				field, ok = schema.FieldsByDBName[column]
+			}
+			if !ok || callerProvided[field.DBName] {
+				continue
+			}
+
+			pendingVal := r.pendingAttributes[column]
+			if err := field.Set(r.ctx, reflect.ValueOf(dest), pendingVal); err != nil {
+				return nil, err
+			}
+			actual, zero := field.ValueOf(r.ctx, reflected)
+			if zero || pendingVal == nil || isZeroValue(actual) {
+				if !slices.Contains(pendingZeroCols, field.DBName) {
+					pendingZeroCols = append(pendingZeroCols, field.DBName)
+				}
+			}
+		}
+	}
+
+	return pendingZeroCols, nil
+}
+
+func (r *OrmBuilder) withZeroColumns(columns []string) func() {
+	if len(columns) == 0 {
+		return func() {}
+	}
+	own := r.withZero
+	r.WithZero(columns...)
+
+	return func() {
+		r.withZero = own
+	}
+}
+// applyModelDefaults seeds DefaultAttributes() onto unset zero fields of a newly constructed model.
 func (r *OrmBuilder) applyModelDefaults(dest any) error {
 	if dest == nil {
 		return nil
@@ -968,11 +1120,8 @@ func numericString(value any) (string, bool) {
 // is stamped: Eloquent's Model::touch saves the model, so its save path runs touchOwners, while
 // the unbound builder form only stamps, exactly as Builder::touch does.
 func (r *OrmBuilder) Touch(column ...string) (*contractsdb.Result, error) {
-	name := ""
-	if len(column) > 0 {
-		name = column[0]
-	}
-	if name == "" {
+	now := carbon.Now().StdTime()
+	if len(column) == 0 || (len(column) == 1 && column[0] == "") {
 		// Eloquent's Builder::touch reads usesTimestamps before it decides: an ignored model touches
 		// nothing (Laravel's `return false`), rather than failing over a missing column.
 		if !r.usesTimestamps(r.parentModel()) {
@@ -982,12 +1131,51 @@ func (r *OrmBuilder) Touch(column ...string) (*contractsdb.Result, error) {
 		if schema == nil {
 			return nil, errors.OrmQueryTimestampColumnNotFound.Args(modelName(r.parentModel()), "updated at")
 		}
-		if name = schemaUpdatedAtColumn(schema); name == "" {
+		name := schemaUpdatedAtColumn(schema)
+		if name == "" {
 			return &contractsdb.Result{}, nil
 		}
+		var stamp any = carbon.NewDateTime(carbon.FromStdTime(now))
+		if field, ok := schema.FieldsByDBName[name]; ok {
+			if typedStamp, err := field.timestampValue(now); err == nil {
+				stamp = typedStamp
+			}
+		}
+
+		return r.Update(map[string]any{name: stamp})
 	}
 
-	return r.Update(map[string]any{resolveColumn(r.updateSchema(), name): carbon.NewDateTime(carbon.Now())})
+	schema := r.updateSchema()
+	assignments := make(map[string]any, len(column))
+	for _, col := range column {
+		if col == "" {
+			continue
+		}
+		resolved := resolveColumn(schema, col)
+		var stamp any = carbon.NewDateTime(carbon.FromStdTime(now))
+		if schema != nil {
+			if field, ok := schema.FieldsByDBName[resolved]; ok {
+				if typedStamp, err := field.timestampValue(now); err == nil {
+					stamp = typedStamp
+				}
+			}
+		}
+		assignments[resolved] = stamp
+	}
+	if len(assignments) == 0 {
+		return &contractsdb.Result{}, nil
+	}
+
+	// Eloquent's Builder::touch($column) executes `$this->toBase()->update([$column => $time])`,
+	// stamping only the requested custom columns without auto-adding updated_at.
+	bound := r
+	if !r.InTransaction() {
+		bound = r.bindConnection()
+	}
+	custom := *bound
+	custom.withoutTimestamps++
+
+	return custom.Update(assignments)
 }
 
 // Upsert inserts the rows, updating the listed columns of a row whose uniqueBy columns already
@@ -1010,12 +1198,13 @@ func (r *OrmBuilder) Upsert(values any, uniqueBy []string, update ...any) (*cont
 	}
 
 	query.addUpsertUniqueIds(records)
-	records = uniformInsertRecords(records)
-	// Eloquent's addTimestampsToUpsertValues stamps the columns onto every row only while the model
-	// uses timestamps.
+	// Eloquent's addTimestampsToUpsertValues stamps missing timestamp keys onto each row before
+	// uniform column padding, so an explicit caller key (including map[string]any{"updated_at": nil})
+	// is preserved rather than overwritten.
 	if query.usesTimestamps(query.parentModel()) {
 		query.addUpsertTimestamps(records)
 	}
+	records = uniformInsertRecords(records)
 
 	updates, insertOnly, err := query.upsertUpdatesExcluding(records, update, autoUniqueCols)
 	if err != nil {
@@ -1197,7 +1386,7 @@ func (r *OrmBuilder) addUpsertTimestamps(records []map[string]any) {
 		}
 
 		for _, record := range records {
-			if value, ok := record[field.DBName]; !ok || value == nil || isZeroValue(value) {
+			if _, exists := record[field.DBName]; !exists {
 				record[field.DBName] = stamp
 			}
 		}
@@ -1226,11 +1415,16 @@ func (r *OrmBuilder) upsertUpdatesExcluding(records []map[string]any, update []a
 	} else {
 		switch given := update[0].(type) {
 		case []string:
-			if len(given) == 0 {
-				return nil, true, nil
-			}
 			for _, column := range given {
 				columns = append(columns, resolveColumn(schema, column))
+			}
+		case []any:
+			for _, item := range given {
+				colStr, ok := item.(string)
+				if !ok {
+					return nil, false, errors.DatabaseUnsupportedType.Args(fmt.Sprintf("%T", item), "string")
+				}
+				columns = append(columns, resolveColumn(schema, colStr))
 			}
 		case map[string]any:
 			result := make([]core.UpsertUpdate, 0, len(given)+1)

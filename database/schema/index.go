@@ -129,9 +129,8 @@ func (r *ForeignIDColumnDefinition) Constrained(table, column, indexName string)
 	}
 
 	if table == "" {
-		name := r.GetName()
-		if strings.HasSuffix(name, "_"+column) {
-			base := strings.TrimSuffix(name, "_"+column)
+		base := strings.TrimSuffix(r.GetName(), "_"+column)
+		if base != "" {
 			table = pluralizer.Plural(base)
 		}
 	}

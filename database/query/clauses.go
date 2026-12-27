@@ -61,7 +61,7 @@ func (b *Builder) AddSelect(columns ...any) *Builder {
 		column := entry.value
 		if entry.alias != "" && IsQueryable(column) {
 			if b.State().Columns == nil {
-				b.Select(core.AsString(b.State().From) + ".*")
+				b.Select(fromWildcard(b.State().From))
 			}
 			b.SelectSub(column, entry.alias)
 			continue
@@ -161,6 +161,9 @@ func (b *Builder) Join(table any, first any, operator any, second any, typ strin
 		}
 	}
 
+	if err := join.Error(); err != nil {
+		b.setError(err)
+	}
 	b.State().Joins = append(b.State().Joins, join)
 	_ = b.AddBinding(join.GetBindings(), "join")
 
@@ -685,6 +688,23 @@ func aliased(table any, as string) any {
 	return table
 }
 
+// fromWildcard derives the default "<table>.*" wildcard selector for a query source, unwrapping
+// Expression sources (and using their alias when present) instead of formatting the Expression struct.
+func fromWildcard(from any) string {
+	if IsExpression(from) {
+		raw := core.GetValueString(from)
+		if index := strings.LastIndex(strings.ToLower(raw), " as "); index >= 0 {
+			alias := strings.TrimSpace(raw[index+4:])
+			alias = strings.Trim(alias, "`\"[]")
+			if alias != "" {
+				return alias + ".*"
+			}
+		}
+		return raw + ".*"
+	}
+	return core.GetValueString(from) + ".*"
+}
+
 // joinTypeModifiers are the words that may precede the JOIN keyword in a raw join clause. They are
 // folded into the clause's type, which compileJoins emits as "<type> join <table>".
 var joinTypeModifiers = map[string]bool{
@@ -713,6 +733,9 @@ func (b *Builder) JoinRaw(expression string, bindings []any, typ string) *Builde
 	join := NewJoinClause(b, typ, Expression{Value: expression, Unbound: len(bindings) == 0})
 	_ = join.AddBinding(bindings, "join")
 
+	if err := join.Error(); err != nil {
+		b.setError(err)
+	}
 	b.State().Joins = append(b.State().Joins, join)
 	_ = b.AddBinding(join.GetBindings(), "join")
 

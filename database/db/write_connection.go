@@ -63,6 +63,18 @@ func (r *writeConnection) Close() error {
 	return r.close(false)
 }
 
+func (r *writeConnection) WithContext(ctx context.Context) db.Tx {
+	if r == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	scopedTx := *r.Tx
+	scopedTx.ctx = ctx
+	return &writeConnection{Tx: &scopedTx, lease: r.lease}
+}
+
 // CanDiscard reports whether this handle owns a removable physical connection.
 func (r *Tx) CanDiscard() bool { return r.pinned != nil }
 

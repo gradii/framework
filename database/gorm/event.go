@@ -2,7 +2,6 @@ package gorm
 
 import (
 	"context"
-	"maps"
 	"reflect"
 
 	"github.com/gradii/framework/contracts/database/orm"
@@ -28,6 +27,9 @@ func NewEvent(query *OrmBuilder, model, dest any) *Event {
 }
 
 func (e *Event) Context() context.Context {
+	if e.query == nil {
+		return context.Background()
+	}
 	return e.query.Context()
 }
 
@@ -112,41 +114,96 @@ func (e *Event) SetAttribute(key string, value any) {
 		return
 	}
 
-	destOfMap[e.toDBColumnName(key)] = value
-	e.destOfMap = destOfMap
+	dbCol := e.toDBColumnName(key)
+	snakeKey := str.Of(key).Snake().String()
+	targetCol := dbCol
+	if targetCol == "" {
+		targetCol = snakeKey
+	}
 
 	if m, ok := e.dest.(map[string]any); ok {
-		m[key] = value
-	} else {
-		destType := reflect.TypeOf(e.dest)
-		destValue := reflect.ValueOf(e.dest)
-		if destType.Kind() == reflect.Pointer {
-			destType = destType.Elem()
-			destValue = destValue.Elem()
-		}
-
-		if !destValue.CanAddr() {
-			destValueCanAddr := reflect.New(destValue.Type())
-			destValueCanAddr.Elem().Set(destValue)
-			// The copy is kept on the event; the caller reads it back from there, so nothing has to be
-			// written into a statement for the change to survive.
-			e.dest = destValueCanAddr.Interface()
-			destValue = destValueCanAddr.Elem()
-		}
-
-		for i := 0; i < destType.NumField(); i++ {
-			if !destType.Field(i).IsExported() {
+		for existingKey := range m {
+			if existingKey == key {
 				continue
 			}
-			if e.equalColumnName(destType.Field(i).Name, key) {
-				if value == nil {
-					destValue.Field(i).Set(reflect.Zero(destValue.Field(i).Type()))
-				} else {
-					valueValue := reflect.ValueOf(value)
-					destValue.Field(i).Set(valueValue)
+			existingCol := e.toDBColumnName(existingKey)
+			existingSnake := str.Of(existingKey).Snake().String()
+			if (targetCol != "" && (existingCol == targetCol || existingSnake == targetCol)) || existingSnake == snakeKey {
+				delete(m, existingKey)
+				delete(destOfMap, existingKey)
+				delete(destOfMap, existingSnake)
+				if existingCol != "" {
+					delete(destOfMap, existingCol)
 				}
 			}
 		}
+		m[key] = value
+		destOfMap[key] = value
+		destOfMap[snakeKey] = value
+		if dbCol != "" {
+			destOfMap[dbCol] = value
+		}
+		if e.query != nil && targetCol != "" && (value == nil || isZeroValue(value)) {
+			e.query.WithZero(targetCol)
+		}
+		e.destOfMap = destOfMap
+		return
+	}
+
+	rv := reflect.ValueOf(e.dest)
+	var ptrVal reflect.Value
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
+			return
+		}
+		ptrVal = rv
+	case reflect.Struct:
+		ptrVal = reflect.New(rv.Type())
+		ptrVal.Elem().Set(rv)
+		e.dest = ptrVal.Interface()
+	default:
+		return
+	}
+
+	declaredTable := "_"
+	if e.query != nil {
+		if dt := e.query.declaredTable(); dt != "" {
+			declaredTable = dt
+		}
+	}
+	schema, err := parseSchemaWithTable(ptrVal.Interface(), declaredTable)
+	if err != nil || schema == nil {
+		return
+	}
+
+	field, ok := schema.FieldsByName[key]
+	if !ok && dbCol != "" {
+		field, ok = schema.FieldsByDBName[dbCol]
+	}
+	if !ok {
+		field, ok = schema.FieldsByDBName[key]
+	}
+	if !ok && snakeKey != "" {
+		field, ok = schema.FieldsByDBName[snakeKey]
+	}
+	if !ok || field == nil {
+		return
+	}
+
+	if err := field.Set(e.Context(), ptrVal.Elem(), value); err != nil {
+		return
+	}
+
+	actualVal, isZero := field.ValueOf(e.Context(), ptrVal.Elem())
+	destOfMap[field.DBName] = actualVal
+	if dbCol != "" {
+		destOfMap[dbCol] = actualVal
+	}
+	e.destOfMap = destOfMap
+
+	if e.query != nil && (isZero || value == nil || isZeroValue(actualVal)) {
+		e.query.WithZero(field.DBName)
 	}
 }
 
@@ -197,6 +254,9 @@ func (e *Event) getDestOfMap() map[string]any {
 		for key, value := range destMap {
 			destOfMap[key] = value
 			destOfMap[str.Of(key).Snake().String()] = value
+			if dbCol := e.toDBColumnName(key); dbCol != "" {
+				destOfMap[dbCol] = value
+			}
 		}
 	} else {
 		destType := reflect.TypeOf(e.dest)
@@ -242,13 +302,14 @@ func (e *Event) validColumn(name string) bool {
 		return false
 	}
 
-	// The filter is read from the query's own conditions rather than from GORM's statement, so an
-	// observer sees exactly the columns the statement being built will write.
 	var selectColumns []string
-	if e.query.query != nil {
-		selectColumns = selectStringColumns(e.query.query.Selects())
+	var omitColumns []string
+	if e.query != nil {
+		if e.query.query != nil {
+			selectColumns = selectStringColumns(e.query.query.Selects())
+		}
+		omitColumns = e.query.omit
 	}
-	omitColumns := e.query.omit
 	if len(selectColumns) > 0 && !hasWildcard(selectColumns) {
 		for _, selectColumn := range selectColumns {
 			dbSelectColumn := e.toDBColumnName(selectColumn)
@@ -287,8 +348,13 @@ func (e *Event) validValue(name string, value any) bool {
 		return false
 	}
 
-	if hasStringColumns(e.query.query.Selects()) {
-		return e.validColumn(name)
+	if e.query != nil {
+		if e.query.query != nil && hasStringColumns(e.query.query.Selects()) {
+			return e.validColumn(name)
+		}
+		if e.query.writesZero(e.query.updateSchema(), dbColumn) {
+			return e.validColumn(name)
+		}
 	}
 
 	if value == nil {
@@ -302,82 +368,104 @@ func (e *Event) validValue(name string, value any) bool {
 
 func fetchColumnNames(model any) map[string]string {
 	res := make(map[string]string)
+	if model == nil {
+		return res
+	}
 	modelType := reflect.TypeOf(model)
-	modelValue := reflect.ValueOf(model)
 	if modelType.Kind() == reflect.Pointer {
 		modelType = modelType.Elem()
-		modelValue = modelValue.Elem()
 	}
 	if modelType.Kind() != reflect.Struct {
 		return res
 	}
-
-	for i := 0; i < modelType.NumField(); i++ {
-		if !modelType.Field(i).IsExported() {
-			continue
-		}
-		fieldType := modelType.Field(i)
-		fieldValue := modelValue.Field(i)
-		if fieldValue.Kind() == reflect.Struct && fieldType.Anonymous {
-			subStructMap := fetchColumnNames(fieldValue.Interface())
-			maps.Copy(res, subStructMap)
-			continue
-		}
-
-		dbColumn := structNameToDbColumnName(modelType.Field(i).Name, modelType.Field(i).Tag.Get("gorm"))
-		res[modelType.Field(i).Name] = dbColumn
-		res[dbColumn] = dbColumn
-	}
+	fetchColumnNamesFromType(modelType, res)
 
 	return res
 }
 
-func structToMap(data any) map[string]any {
-	res := make(map[string]any)
-	modelType := reflect.TypeOf(data)
-	modelValue := reflect.ValueOf(data)
-
-	if modelType.Kind() == reflect.Pointer {
-		modelType = modelType.Elem()
-		modelValue = modelValue.Elem()
-	}
-
-	if modelType.Kind() != reflect.Struct {
-		return res
-	}
-
+func fetchColumnNamesFromType(modelType reflect.Type, res map[string]string) {
 	for i := 0; i < modelType.NumField(); i++ {
 		fieldType := modelType.Field(i)
-		fieldValue := modelValue.Field(i)
-
-		if !fieldType.IsExported() {
+		if !fieldType.IsExported() && !fieldType.Anonymous {
+			continue
+		}
+		parsed := annotation.ParseAnnotation(fieldType.Tag.Get("gorm"))
+		if fieldType.Anonymous && !parsed.Skip {
+			embedded := fieldType.Type
+			if embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct && !isColumnType(embedded) {
+				fetchColumnNamesFromType(embedded, res)
+				continue
+			}
+		}
+		if !fieldType.IsExported() || parsed.Skip {
 			continue
 		}
 
 		dbColumn := structNameToDbColumnName(fieldType.Name, fieldType.Tag.Get("gorm"))
-		if fieldValue.Kind() == reflect.Pointer {
-			if fieldValue.IsNil() {
-				res[dbColumn] = fieldValue.Interface()
+		res[fieldType.Name] = dbColumn
+		res[dbColumn] = dbColumn
+	}
+}
+
+func structToMap(data any) map[string]any {
+	res := make(map[string]any)
+	if data == nil {
+		return res
+	}
+	modelValue := reflect.ValueOf(data)
+	for modelValue.Kind() == reflect.Pointer {
+		if modelValue.IsNil() {
+			return res
+		}
+		modelValue = modelValue.Elem()
+	}
+	if modelValue.Kind() != reflect.Struct {
+		return res
+	}
+
+	structValueToMap(modelValue.Type(), modelValue, res)
+	return res
+}
+
+func structValueToMap(modelType reflect.Type, modelValue reflect.Value, res map[string]any) {
+	for i := 0; i < modelType.NumField(); i++ {
+		fieldType := modelType.Field(i)
+		fieldValue := modelValue.Field(i)
+
+		if !fieldType.IsExported() && !fieldType.Anonymous {
+			continue
+		}
+
+		parsed := annotation.ParseAnnotation(fieldType.Tag.Get("gorm"))
+		if fieldType.Anonymous && !parsed.Skip {
+			embeddedVal := fieldValue
+			embeddedType := fieldType.Type
+			if embeddedType.Kind() == reflect.Pointer {
+				if embeddedVal.IsNil() {
+					continue
+				}
+				embeddedVal = embeddedVal.Elem()
+				embeddedType = embeddedType.Elem()
+			}
+			if embeddedType.Kind() == reflect.Struct && !isColumnType(embeddedType) {
+				structValueToMap(embeddedType, embeddedVal, res)
 				continue
 			}
 		}
-
-		if (fieldValue.Kind() == reflect.Struct || fieldValue.Kind() == reflect.Pointer) && fieldType.Anonymous {
-			subStructMap := structToMap(fieldValue.Interface())
-			maps.Copy(res, subStructMap)
-		} else {
-			res[dbColumn] = fieldValue.Interface()
+		if !fieldType.IsExported() || parsed.Skip {
+			continue
 		}
-	}
 
-	return res
+		dbColumn := structNameToDbColumnName(fieldType.Name, fieldType.Tag.Get("gorm"))
+		res[dbColumn] = fieldValue.Interface()
+	}
 }
 
 // structNameToDbColumnName maps a struct field to its database column: the column the `gorm` tag
 // names, otherwise the snake_cased field name.
-//
-// Column naming has a single implementation, support/database.ParseAnnotation, so the ORM, the
-// event helpers and support/database.GetID can never disagree about a model's columns.
 func structNameToDbColumnName(structName, tag string) string {
 	if column := annotation.ParseAnnotation(tag).Column; column != "" {
 		return column

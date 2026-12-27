@@ -4,6 +4,7 @@ import (
 	"github.com/gradii/framework/contracts/database/db"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
+	"github.com/gradii/framework/database/utils"
 )
 
 func (r *Query) SelectRaw(sql string, bindings ...any) db.Query {
@@ -82,8 +83,7 @@ func (r *Query) GroupByRaw(sql string, bindings ...any) db.Query {
 }
 
 func (r *Query) OrHaving(column any, args ...any) db.Query {
-	r.builder.OrHaving(column, args...)
-	return r
+	return r.applyHaving(column, args, core.BooleanOr)
 }
 
 func (r *Query) HavingRaw(sql string, bindings ...any) db.Query {
@@ -277,17 +277,57 @@ func (r *Query) OrWhereFullText(columns []string, value string, options ...strin
 }
 
 func (r *Query) OrWhereAll(columns []string, args ...any) db.Query {
-	r.builder.OrWhereAll(toStrings(columns), args...)
+	operator, value, err := utils.PrepareWhereOperatorAndValue(args...)
+	if err != nil {
+		r.err = err
+		return r
+	}
+	value = r.subquery(value)
+	if r.expandInGroup(columns, operator, value, core.BooleanAnd, core.BooleanOr) {
+		return r
+	}
+
+	r.builder.WhereAll(toStrings(columns), operator, value, core.BooleanOr)
 	return r
 }
 
 func (r *Query) OrWhereAny(columns []string, args ...any) db.Query {
-	r.builder.OrWhereAny(toStrings(columns), args...)
+	operator, value, err := utils.PrepareWhereOperatorAndValue(args...)
+	if err != nil {
+		r.err = err
+		return r
+	}
+	value = r.subquery(value)
+	if r.expandInGroup(columns, operator, value, core.BooleanOr, core.BooleanOr) {
+		return r
+	}
+
+	r.builder.WhereAny(toStrings(columns), operator, value, core.BooleanOr)
 	return r
 }
 
 func (r *Query) OrWhereNone(columns []string, args ...any) db.Query {
-	r.builder.OrWhereNone(toStrings(columns), args...)
+	operator, value, err := utils.PrepareWhereOperatorAndValue(args...)
+	if err != nil {
+		r.err = err
+		return r
+	}
+	value = r.subquery(value)
+	if r.expandInGroup(columns, operator, value, core.BooleanOr, core.BooleanOrNot) {
+		return r
+	}
+
+	r.builder.WhereNone(toStrings(columns), operator, value, core.BooleanOr)
+	return r
+}
+
+func (r *Query) WhereNullSafeEquals(column any, value any) db.Query {
+	r.builder.WhereNullSafeEquals(r.subquery(column), r.subquery(value), core.BooleanAnd)
+	return r
+}
+
+func (r *Query) OrWhereNullSafeEquals(column any, value any) db.Query {
+	r.builder.OrWhereNullSafeEquals(r.subquery(column), r.subquery(value))
 	return r
 }
 

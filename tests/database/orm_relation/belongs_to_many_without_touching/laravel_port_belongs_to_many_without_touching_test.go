@@ -183,21 +183,14 @@ func TestBelongsToManyWithoutTouching_ItWillNotTouchRelatedModelsWhenUpdatingChi
 	// Laravel: outside the scope isIgnoringTouch() is false — the related class's touches are on.
 	require.False(t, databaseorm.IsIgnoringTouch(&article), "outside the scope the related class's touches are enabled")
 
-	// Laravel: inside Model::withoutTouching(fn) isIgnoringTouch() is true and BelongsToMany::touch()
-	// returns before touching anything — the mocked builder->update() the corpus forbids runs no
-	// statement and the related row's timestamp stays put.
-	require.NoError(t, databaseorm.WithoutTouching(func() error {
-		assert.True(t, databaseorm.IsIgnoringTouch(&article), "withoutTouching reaches every model that embeds the base Model")
+	// Inside a session-scoped WithoutTouching() handle, BelongsToMany::touch() returns before
+	// touching anything — runs no statement and leaves the related row's timestamp untouched.
+	result, err := tx.WithoutTouching().Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Touch()
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.EqualValues(t, 0, result.RowsAffected, "the suppressed relation touch runs no update")
 
-		result, err := tx.Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Touch()
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		assert.EqualValues(t, 0, result.RowsAffected, "the suppressed relation touch runs no update")
-
-		return nil
-	}))
-
-	assert.False(t, databaseorm.IsIgnoringTouch(&article), "the scope restores the state when it ends")
+	assert.False(t, databaseorm.IsIgnoringTouch(&article), "the outer handle keeps touches enabled")
 
 	reloaded, err := tx.Query[belongsToManyWithoutTouchingArticle]().Where("id", article.ID).First()
 	require.NoError(t, err)
@@ -207,7 +200,7 @@ func TestBelongsToManyWithoutTouching_ItWillNotTouchRelatedModelsWhenUpdatingChi
 
 	// Outside the scope the touch stamps again — the oracle's unsuppressed call — and the update
 	// reaches exactly the attached row: the unattached article stays put.
-	result, err := tx.Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Touch()
+	result, err = tx.Many2Many[belongsToManyWithoutTouchingArticle](&user, "Articles").Touch()
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.EqualValues(t, 1, result.RowsAffected, "outside the scope the constrained touch reaches the attached row")

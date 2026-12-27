@@ -2,6 +2,7 @@ package gorm
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 
 	querybuilder "github.com/gradii/framework/database/query"
@@ -18,12 +19,11 @@ func (r *OrmBuilder) CreateOrFirst(dest any, conds ...any) error {
 		return err
 	}
 	defer r.withZeroFor(conds...)()
-	if err := r.applyPendingAttributes(dest); err != nil {
+	pendingZeroCols, err := r.applyDefaultsAndPendingAttributes(dest)
+	if err != nil {
 		return err
 	}
-	if err := r.applyModelDefaults(dest); err != nil {
-		return err
-	}
+	defer r.withZeroColumns(pendingZeroCols)()
 
 	var find any
 	if len(conds) > 0 {
@@ -38,7 +38,7 @@ func (r *OrmBuilder) CreateOrFirst(dest any, conds ...any) error {
 		}
 	}
 
-	_, err := r.createWithUniqueRetry(dest, find)
+	_, err = r.createWithUniqueRetry(dest, find)
 
 	return err
 }
@@ -69,6 +69,7 @@ func (r *OrmBuilder) createWithUniqueRetry(dest any, find any) (bool, error) {
 	if !ok {
 		return false, err
 	}
+	resetStructDest(dest)
 	found, readErr := write.firstRow(dest)
 	if readErr != nil {
 		return false, readErr
@@ -80,63 +81,59 @@ func (r *OrmBuilder) createWithUniqueRetry(dest any, find any) (bool, error) {
 	return false, errors.OrmUniqueConstraintViolation.Args(err)
 }
 
-// withSavepointIfNeeded runs scope directly when the query is not inside a transaction and inside
-// a savepoint when it is, mirroring Eloquent Builder::withSavepointIfNeeded: a statement that
-// violates a constraint inside a transaction would otherwise poison the whole transaction, so the
-// failure is rolled back to the savepoint and the caller can read what another writer committed.
-func (r *OrmBuilder) withSavepointIfNeeded(scope func() error) error {
-	if r.tx == nil {
-		return scope()
+func resetStructDest(dest any) {
+	if dest == nil {
+		return
 	}
-
-	if save := savepointStatement(r.dbConfig.Driver, "save"); save != "" {
-		if _, err := r.execStatement(save, nil); err != nil {
-			return err
-		}
+	rv := reflect.ValueOf(dest)
+	if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+		rv.Elem().SetZero()
 	}
-	if err := scope(); err != nil {
-		if rollback := savepointStatement(r.dbConfig.Driver, "rollback"); rollback != "" {
-			_, _ = r.execStatement(rollback, nil)
-		}
-		return err
-	}
-	if release := savepointStatement(r.dbConfig.Driver, "release"); release != "" {
-		if _, err := r.execStatement(release, nil); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
-// savepointStatement renders the savepoint statement for the action ("save", "rollback",
-// "release") in the connection's dialect. The savepoint is named "trans": Laravel names its
-// savepoints "trans" plus the transaction level (trans2, trans3, ...) and never releases them,
-// so the fixed name and the explicit release are this port's choices, equivalent within
-// withSavepointIfNeeded's scope. SQL Server spells the statements SAVE/ROLLBACK TRANSACTION and
-// takes no release.
-func savepointStatement(driver, action string) string {
-	const name = "trans"
+// withSavepointIfNeeded runs scope directly when the query is not inside a transaction and inside
+// a numbered savepoint (trans2, trans3, ...) when it is, mirroring Eloquent
+// Builder::withSavepointIfNeeded: nested calls inside observers or sub-transactions open their own
+// savepoint level via BeginTransaction instead of clobbering a single hardcoded savepoint name.
+func (r *OrmBuilder) withSavepointIfNeeded(scope func() error) error {
+	if !r.InTransaction() {
+		return scope()
+	}
+	if r.tx != nil && r.txManager == nil {
+		r.txManager, r.txRecord = newOrmTxManager(r.tx)
+	}
 
-	if querybuilder.CanonicalDialect(driver) == querybuilder.DialectSqlServer {
-		switch action {
-		case "save":
-			return "SAVE TRANSACTION " + name
-		case "rollback":
-			return "ROLLBACK TRANSACTION " + name
+	sub, err := r.BeginTransaction()
+	if err != nil {
+		return err
+	}
+
+	prevRecord := r.txRecord
+	var (
+		parentSession    *OrmBuilder
+		prevParentRecord *ormTxRecord
+	)
+	if subBuilder, ok := sub.(*OrmBuilder); ok {
+		r.txRecord = subBuilder.txRecord
+		if r.relation != nil && r.relation.parentSession != nil && r.relation.parentSession.txManager == r.txManager {
+			parentSession = r.relation.parentSession
+			prevParentRecord = parentSession.txRecord
+			parentSession.txRecord = subBuilder.txRecord
 		}
-		return ""
+	}
+	defer func() {
+		r.txRecord = prevRecord
+		if parentSession != nil {
+			parentSession.txRecord = prevParentRecord
+		}
+	}()
+
+	if err := scope(); err != nil {
+		_ = sub.Rollback()
+		return err
 	}
 
-	switch action {
-	case "save":
-		return "SAVEPOINT " + name
-	case "rollback":
-		return "ROLLBACK TO SAVEPOINT " + name
-	case "release":
-		return "RELEASE SAVEPOINT " + name
-	}
-	return ""
+	return sub.Commit()
 }
 
 // isUniqueConstraintViolation reports whether err is a unique-constraint violation the way each
@@ -299,6 +296,11 @@ func (r *OrmBuilder) incrementModel(dest any, column string, step any, extra map
 func (r *OrmBuilder) modelIncrementQuery(dest any) *OrmBuilder {
 	query := r.fresh()
 	query.explicitConnection = r.explicitConnection
+	query.withoutEvents = r.withoutEvents
+	query.withoutTimestamps = r.withoutTimestamps
+	query.withoutTouch = r.withoutTouch
+	query.ignoringAllTouch = r.ignoringAllTouch
+	query.ignoringTouchTypes = slices.Clone(r.ignoringTouchTypes)
 	if exprSource := r.query.TableSource(); querybuilder.IsExpression(exprSource) {
 		query.Table(exprSource)
 	} else if declared := stripTableAlias(r.declaredTable()); declared != "" {

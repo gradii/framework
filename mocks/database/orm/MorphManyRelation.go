@@ -26,6 +26,54 @@ func (_m *MorphManyRelation) EXPECT() *MorphManyRelation_Expecter {
 	return &MorphManyRelation_Expecter{mock: &_m.Mock}
 }
 
+// AfterQuery provides a mock function with given fields: callback
+func (_m *MorphManyRelation) AfterQuery(callback func(interface{}) error) orm.EngineQuery {
+	ret := _m.Called(callback)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AfterQuery")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(func(interface{}) error) orm.EngineQuery); ok {
+		r0 = rf(callback)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_AfterQuery_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AfterQuery'
+type MorphManyRelation_AfterQuery_Call struct {
+	*mock.Call
+}
+
+// AfterQuery is a helper method to define mock.On call
+//   - callback func(interface{}) error
+func (_e *MorphManyRelation_Expecter) AfterQuery(callback interface{}) *MorphManyRelation_AfterQuery_Call {
+	return &MorphManyRelation_AfterQuery_Call{Call: _e.mock.On("AfterQuery", callback)}
+}
+
+func (_c *MorphManyRelation_AfterQuery_Call) Run(run func(callback func(interface{}) error)) *MorphManyRelation_AfterQuery_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(func(interface{}) error))
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_AfterQuery_Call) Return(_a0 orm.EngineQuery) *MorphManyRelation_AfterQuery_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_AfterQuery_Call) RunAndReturn(run func(func(interface{}) error) orm.EngineQuery) *MorphManyRelation_AfterQuery_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ApplyScope provides a mock function with given fields: name, scope
 func (_m *MorphManyRelation) ApplyScope(name string, scope func(orm.EngineQuery) orm.EngineQuery) orm.EngineQuery {
 	ret := _m.Called(name, scope)
@@ -7515,6 +7563,53 @@ func (_c *MorphManyRelation_Relation_Call) RunAndReturn(run func(interface{}, st
 	return _c
 }
 
+// RemoveAllScopes provides a mock function with no fields
+func (_m *MorphManyRelation) RemoveAllScopes() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemoveAllScopes")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_RemoveAllScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemoveAllScopes'
+type MorphManyRelation_RemoveAllScopes_Call struct {
+	*mock.Call
+}
+
+// RemoveAllScopes is a helper method to define mock.On call
+func (_e *MorphManyRelation_Expecter) RemoveAllScopes() *MorphManyRelation_RemoveAllScopes_Call {
+	return &MorphManyRelation_RemoveAllScopes_Call{Call: _e.mock.On("RemoveAllScopes")}
+}
+
+func (_c *MorphManyRelation_RemoveAllScopes_Call) Run(run func()) *MorphManyRelation_RemoveAllScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_RemoveAllScopes_Call) Return(_a0 orm.EngineQuery) *MorphManyRelation_RemoveAllScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_RemoveAllScopes_Call) RunAndReturn(run func() orm.EngineQuery) *MorphManyRelation_RemoveAllScopes_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RemoveScope provides a mock function with given fields: name
 func (_m *MorphManyRelation) RemoveScope(name string) orm.EngineQuery {
 	ret := _m.Called(name)
@@ -7559,6 +7654,114 @@ func (_c *MorphManyRelation_RemoveScope_Call) Return(_a0 orm.EngineQuery) *Morph
 }
 
 func (_c *MorphManyRelation_RemoveScope_Call) RunAndReturn(run func(string) orm.EngineQuery) *MorphManyRelation_RemoveScope_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RemoveScopes provides a mock function with given fields: names
+func (_m *MorphManyRelation) RemoveScopes(names ...string) orm.EngineQuery {
+	_va := make([]interface{}, len(names))
+	for _i := range names {
+		_va[_i] = names[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, _va...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemoveScopes")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...string) orm.EngineQuery); ok {
+		r0 = rf(names...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_RemoveScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemoveScopes'
+type MorphManyRelation_RemoveScopes_Call struct {
+	*mock.Call
+}
+
+// RemoveScopes is a helper method to define mock.On call
+//   - names ...string
+func (_e *MorphManyRelation_Expecter) RemoveScopes(names ...interface{}) *MorphManyRelation_RemoveScopes_Call {
+	return &MorphManyRelation_RemoveScopes_Call{Call: _e.mock.On("RemoveScopes",
+		append([]interface{}{}, names...)...)}
+}
+
+func (_c *MorphManyRelation_RemoveScopes_Call) Run(run func(names ...string)) *MorphManyRelation_RemoveScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]string, len(args)-0)
+		for i, a := range args[0:] {
+			if a != nil {
+				variadicArgs[i] = a.(string)
+			}
+		}
+		run(variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_RemoveScopes_Call) Return(_a0 orm.EngineQuery) *MorphManyRelation_RemoveScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_RemoveScopes_Call) RunAndReturn(run func(...string) orm.EngineQuery) *MorphManyRelation_RemoveScopes_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RemovedScopes provides a mock function with no fields
+func (_m *MorphManyRelation) RemovedScopes() []string {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for RemovedScopes")
+	}
+
+	var r0 []string
+	if rf, ok := ret.Get(0).(func() []string); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]string)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_RemovedScopes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RemovedScopes'
+type MorphManyRelation_RemovedScopes_Call struct {
+	*mock.Call
+}
+
+// RemovedScopes is a helper method to define mock.On call
+func (_e *MorphManyRelation_Expecter) RemovedScopes() *MorphManyRelation_RemovedScopes_Call {
+	return &MorphManyRelation_RemovedScopes_Call{Call: _e.mock.On("RemovedScopes")}
+}
+
+func (_c *MorphManyRelation_RemovedScopes_Call) Run(run func()) *MorphManyRelation_RemovedScopes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_RemovedScopes_Call) Return(_a0 []string) *MorphManyRelation_RemovedScopes_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_RemovedScopes_Call) RunAndReturn(run func() []string) *MorphManyRelation_RemovedScopes_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -11659,6 +11862,53 @@ func (_c *MorphManyRelation_WithoutChaperone_Call) RunAndReturn(run func() orm.H
 	return _c
 }
 
+// WithoutEagerLoads provides a mock function with no fields
+func (_m *MorphManyRelation) WithoutEagerLoads() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutEagerLoads")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_WithoutEagerLoads_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutEagerLoads'
+type MorphManyRelation_WithoutEagerLoads_Call struct {
+	*mock.Call
+}
+
+// WithoutEagerLoads is a helper method to define mock.On call
+func (_e *MorphManyRelation_Expecter) WithoutEagerLoads() *MorphManyRelation_WithoutEagerLoads_Call {
+	return &MorphManyRelation_WithoutEagerLoads_Call{Call: _e.mock.On("WithoutEagerLoads")}
+}
+
+func (_c *MorphManyRelation_WithoutEagerLoads_Call) Run(run func()) *MorphManyRelation_WithoutEagerLoads_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutEagerLoads_Call) Return(_a0 orm.EngineQuery) *MorphManyRelation_WithoutEagerLoads_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutEagerLoads_Call) RunAndReturn(run func() orm.EngineQuery) *MorphManyRelation_WithoutEagerLoads_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WithoutEvents provides a mock function with no fields
 func (_m *MorphManyRelation) WithoutEvents() orm.EngineQuery {
 	ret := _m.Called()
@@ -11795,6 +12045,110 @@ func (_c *MorphManyRelation_WithoutTimestamps_Call) Return(_a0 error) *MorphMany
 }
 
 func (_c *MorphManyRelation_WithoutTimestamps_Call) RunAndReturn(run func(func() error) error) *MorphManyRelation_WithoutTimestamps_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithoutTouching provides a mock function with no fields
+func (_m *MorphManyRelation) WithoutTouching() orm.EngineQuery {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutTouching")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_WithoutTouching_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutTouching'
+type MorphManyRelation_WithoutTouching_Call struct {
+	*mock.Call
+}
+
+// WithoutTouching is a helper method to define mock.On call
+func (_e *MorphManyRelation_Expecter) WithoutTouching() *MorphManyRelation_WithoutTouching_Call {
+	return &MorphManyRelation_WithoutTouching_Call{Call: _e.mock.On("WithoutTouching")}
+}
+
+func (_c *MorphManyRelation_WithoutTouching_Call) Run(run func()) *MorphManyRelation_WithoutTouching_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutTouching_Call) Return(_a0 orm.EngineQuery) *MorphManyRelation_WithoutTouching_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutTouching_Call) RunAndReturn(run func() orm.EngineQuery) *MorphManyRelation_WithoutTouching_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WithoutTouchingOn provides a mock function with given fields: models
+func (_m *MorphManyRelation) WithoutTouchingOn(models ...interface{}) orm.EngineQuery {
+	var _ca []interface{}
+	_ca = append(_ca, models...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WithoutTouchingOn")
+	}
+
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func(...interface{}) orm.EngineQuery); ok {
+		r0 = rf(models...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
+	}
+
+	return r0
+}
+
+// MorphManyRelation_WithoutTouchingOn_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WithoutTouchingOn'
+type MorphManyRelation_WithoutTouchingOn_Call struct {
+	*mock.Call
+}
+
+// WithoutTouchingOn is a helper method to define mock.On call
+//   - models ...interface{}
+func (_e *MorphManyRelation_Expecter) WithoutTouchingOn(models ...interface{}) *MorphManyRelation_WithoutTouchingOn_Call {
+	return &MorphManyRelation_WithoutTouchingOn_Call{Call: _e.mock.On("WithoutTouchingOn",
+		append([]interface{}{}, models...)...)}
+}
+
+func (_c *MorphManyRelation_WithoutTouchingOn_Call) Run(run func(models ...interface{})) *MorphManyRelation_WithoutTouchingOn_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]interface{}, len(args)-0)
+		for i, a := range args[0:] {
+			if a != nil {
+				variadicArgs[i] = a.(interface{})
+			}
+		}
+		run(variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutTouchingOn_Call) Return(_a0 orm.EngineQuery) *MorphManyRelation_WithoutTouchingOn_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MorphManyRelation_WithoutTouchingOn_Call) RunAndReturn(run func(...interface{}) orm.EngineQuery) *MorphManyRelation_WithoutTouchingOn_Call {
 	_c.Call.Return(run)
 	return _c
 }

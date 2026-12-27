@@ -900,7 +900,7 @@ func (_c *JoinClause_OrWhereFuture_Call) RunAndReturn(run func(...string) db.Joi
 }
 
 // OrWhereIn provides a mock function with given fields: column, values
-func (_m *JoinClause) OrWhereIn(column string, values []interface{}) db.JoinClause {
+func (_m *JoinClause) OrWhereIn(column string, values interface{}) db.JoinClause {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -908,7 +908,7 @@ func (_m *JoinClause) OrWhereIn(column string, values []interface{}) db.JoinClau
 	}
 
 	var r0 db.JoinClause
-	if rf, ok := ret.Get(0).(func(string, []interface{}) db.JoinClause); ok {
+	if rf, ok := ret.Get(0).(func(string, interface{}) db.JoinClause); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -926,14 +926,14 @@ type JoinClause_OrWhereIn_Call struct {
 
 // OrWhereIn is a helper method to define mock.On call
 //   - column string
-//   - values []interface{}
+//   - values interface{}
 func (_e *JoinClause_Expecter) OrWhereIn(column interface{}, values interface{}) *JoinClause_OrWhereIn_Call {
 	return &JoinClause_OrWhereIn_Call{Call: _e.mock.On("OrWhereIn", column, values)}
 }
 
-func (_c *JoinClause_OrWhereIn_Call) Run(run func(column string, values []interface{})) *JoinClause_OrWhereIn_Call {
+func (_c *JoinClause_OrWhereIn_Call) Run(run func(column string, values interface{})) *JoinClause_OrWhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(string), args[1].(interface{}))
 	})
 	return _c
 }
@@ -943,7 +943,7 @@ func (_c *JoinClause_OrWhereIn_Call) Return(_a0 db.JoinClause) *JoinClause_OrWhe
 	return _c
 }
 
-func (_c *JoinClause_OrWhereIn_Call) RunAndReturn(run func(string, []interface{}) db.JoinClause) *JoinClause_OrWhereIn_Call {
+func (_c *JoinClause_OrWhereIn_Call) RunAndReturn(run func(string, interface{}) db.JoinClause) *JoinClause_OrWhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1470,7 +1470,7 @@ func (_c *JoinClause_OrWhereNotExists_Call) RunAndReturn(run func(interface{}) d
 }
 
 // OrWhereNotIn provides a mock function with given fields: column, values
-func (_m *JoinClause) OrWhereNotIn(column string, values []interface{}) db.JoinClause {
+func (_m *JoinClause) OrWhereNotIn(column string, values interface{}) db.JoinClause {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -1478,7 +1478,7 @@ func (_m *JoinClause) OrWhereNotIn(column string, values []interface{}) db.JoinC
 	}
 
 	var r0 db.JoinClause
-	if rf, ok := ret.Get(0).(func(string, []interface{}) db.JoinClause); ok {
+	if rf, ok := ret.Get(0).(func(string, interface{}) db.JoinClause); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -1496,14 +1496,14 @@ type JoinClause_OrWhereNotIn_Call struct {
 
 // OrWhereNotIn is a helper method to define mock.On call
 //   - column string
-//   - values []interface{}
+//   - values interface{}
 func (_e *JoinClause_Expecter) OrWhereNotIn(column interface{}, values interface{}) *JoinClause_OrWhereNotIn_Call {
 	return &JoinClause_OrWhereNotIn_Call{Call: _e.mock.On("OrWhereNotIn", column, values)}
 }
 
-func (_c *JoinClause_OrWhereNotIn_Call) Run(run func(column string, values []interface{})) *JoinClause_OrWhereNotIn_Call {
+func (_c *JoinClause_OrWhereNotIn_Call) Run(run func(column string, values interface{})) *JoinClause_OrWhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(string), args[1].(interface{}))
 	})
 	return _c
 }
@@ -1513,7 +1513,7 @@ func (_c *JoinClause_OrWhereNotIn_Call) Return(_a0 db.JoinClause) *JoinClause_Or
 	return _c
 }
 
-func (_c *JoinClause_OrWhereNotIn_Call) RunAndReturn(run func(string, []interface{}) db.JoinClause) *JoinClause_OrWhereNotIn_Call {
+func (_c *JoinClause_OrWhereNotIn_Call) RunAndReturn(run func(string, interface{}) db.JoinClause) *JoinClause_OrWhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2417,6 +2417,124 @@ func (_c *JoinClause_WhereAfterToday_Call) RunAndReturn(run func(...string) db.J
 	return _c
 }
 
+// WhereAll provides a mock function with given fields: columns, args
+func (_m *JoinClause) WhereAll(columns []string, args ...interface{}) db.JoinClause {
+	var _ca []interface{}
+	_ca = append(_ca, columns)
+	_ca = append(_ca, args...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WhereAll")
+	}
+
+	var r0 db.JoinClause
+	if rf, ok := ret.Get(0).(func([]string, ...interface{}) db.JoinClause); ok {
+		r0 = rf(columns, args...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(db.JoinClause)
+		}
+	}
+
+	return r0
+}
+
+// JoinClause_WhereAll_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WhereAll'
+type JoinClause_WhereAll_Call struct {
+	*mock.Call
+}
+
+// WhereAll is a helper method to define mock.On call
+//   - columns []string
+//   - args ...interface{}
+func (_e *JoinClause_Expecter) WhereAll(columns interface{}, args ...interface{}) *JoinClause_WhereAll_Call {
+	return &JoinClause_WhereAll_Call{Call: _e.mock.On("WhereAll",
+		append([]interface{}{columns}, args...)...)}
+}
+
+func (_c *JoinClause_WhereAll_Call) Run(run func(columns []string, args ...interface{})) *JoinClause_WhereAll_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]interface{}, len(args)-1)
+		for i, a := range args[1:] {
+			if a != nil {
+				variadicArgs[i] = a.(interface{})
+			}
+		}
+		run(args[0].([]string), variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *JoinClause_WhereAll_Call) Return(_a0 db.JoinClause) *JoinClause_WhereAll_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *JoinClause_WhereAll_Call) RunAndReturn(run func([]string, ...interface{}) db.JoinClause) *JoinClause_WhereAll_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WhereAny provides a mock function with given fields: columns, args
+func (_m *JoinClause) WhereAny(columns []string, args ...interface{}) db.JoinClause {
+	var _ca []interface{}
+	_ca = append(_ca, columns)
+	_ca = append(_ca, args...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WhereAny")
+	}
+
+	var r0 db.JoinClause
+	if rf, ok := ret.Get(0).(func([]string, ...interface{}) db.JoinClause); ok {
+		r0 = rf(columns, args...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(db.JoinClause)
+		}
+	}
+
+	return r0
+}
+
+// JoinClause_WhereAny_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WhereAny'
+type JoinClause_WhereAny_Call struct {
+	*mock.Call
+}
+
+// WhereAny is a helper method to define mock.On call
+//   - columns []string
+//   - args ...interface{}
+func (_e *JoinClause_Expecter) WhereAny(columns interface{}, args ...interface{}) *JoinClause_WhereAny_Call {
+	return &JoinClause_WhereAny_Call{Call: _e.mock.On("WhereAny",
+		append([]interface{}{columns}, args...)...)}
+}
+
+func (_c *JoinClause_WhereAny_Call) Run(run func(columns []string, args ...interface{})) *JoinClause_WhereAny_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]interface{}, len(args)-1)
+		for i, a := range args[1:] {
+			if a != nil {
+				variadicArgs[i] = a.(interface{})
+			}
+		}
+		run(args[0].([]string), variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *JoinClause_WhereAny_Call) Return(_a0 db.JoinClause) *JoinClause_WhereAny_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *JoinClause_WhereAny_Call) RunAndReturn(run func([]string, ...interface{}) db.JoinClause) *JoinClause_WhereAny_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WhereBeforeToday provides a mock function with given fields: columns
 func (_m *JoinClause) WhereBeforeToday(columns ...string) db.JoinClause {
 	_va := make([]interface{}, len(columns))
@@ -2759,6 +2877,54 @@ func (_c *JoinClause_WhereDay_Call) RunAndReturn(run func(string, ...interface{}
 	return _c
 }
 
+// WhereExists provides a mock function with given fields: query
+func (_m *JoinClause) WhereExists(query interface{}) db.JoinClause {
+	ret := _m.Called(query)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WhereExists")
+	}
+
+	var r0 db.JoinClause
+	if rf, ok := ret.Get(0).(func(interface{}) db.JoinClause); ok {
+		r0 = rf(query)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(db.JoinClause)
+		}
+	}
+
+	return r0
+}
+
+// JoinClause_WhereExists_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WhereExists'
+type JoinClause_WhereExists_Call struct {
+	*mock.Call
+}
+
+// WhereExists is a helper method to define mock.On call
+//   - query interface{}
+func (_e *JoinClause_Expecter) WhereExists(query interface{}) *JoinClause_WhereExists_Call {
+	return &JoinClause_WhereExists_Call{Call: _e.mock.On("WhereExists", query)}
+}
+
+func (_c *JoinClause_WhereExists_Call) Run(run func(query interface{})) *JoinClause_WhereExists_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}))
+	})
+	return _c
+}
+
+func (_c *JoinClause_WhereExists_Call) Return(_a0 db.JoinClause) *JoinClause_WhereExists_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *JoinClause_WhereExists_Call) RunAndReturn(run func(interface{}) db.JoinClause) *JoinClause_WhereExists_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WhereFullText provides a mock function with given fields: columns, value, options
 func (_m *JoinClause) WhereFullText(columns []string, value string, options ...string) db.JoinClause {
 	_va := make([]interface{}, len(options))
@@ -2885,7 +3051,7 @@ func (_c *JoinClause_WhereFuture_Call) RunAndReturn(run func(...string) db.JoinC
 }
 
 // WhereIn provides a mock function with given fields: column, values
-func (_m *JoinClause) WhereIn(column string, values []interface{}) db.JoinClause {
+func (_m *JoinClause) WhereIn(column string, values interface{}) db.JoinClause {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -2893,7 +3059,7 @@ func (_m *JoinClause) WhereIn(column string, values []interface{}) db.JoinClause
 	}
 
 	var r0 db.JoinClause
-	if rf, ok := ret.Get(0).(func(string, []interface{}) db.JoinClause); ok {
+	if rf, ok := ret.Get(0).(func(string, interface{}) db.JoinClause); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -2911,14 +3077,14 @@ type JoinClause_WhereIn_Call struct {
 
 // WhereIn is a helper method to define mock.On call
 //   - column string
-//   - values []interface{}
+//   - values interface{}
 func (_e *JoinClause_Expecter) WhereIn(column interface{}, values interface{}) *JoinClause_WhereIn_Call {
 	return &JoinClause_WhereIn_Call{Call: _e.mock.On("WhereIn", column, values)}
 }
 
-func (_c *JoinClause_WhereIn_Call) Run(run func(column string, values []interface{})) *JoinClause_WhereIn_Call {
+func (_c *JoinClause_WhereIn_Call) Run(run func(column string, values interface{})) *JoinClause_WhereIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(string), args[1].(interface{}))
 	})
 	return _c
 }
@@ -2928,7 +3094,7 @@ func (_c *JoinClause_WhereIn_Call) Return(_a0 db.JoinClause) *JoinClause_WhereIn
 	return _c
 }
 
-func (_c *JoinClause_WhereIn_Call) RunAndReturn(run func(string, []interface{}) db.JoinClause) *JoinClause_WhereIn_Call {
+func (_c *JoinClause_WhereIn_Call) RunAndReturn(run func(string, interface{}) db.JoinClause) *JoinClause_WhereIn_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -3188,6 +3354,65 @@ func (_c *JoinClause_WhereMonth_Call) RunAndReturn(run func(string, ...interface
 	return _c
 }
 
+// WhereNone provides a mock function with given fields: columns, args
+func (_m *JoinClause) WhereNone(columns []string, args ...interface{}) db.JoinClause {
+	var _ca []interface{}
+	_ca = append(_ca, columns)
+	_ca = append(_ca, args...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WhereNone")
+	}
+
+	var r0 db.JoinClause
+	if rf, ok := ret.Get(0).(func([]string, ...interface{}) db.JoinClause); ok {
+		r0 = rf(columns, args...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(db.JoinClause)
+		}
+	}
+
+	return r0
+}
+
+// JoinClause_WhereNone_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WhereNone'
+type JoinClause_WhereNone_Call struct {
+	*mock.Call
+}
+
+// WhereNone is a helper method to define mock.On call
+//   - columns []string
+//   - args ...interface{}
+func (_e *JoinClause_Expecter) WhereNone(columns interface{}, args ...interface{}) *JoinClause_WhereNone_Call {
+	return &JoinClause_WhereNone_Call{Call: _e.mock.On("WhereNone",
+		append([]interface{}{columns}, args...)...)}
+}
+
+func (_c *JoinClause_WhereNone_Call) Run(run func(columns []string, args ...interface{})) *JoinClause_WhereNone_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]interface{}, len(args)-1)
+		for i, a := range args[1:] {
+			if a != nil {
+				variadicArgs[i] = a.(interface{})
+			}
+		}
+		run(args[0].([]string), variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *JoinClause_WhereNone_Call) Return(_a0 db.JoinClause) *JoinClause_WhereNone_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *JoinClause_WhereNone_Call) RunAndReturn(run func([]string, ...interface{}) db.JoinClause) *JoinClause_WhereNone_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // WhereNot provides a mock function with given fields: query, args
 func (_m *JoinClause) WhereNot(query interface{}, args ...interface{}) db.JoinClause {
 	var _ca []interface{}
@@ -3396,7 +3621,7 @@ func (_c *JoinClause_WhereNotExists_Call) RunAndReturn(run func(interface{}) db.
 }
 
 // WhereNotIn provides a mock function with given fields: column, values
-func (_m *JoinClause) WhereNotIn(column string, values []interface{}) db.JoinClause {
+func (_m *JoinClause) WhereNotIn(column string, values interface{}) db.JoinClause {
 	ret := _m.Called(column, values)
 
 	if len(ret) == 0 {
@@ -3404,7 +3629,7 @@ func (_m *JoinClause) WhereNotIn(column string, values []interface{}) db.JoinCla
 	}
 
 	var r0 db.JoinClause
-	if rf, ok := ret.Get(0).(func(string, []interface{}) db.JoinClause); ok {
+	if rf, ok := ret.Get(0).(func(string, interface{}) db.JoinClause); ok {
 		r0 = rf(column, values)
 	} else {
 		if ret.Get(0) != nil {
@@ -3422,14 +3647,14 @@ type JoinClause_WhereNotIn_Call struct {
 
 // WhereNotIn is a helper method to define mock.On call
 //   - column string
-//   - values []interface{}
+//   - values interface{}
 func (_e *JoinClause_Expecter) WhereNotIn(column interface{}, values interface{}) *JoinClause_WhereNotIn_Call {
 	return &JoinClause_WhereNotIn_Call{Call: _e.mock.On("WhereNotIn", column, values)}
 }
 
-func (_c *JoinClause_WhereNotIn_Call) Run(run func(column string, values []interface{})) *JoinClause_WhereNotIn_Call {
+func (_c *JoinClause_WhereNotIn_Call) Run(run func(column string, values interface{})) *JoinClause_WhereNotIn_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(string), args[1].([]interface{}))
+		run(args[0].(string), args[1].(interface{}))
 	})
 	return _c
 }
@@ -3439,7 +3664,7 @@ func (_c *JoinClause_WhereNotIn_Call) Return(_a0 db.JoinClause) *JoinClause_Wher
 	return _c
 }
 
-func (_c *JoinClause_WhereNotIn_Call) RunAndReturn(run func(string, []interface{}) db.JoinClause) *JoinClause_WhereNotIn_Call {
+func (_c *JoinClause_WhereNotIn_Call) RunAndReturn(run func(string, interface{}) db.JoinClause) *JoinClause_WhereNotIn_Call {
 	_c.Call.Return(run)
 	return _c
 }

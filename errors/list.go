@@ -560,6 +560,8 @@ var (
 	QueryRowValuesCountMismatch      = New("The number of columns must match the number of values")
 	QuerySubqueryTypeInvalid         = New("a subquery must be a query builder instance, a func, or a string")
 	QueryGrammarNotSet               = New("query grammar is not set")
+	QueryRandomSeedNonNumeric        = New("The seed value must be numeric.")
+	QueryIndexNameInvalid            = New("Index name contains invalid characters.")
 )
 
 // Cursor pagination errors. The codec mirrors Illuminate\Pagination\Cursor, but fails loudly where

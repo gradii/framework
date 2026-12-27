@@ -113,7 +113,8 @@ type QueryWithRelations interface {
 	OrWhereDoesntHaveMorph(relation string, types []any, args ...any) EngineQuery
 
 	// WithAggregate adds a sub-select query to include an aggregate value for a relationship.
-	// fn must be one of: count, max, min, sum, avg, exists. column accepts a column name, a
+	// fn must be one of: count, max, min, sum, avg, exists, or "" (for a single-column LIMIT 1
+	// subselect when column is neither "" nor "*"). column accepts a column name, a
 	// table-qualified name, "*", or a raw expression (database/query's Raw/Expression), the
 	// string|Expression union Laravel's withAggregate accepts; relation may carry an "as" rename
 	// ("Books as book_total").
@@ -160,9 +161,9 @@ type QueryWithRelations interface {
 	OrWhereBelongsTo(related any, relation ...string) EngineQuery
 	// WhereAttachedTo constrains the query to the rows attached to the given model through a
 	// many-to-many relation, mirroring Laravel's whereAttachedTo: the relation defaults to the
-	// plural camel form of the related model's type name, and the related model's key list matches
-	// inside the relation's existence subquery the way whereKey writes it (integer keys inlined
-	// through whereIntegerInRaw, other keys bound).
+	// exported PascalCase plural form of the related model's type name, and the related model's key
+	// list matches inside the relation's existence subquery the way whereKey writes it (integer keys
+	// inlined through whereIntegerInRaw, other keys bound).
 	WhereAttachedTo(related any, relation ...string) EngineQuery
 	// OrWhereAttachedTo is WhereAttachedTo with an "or" conjunction. Mirrors Laravel's
 	// orWhereAttachedTo.
@@ -429,6 +430,10 @@ type Many2Many struct {
 	// Relation::touch. Mirrors fedaco's `touchIfTouching`. Silently no-ops when the parent's
 	// schema doesn't carry an updated_at field.
 	Touches bool
+	// TouchesRelated, when true, touches the related rows through BelongsToMany::touch() when the
+	// declaring parent model is saved/deleted (Model::touchOwners) and when pivot writes change
+	// attached rows.
+	TouchesRelated bool
 }
 
 func (Many2Many) Kind() RelationKind { return KindMany2Many }
@@ -455,6 +460,8 @@ type MorphOne struct {
 	// whose type column carries the relation's morph value (MorphOne::newRelatedInstanceFor);
 	// accepted values and the falsy-closure rule match HasOne.WithDefault.
 	WithDefault any
+	// Touches — see BelongsTo.Touches.
+	Touches bool
 }
 
 func (MorphOne) Kind() RelationKind { return KindMorphOne }
@@ -469,6 +476,8 @@ type MorphMany struct {
 	OnQuery    RelationCallback
 	// Inverse — see HasOne.Inverse.
 	Inverse string
+	// Touches — see BelongsTo.Touches.
+	Touches bool
 }
 
 func (MorphMany) Kind() RelationKind { return KindMorphMany }
@@ -582,6 +591,8 @@ type MorphToMany struct {
 	OnPivotQuery PivotCallback
 	// Touches — see Many2Many.Touches.
 	Touches bool
+	// TouchesRelated — see Many2Many.TouchesRelated.
+	TouchesRelated bool
 }
 
 func (MorphToMany) Kind() RelationKind { return KindMorphToMany }
@@ -609,6 +620,8 @@ type MorphedByMany struct {
 	OnPivotQuery PivotCallback
 	// Touches — see Many2Many.Touches.
 	Touches bool
+	// TouchesRelated — see Many2Many.TouchesRelated.
+	TouchesRelated bool
 }
 
 func (MorphedByMany) Kind() RelationKind { return KindMorphedByMany }

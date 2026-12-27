@@ -71,7 +71,8 @@ func (r *ToSql) Delete(dests ...any) string {
 	}
 
 	if column, ok := query.softDeleteColumn(); ok {
-		assignments, err := query.updateAssignments(map[string]any{column: query.softDeleteValue()})
+		assignKey := query.qualifiedSoftDeleteAssignmentKey(column)
+		assignments, err := query.updateAssignments(map[string]any{assignKey: query.softDeleteValue()})
 		if err != nil {
 			return r.render(query, "", nil, err)
 		}
@@ -87,8 +88,16 @@ func (r *ToSql) Delete(dests ...any) string {
 }
 
 func (r *ToSql) Find(dest any, conds ...any) string {
-	if err := filterFindConditions(conds...); err != nil {
-		return r.render(r.query, "", nil, err)
+	if len(conds) == 1 && isSlice(conds[0]) && !isBinaryKey(conds[0]) && isSlicePointer(dest) {
+		keys, _ := r.query.keyValues(conds[0])
+		if len(keys) == 0 {
+			return ""
+		}
+	}
+	if !r.query.allowsEmptyStringFindKey(dest, conds) {
+		if err := filterFindConditions(conds...); err != nil {
+			return r.render(r.query, "", nil, err)
+		}
 	}
 
 	var query *OrmBuilder
@@ -185,6 +194,10 @@ func (r *ToSql) Save(dest any) string {
 
 	if len(assignments) == 0 {
 		return ""
+	}
+
+	if !query.hasWhereConditions(query.query) {
+		query = query.cloneInternal().RemoveAllScopes().(*OrmBuilder)
 	}
 
 	statement, bindings, err := query.compileUpdateScoped(assignments, origModel, dest, true)

@@ -17,7 +17,9 @@ import (
 	"sync/atomic"
 	"unicode"
 
+	contractsdriver "github.com/gradii/framework/contracts/database/driver"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	databasedriver "github.com/gradii/framework/database/driver"
 	"github.com/gradii/framework/database/gorm/relations"
 	"github.com/gradii/framework/database/orm/morphmap"
 	querybuilder "github.com/gradii/framework/database/query"
@@ -177,11 +179,26 @@ func (r *OrmBuilder) whereAttachedTo(related any, relation []string, or bool) co
 	if len(relation) > 0 {
 		name = relation[0]
 	}
+	var (
+		desc *relationDescriptor
+		err  error
+	)
 	if name == "" {
-		name = str.Of(reflect.Indirect(reflect.ValueOf(models[0])).Type().Name()).Camel().Plural().String()
+		typeName := reflect.Indirect(reflect.ValueOf(models[0])).Type().Name()
+		name = str.Of(typeName).Studly().Plural().String()
+		desc, err = relations.ResolveRelation(parent, name)
+		if err != nil && errors.Is(err, errors.OrmRelationNotFound) {
+			if camelName := str.Of(typeName).Camel().Plural().String(); camelName != name {
+				if fallbackDesc, fallbackErr := relations.ResolveRelation(parent, camelName); fallbackErr == nil {
+					name = camelName
+					desc = fallbackDesc
+					err = nil
+				}
+			}
+		}
+	} else {
+		desc, err = relations.ResolveRelation(parent, name)
 	}
-
-	desc, err := relations.ResolveRelation(parent, name)
 	if err != nil {
 		return r.withError(err)
 	}
@@ -269,6 +286,9 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 	if !ok {
 		return r.withError(errors.OrmRelationInvalidArgument.Args(column))
 	}
+	if fn == "" && (columnValue == "" || columnValue == "*") {
+		return r.withError(errors.OrmRelationInvalidArgument.Args(column))
+	}
 	cb, _, _, err := parseRelationArgs(args)
 	if err != nil {
 		return r.withError(err)
@@ -318,6 +338,9 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 			return r.withError(err)
 		}
 	} else {
+		if fn == "" {
+			inner.Limit(1)
+		}
 		var subErr error
 		subSQL, subBindings, subErr = eff.query.CreateSub(inner)
 		if subErr != nil {
@@ -634,16 +657,18 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 }
 
 func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor, callback contractsorm.RelationCallback, parentFrom, parentQualifier, leafOperator string, leafCount int, selectExprFn func(selfAlias string) string) (*querybuilder.Builder, string, error) {
-	builder := r.subqueryBuilder(desc.RelatedTable)
+	subR := r.subqueryContext(desc.RelatedModel)
+	throughR := subR
+	if desc.ThroughModel != nil {
+		throughR = subR.subqueryContext(desc.ThroughModel)
+	}
+	builder := subR.subqueryBuilder(desc.RelatedTable)
 
 	// A relation reading the parent's own table aliases the inner copy of the table, so the
-	// correlation does not bind the subquery's table to itself. HasOneOrMany and BelongsToMany
-	// branch on `$query->from == $parentQuery->from` and take the alias from
-	// Relation::$selfJoinCount; the outer references keep the plain table name. Through relations
-	// keep Laravel's through-specific self handling, which is not ported, so they never alias.
+	// correlation does not bind the subquery's table to itself.
 	selfAlias := ""
 	relatedQualifier := desc.RelatedTable
-	if existenceLevelAliases(desc.Kind) && (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom {
+	if existenceLevelAliases(desc.Kind) && (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom && subR.dbConfig.Connection == r.dbConfig.Connection && subR.dbConfig.Prefix == r.dbConfig.Prefix {
 		selfAlias = nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(desc.RelatedTable, selfAlias)
@@ -671,83 +696,60 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 	switch desc.Kind {
 	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany:
 		for _, ref := range desc.References {
-			builder.WhereRaw(r.ident(parentQualifier, ref.PrimaryColumn)+" = "+r.ident(relatedQualifier, ref.ForeignColumn), nil, core.BooleanAnd)
+			builder.WhereRaw(r.ident(parentQualifier, ref.PrimaryColumn)+" = "+subR.ident(relatedQualifier, ref.ForeignColumn), nil, core.BooleanAnd)
 		}
 		if desc.Kind == relKindMorphOne || desc.Kind == relKindMorphMany {
-			builder.WhereRaw(r.ident(relatedQualifier, desc.MorphTypeColumn)+" = ?", []any{desc.MorphValue}, core.BooleanAnd)
+			builder.WhereRaw(subR.ident(relatedQualifier, desc.MorphTypeColumn)+" = ?", []any{desc.MorphValue}, core.BooleanAnd)
 		}
 	case relKindBelongsTo:
-		// BelongsTo writes the parent's foreign key first ("parent"."foo_id" = "close"."id"); the
-		// self form flips to the aliased owner key first, the order
-		// BelongsTo::getRelationExistenceQueryForSelfRelation pins.
 		for _, ref := range desc.References {
 			if selfAlias != "" {
-				builder.WhereRaw(r.ident(relatedQualifier, ref.PrimaryColumn)+" = "+r.ident(parentQualifier, ref.ForeignColumn), nil, core.BooleanAnd)
+				builder.WhereRaw(subR.ident(relatedQualifier, ref.PrimaryColumn)+" = "+r.ident(parentQualifier, ref.ForeignColumn), nil, core.BooleanAnd)
 			} else {
-				builder.WhereRaw(r.ident(parentQualifier, ref.ForeignColumn)+" = "+r.ident(relatedQualifier, ref.PrimaryColumn), nil, core.BooleanAnd)
+				builder.WhereRaw(r.ident(parentQualifier, ref.ForeignColumn)+" = "+subR.ident(relatedQualifier, ref.PrimaryColumn), nil, core.BooleanAnd)
 			}
 		}
 	case relKindMany2Many, relKindMorphToMany:
-		// The join reads the related table first, the operand order the oracle emits for the
-		// relation existence join (`on "far"."id" = "user_role"."related_id"`).
-		builder.JoinRaw(r.tableRef(desc.PivotTable)+" on "+
-			r.ident(relatedQualifier, desc.PivotRelatedRef.PrimaryColumn)+" = "+
-			r.ident(desc.PivotTable, desc.PivotRelatedRef.ForeignColumn), nil, "inner")
+		builder.JoinRaw(subR.tableRef(desc.PivotTable)+" on "+
+			subR.ident(relatedQualifier, desc.PivotRelatedRef.PrimaryColumn)+" = "+
+			subR.ident(desc.PivotTable, desc.PivotRelatedRef.ForeignColumn), nil, "inner")
 		builder.WhereRaw(r.ident(parentQualifier, desc.PivotParentRef.PrimaryColumn)+" = "+
-			r.ident(desc.PivotTable, desc.PivotParentRef.ForeignColumn), nil, core.BooleanAnd)
+			subR.ident(desc.PivotTable, desc.PivotParentRef.ForeignColumn), nil, core.BooleanAnd)
 		if desc.Kind == relKindMorphToMany {
-			builder.WhereRaw(r.ident(desc.PivotTable, desc.MorphTypeColumn)+" = ?", []any{desc.MorphValue}, core.BooleanAnd)
+			builder.WhereRaw(subR.ident(desc.PivotTable, desc.MorphTypeColumn)+" = ?", []any{desc.MorphValue}, core.BooleanAnd)
 		}
 	case relKindHasOneThrough, relKindHasManyThrough:
-		// Mirrors HasOneOrManyThrough::getRelationExistenceQuery:
-		// - When RelatedTable == parentFrom (getRelationExistenceQueryForSelfRelation), RelatedTable
-		//   is already aliased as selfAlias and ThroughTable joins unaliased.
-		// - When RelatedTable != parentFrom && ThroughTable == parentFrom
-		//   (getRelationExistenceQueryForThroughSelfRelation), ThroughTable is aliased via
-		//   nextSelfJoinAlias() so its join, correlation, and soft-delete predicate do not collide
-		//   with the outer parent table.
-		joinTarget := r.tableRef(desc.ThroughTable)
-		if selfAlias == "" && (desc.ParentTable != "" || parentFrom != "") && desc.ThroughTable != "" && desc.ThroughTable == parentFrom {
+		joinTarget := throughR.tableRef(desc.ThroughTable)
+		if selfAlias == "" && (desc.ParentTable != "" || parentFrom != "") && desc.ThroughTable != "" && desc.ThroughTable == parentFrom && throughR.dbConfig.Connection == r.dbConfig.Connection && throughR.dbConfig.Prefix == r.dbConfig.Prefix {
 			throughAlias := nextSelfJoinAlias()
 			throughQualifier = throughAlias
-			joinTarget = r.tableRef(desc.ThroughTable + " as " + throughAlias)
+			joinTarget = throughR.tableRef(desc.ThroughTable + " as " + throughAlias)
 		}
 		builder.JoinRaw(joinTarget+" on "+
-			r.ident(throughQualifier, desc.SecondLocalKey)+" = "+
-			r.ident(relatedQualifier, desc.SecondKey), nil, "inner")
+			throughR.ident(throughQualifier, desc.SecondLocalKey)+" = "+
+			subR.ident(relatedQualifier, desc.SecondKey), nil, "inner")
 		builder.WhereRaw(r.ident(parentQualifier, desc.LocalKey)+" = "+
-			r.ident(throughQualifier, desc.FirstKey), nil, core.BooleanAnd)
+			throughR.ident(throughQualifier, desc.FirstKey), nil, core.BooleanAnd)
 	default:
 		return nil, "", errors.OrmRelationUnsupported.Args(desc.Name, desc.ParentTable, fmt.Sprintf("kind=%d", desc.Kind))
 	}
 
-	// The relation's default scope contributes its one-of-many JOIN at join position and its where
-	// clauses after the caller's closure: Laravel merges the join inside getRelationExistenceQuery
-	// but mergeConstraintsFrom appends the relation's own wheres after callScope has run the
-	// closure, so the closure's clauses bind first.
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier, throughQualifier)
+	relationScoped, joinSQL, joinArgs, err := subR.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier, throughQualifier)
 	if err != nil {
 		return nil, "", err
 	}
 	if joinSQL != "" {
 		builder.JoinRaw(joinSQL, joinArgs, "inner")
 	}
-	// The caller's closure binds at the leaf, the way hasNested hands it to the final has() call; an
-	// intermediate level of a chained relation contributes the nested relation's clause instead.
-	// Both sit in the callScope position Laravel gives them: hasNested runs the chain through the
-	// closure callScope applies before addHasWhere merges the relation constraints and before
-	// toBase applies the related model's scopes, so the nested clause leads the intermediate
-	// model's own wheres, its global scopes and its soft-delete predicate. Like the closure, the
-	// caller's operator/count ride down to the final segment: hasNested builds every earlier
-	// segment as a plain whereHas, so only the leaf clause carries the count comparison.
+
 	var callbackScoped *OrmBuilder
 	if desc.Nested == nil {
-		callbackScoped, err = r.applyRelationScope(builder, callback, relatedQualifier, desc.RelatedModel, selfAlias, seedSelect)
+		callbackScoped, err = subR.applyRelationScope(builder, callback, relatedQualifier, desc.RelatedModel, selfAlias, seedSelect)
 		if err != nil {
 			return nil, "", err
 		}
 	} else {
-		nested, _, err := r.compileExistenceSubqueryIn(desc.Nested, callback, fromString, relatedQualifier, leafOperator, leafCount)
+		nested, _, err := subR.compileExistenceSubqueryIn(desc.Nested, callback, fromString, relatedQualifier, leafOperator, leafCount)
 		if err != nil {
 			return nil, "", err
 		}
@@ -765,35 +767,23 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 		appendWhereClauses(builder, relationScoped.query)
 	}
 
-	// The scopes and removals the relation's default query and the caller's closure recorded land
-	// on one subquery layer so OnQuery mounts, callback mounts, and removals compose identically to
-	// top-level builders.
 	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
 
-	// Built-in SoftDeletingScope runs first (unless removed or replaced by a mount under the same
-	// name), then each builder-local scope mounted on this subquery layer, then the through
-	// soft-delete predicate.
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
-		r.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
+		subR.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
 	}
-	builder, removals, err = r.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
+	builder, removals, err = subR.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
 	if err != nil {
 		return nil, "", err
 	}
 
-	// A soft-deletable through model filters the through table inside the existence body too, after
-	// the related predicate - performJoin adds its named scope to the existence subquery (oracle,
-	// /tmp/r10/through_softdelete_probe.php N12/N13). A no-op for every non-through kind.
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletableHasManyThrough) {
-		r.applySubqueryThroughSoftDelete(builder, throughQualifier, desc.ThroughModel, removals)
+		throughR.applySubqueryThroughSoftDelete(builder, throughQualifier, desc.ThroughModel, removals)
 	}
 
-	// addHasWhere merges the relation query's own constraints - the wherePivot scopes - into the
-	// existence query after the caller's closure ran, so the pivot filter binds last, after a
-	// nested level's exists. Only pivot-scoped relations carry the callback.
 	if desc.OnPivotQuery != nil {
-		scoped := r.fresh()
-		if returned, ok := applyOnPivotQueryToQuery(r.queryGrammar, scoped, desc).(*OrmBuilder); ok && returned != nil {
+		scoped := subR.fresh()
+		if returned, ok := applyOnPivotQueryToQuery(subR.queryGrammar, scoped, desc).(*OrmBuilder); ok && returned != nil {
 			scoped = returned
 		}
 		if err := scoped.err(); err != nil {
@@ -802,8 +792,6 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 		appendWhereClauses(builder, scoped.query)
 	}
 
-	// The body selects `*`, the shape Relation::getRelationExistenceQuery's `$columns = ['*']`
-	// default renders; the aggregate paths overwrite the select with their own expression.
 	return builder, selfAlias, nil
 }
 
@@ -828,10 +816,11 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 }
 
 func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, morphValue string, callback contractsorm.RelationCallback, countSelect bool, parentFrom, parentQualifier string) (*querybuilder.Builder, error) {
-	builder := r.subqueryBuilder(desc.RelatedTable)
+	subR := r.subqueryContext(desc.RelatedModel)
+	builder := subR.subqueryBuilder(desc.RelatedTable)
 	selfAlias := ""
 	relatedQualifier := desc.RelatedTable
-	if (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom {
+	if (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom && subR.dbConfig.Connection == r.dbConfig.Connection && subR.dbConfig.Prefix == r.dbConfig.Prefix {
 		selfAlias = nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(desc.RelatedTable, selfAlias)
@@ -843,10 +832,10 @@ func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, m
 		setSubquerySelect(builder, "count(*)")
 	}
 	for _, ref := range desc.References {
-		builder.WhereRaw(r.ident(parentQualifier, ref.PrimaryColumn)+" = "+r.ident(relatedQualifier, ref.ForeignColumn), nil, core.BooleanAnd)
+		builder.WhereRaw(r.ident(parentQualifier, ref.PrimaryColumn)+" = "+subR.ident(relatedQualifier, ref.ForeignColumn), nil, core.BooleanAnd)
 	}
-	builder.WhereRaw(r.ident(relatedQualifier, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier)
+	builder.WhereRaw(subR.ident(relatedQualifier, desc.MorphTypeColumn)+" = ?", []any{morphValue}, core.BooleanAnd)
+	relationScoped, joinSQL, joinArgs, err := subR.relationScopeQuery(desc, relatedQualifier, desc.RelatedModel, selfAlias, parentQualifier)
 	if err != nil {
 		return nil, err
 	}
@@ -857,7 +846,7 @@ func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, m
 	if countSelect {
 		seedSelect = "count(*)"
 	}
-	callbackScoped, err := r.applyRelationScope(builder, callback, relatedQualifier, desc.RelatedModel, selfAlias, seedSelect)
+	callbackScoped, err := subR.applyRelationScope(builder, callback, relatedQualifier, desc.RelatedModel, selfAlias, seedSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -866,9 +855,9 @@ func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, m
 	}
 	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
-		r.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
+		subR.applySubquerySoftDelete(builder, relatedQualifier, desc.RelatedModel, removals)
 	}
-	builder, _, err = r.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
+	builder, _, err = subR.applySubqueryMountedScopes(builder, relatedQualifier, desc.RelatedModel, selfAlias, mountedScopes, removals)
 	if err != nil {
 		return nil, err
 	}
@@ -895,9 +884,10 @@ func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, column a
 		}
 	}
 
+	subR := r.subqueryContext(desc.RelatedModel)
 	var selectExpr string
 	inner, _, err := r.compileExistenceSubqueryWithSelect(desc, cb, parentFrom, parentQualifier, ">=", 1, func(selfAlias string) string {
-		selectExpr = r.aggregateSelectExpression(desc, column, fn, selfAlias)
+		selectExpr = subR.aggregateSelectExpression(desc, column, fn, selfAlias)
 		return selectExpr
 	})
 	if err != nil {
@@ -950,7 +940,7 @@ func (r *OrmBuilder) aggregateSelectExpression(desc *relationDescriptor, column 
 		}
 	}
 
-	if fn == "exists" {
+	if fn == "exists" || fn == "" {
 		return aggregateColumn
 	}
 	return fmt.Sprintf("%s(%s)", fn, aggregateColumn)
@@ -1654,10 +1644,11 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 		ownerKey = primaryKeyColumnOrDefault(relatedModel, "id")
 	}
 
-	builder := r.subqueryBuilder(relatedTable)
+	subR := r.subqueryContext(relatedModel)
+	builder := subR.subqueryBuilder(relatedTable)
 	selfAlias := ""
 	relatedQualifier := relatedTable
-	if (desc.ParentTable != "" || parentFrom != "") && relatedTable != "" && relatedTable == parentFrom {
+	if (desc.ParentTable != "" || parentFrom != "") && relatedTable != "" && relatedTable == parentFrom && subR.dbConfig.Connection == r.dbConfig.Connection && subR.dbConfig.Prefix == r.dbConfig.Prefix {
 		selfAlias = nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(relatedTable, selfAlias)
@@ -1669,12 +1660,12 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 		setSubquerySelect(builder, "count(*)")
 	}
 	if selfAlias != "" {
-		builder.WhereRaw(r.ident(relatedQualifier, ownerKey)+" = "+r.ident(parentQualifier, desc.MorphIDColumn), nil, core.BooleanAnd)
+		builder.WhereRaw(subR.ident(relatedQualifier, ownerKey)+" = "+r.ident(parentQualifier, desc.MorphIDColumn), nil, core.BooleanAnd)
 	} else {
-		builder.WhereRaw(r.ident(parentQualifier, desc.MorphIDColumn)+" = "+r.ident(relatedQualifier, ownerKey), nil, core.BooleanAnd)
+		builder.WhereRaw(r.ident(parentQualifier, desc.MorphIDColumn)+" = "+subR.ident(relatedQualifier, ownerKey), nil, core.BooleanAnd)
 	}
 
-	relationScoped, joinSQL, joinArgs, err := r.relationScopeQuery(desc, relatedQualifier, relatedModel, selfAlias, parentQualifier)
+	relationScoped, joinSQL, joinArgs, err := subR.relationScopeQuery(desc, relatedQualifier, relatedModel, selfAlias, parentQualifier)
 	if err != nil {
 		return nil, err
 	}
@@ -1685,7 +1676,7 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	if countSelect {
 		seedSelect = "count(*)"
 	}
-	callbackScoped, err := r.applyRelationScope(builder, callback, relatedQualifier, relatedModel, selfAlias, seedSelect)
+	callbackScoped, err := subR.applyRelationScope(builder, callback, relatedQualifier, relatedModel, selfAlias, seedSelect)
 	if err != nil {
 		return nil, err
 	}
@@ -1694,9 +1685,9 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	}
 	mountedScopes, removals := mergeSubqueryScopes(relationScoped, callbackScoped)
 	if !mountsScopeName(mountedScopes, contractsorm.SoftDeletingScope) {
-		r.applySubquerySoftDelete(builder, relatedQualifier, relatedModel, removals)
+		subR.applySubquerySoftDelete(builder, relatedQualifier, relatedModel, removals)
 	}
-	builder, _, err = r.applySubqueryMountedScopes(builder, relatedQualifier, relatedModel, selfAlias, mountedScopes, removals)
+	builder, _, err = subR.applySubqueryMountedScopes(builder, relatedQualifier, relatedModel, selfAlias, mountedScopes, removals)
 	if err != nil {
 		return nil, err
 	}
@@ -1941,6 +1932,73 @@ func (r *OrmBuilder) applySubqueryMountedScopes(builder *querybuilder.Builder, t
 	}
 
 	return subQuery.query, updatedRemovals, nil
+}
+
+// subqueryContext returns an OrmBuilder carrying relatedModel's declared connection grammar and
+// table prefix when relatedModel targets a different connection in r.config, falling back to a
+// config-derived grammar clone when no live driver pool is open (for example during in-Transaction
+// or compile-only unit tests).
+func (r *OrmBuilder) subqueryContext(relatedModel any) *OrmBuilder {
+	if r == nil || relatedModel == nil {
+		return r
+	}
+	conn := declaredConnectionName(relatedModel)
+	if conn == "" || conn == r.dbConfig.Connection || r.config == nil {
+		return r
+	}
+	if !r.InTransaction() {
+		if rel, ok := r.relatedQuery(relatedModel).(*OrmBuilder); ok && rel != nil && rel.err() == nil && rel.dbConfig.Connection == conn {
+			return rel
+		}
+	}
+	if r.queries != nil {
+		if cached, ok := r.queries[conn]; ok && cached != nil && cached.queryGrammar != nil {
+			shallow := *r
+			shallow.dbConfig = cached.dbConfig
+			shallow.components = cached.components
+			shallow.queryGrammar = cached.queryGrammar
+
+			return &shallow
+		}
+	}
+	prefix := r.config.GetString("database.connections." + conn + ".prefix")
+	driverName := r.config.GetString("database.connections." + conn + ".driver")
+	if driverName == "" {
+		driverName = r.dbConfig.Driver
+	}
+	if prefix == r.dbConfig.Prefix && driverName == r.dbConfig.Driver {
+		return r
+	}
+	var dialect contractsdriver.Dialect
+	if driverName == r.dbConfig.Driver {
+		dialect = r.components.Dialect
+	}
+	components, err := databasedriver.ResolveQueryComponents(dialect, contractsdriver.GrammarOptions{
+		Driver: driverName,
+		Prefix: prefix,
+	})
+	if err != nil || components.Grammar == nil {
+		grammar, _ := querybuilder.NewGrammar(driverName, prefix)
+		if grammar == nil {
+			return r
+		}
+		components = databasedriver.QueryComponents{
+			Grammar:   grammar,
+			Processor: querybuilder.NewProcessor(driverName),
+			Options: contractsdriver.GrammarOptions{
+				Driver: driverName,
+				Prefix: prefix,
+			},
+		}
+	}
+	shallow := *r
+	shallow.dbConfig.Connection = conn
+	shallow.dbConfig.Driver = driverName
+	shallow.dbConfig.Prefix = prefix
+	shallow.components = components
+	shallow.queryGrammar = components.Grammar
+
+	return &shallow
 }
 
 // subqueryBuilder starts a framework builder for a correlated subquery over table.
@@ -2253,7 +2311,7 @@ func shouldUseExists(op string, count int) bool {
 
 func validAggregateFn(fn string) bool {
 	switch fn {
-	case "count", "max", "min", "sum", "avg", "exists":
+	case "", "count", "max", "min", "sum", "avg", "exists":
 		return true
 	}
 	return false

@@ -7,7 +7,7 @@ import (
 
 // aliasOf returns the alias of a "table as alias" source, or the table itself.
 func aliasOf(from any) string {
-	value := core.AsString(from)
+	value := core.GetValueString(from)
 	if index := strings.LastIndex(strings.ToLower(value), " as "); index >= 0 {
 		return strings.TrimSpace(value[index+4:])
 	}

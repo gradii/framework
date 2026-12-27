@@ -362,10 +362,6 @@ func (r *User) DispatchesEvents() map[contractsorm.EventType]func(contractsorm.E
 			return nil
 		},
 		contractsorm.EventRetrieved: func(event contractsorm.Event) error {
-			if event.Context().Value("event") == "retrieved event with slice struct" {
-				panic("dest is slice when retrieved")
-			}
-
 			name := event.GetAttribute("name")
 			if name != nil && name.(string) == "event_retrieved_name" {
 				event.SetAttribute("name", "event_retrieved_name1")

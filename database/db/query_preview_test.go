@@ -7,7 +7,9 @@ import (
 	"github.com/gradii/framework/contracts/database/db"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/errors"
+	mockslogger "github.com/gradii/framework/mocks/database/logger"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,11 +42,13 @@ func TestPublicQueryOptionalArguments(t *testing.T) {
 }
 
 // TestPreviewReportsUnsupportedUpdateFrom pins that updateFrom, which only PostgreSQL implements,
-// surfaces as a builder error instead of SQL.
+// surfaces as a builder error instead of SQL without poisoning the receiver query.
 func TestPreviewReportsUnsupportedUpdateFrom(t *testing.T) {
-	query := previewQuery()
+	mockLog := mockslogger.NewLogger(t)
+	mockLog.EXPECT().Errorf(mock.Anything, errors.DatabaseFailedToGetSql.Args(errors.QueryUpdateFromNotSupported).Error()).Once()
+	query := newDialectTestQuery(context.Background(), nil, nil, querybuilder.NewBaseGrammar(""), "", mockLog, "users", nil)
 	assert.Empty(t, query.ToSql().UpdateFrom(map[string]any{"name": "Alice"}))
-	require.ErrorIs(t, query.builder.Error(), errors.QueryUpdateFromNotSupported)
+	require.NoError(t, query.builder.Error())
 }
 
 func TestPluckPreviewConsumesCallbackAndRestoresColumns(t *testing.T) {

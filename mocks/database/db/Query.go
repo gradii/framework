@@ -7132,6 +7132,55 @@ func (_c *Query_OrWhereNull_Call) RunAndReturn(run func(string) db.Query) *Query
 	return _c
 }
 
+// OrWhereNullSafeEquals provides a mock function with given fields: column, value
+func (_m *Query) OrWhereNullSafeEquals(column interface{}, value interface{}) db.Query {
+	ret := _m.Called(column, value)
+
+	if len(ret) == 0 {
+		panic("no return value specified for OrWhereNullSafeEquals")
+	}
+
+	var r0 db.Query
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) db.Query); ok {
+		r0 = rf(column, value)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(db.Query)
+		}
+	}
+
+	return r0
+}
+
+// Query_OrWhereNullSafeEquals_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'OrWhereNullSafeEquals'
+type Query_OrWhereNullSafeEquals_Call struct {
+	*mock.Call
+}
+
+// OrWhereNullSafeEquals is a helper method to define mock.On call
+//   - column interface{}
+//   - value interface{}
+func (_e *Query_Expecter) OrWhereNullSafeEquals(column interface{}, value interface{}) *Query_OrWhereNullSafeEquals_Call {
+	return &Query_OrWhereNullSafeEquals_Call{Call: _e.mock.On("OrWhereNullSafeEquals", column, value)}
+}
+
+func (_c *Query_OrWhereNullSafeEquals_Call) Run(run func(column interface{}, value interface{})) *Query_OrWhereNullSafeEquals_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}), args[1].(interface{}))
+	})
+	return _c
+}
+
+func (_c *Query_OrWhereNullSafeEquals_Call) Return(_a0 db.Query) *Query_OrWhereNullSafeEquals_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *Query_OrWhereNullSafeEquals_Call) RunAndReturn(run func(interface{}, interface{}) db.Query) *Query_OrWhereNullSafeEquals_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // OrWherePast provides a mock function with given fields: columns
 func (_m *Query) OrWherePast(columns ...string) db.Query {
 	_va := make([]interface{}, len(columns))
@@ -11717,6 +11766,55 @@ func (_c *Query_WhereNull_Call) Return(_a0 db.Query) *Query_WhereNull_Call {
 }
 
 func (_c *Query_WhereNull_Call) RunAndReturn(run func(string) db.Query) *Query_WhereNull_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WhereNullSafeEquals provides a mock function with given fields: column, value
+func (_m *Query) WhereNullSafeEquals(column interface{}, value interface{}) db.Query {
+	ret := _m.Called(column, value)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WhereNullSafeEquals")
+	}
+
+	var r0 db.Query
+	if rf, ok := ret.Get(0).(func(interface{}, interface{}) db.Query); ok {
+		r0 = rf(column, value)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(db.Query)
+		}
+	}
+
+	return r0
+}
+
+// Query_WhereNullSafeEquals_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WhereNullSafeEquals'
+type Query_WhereNullSafeEquals_Call struct {
+	*mock.Call
+}
+
+// WhereNullSafeEquals is a helper method to define mock.On call
+//   - column interface{}
+//   - value interface{}
+func (_e *Query_Expecter) WhereNullSafeEquals(column interface{}, value interface{}) *Query_WhereNullSafeEquals_Call {
+	return &Query_WhereNullSafeEquals_Call{Call: _e.mock.On("WhereNullSafeEquals", column, value)}
+}
+
+func (_c *Query_WhereNullSafeEquals_Call) Run(run func(column interface{}, value interface{})) *Query_WhereNullSafeEquals_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(interface{}), args[1].(interface{}))
+	})
+	return _c
+}
+
+func (_c *Query_WhereNullSafeEquals_Call) Return(_a0 db.Query) *Query_WhereNullSafeEquals_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *Query_WhereNullSafeEquals_Call) RunAndReturn(run func(interface{}, interface{}) db.Query) *Query_WhereNullSafeEquals_Call {
 	_c.Call.Return(run)
 	return _c
 }

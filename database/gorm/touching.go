@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"time"
 
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
 	"github.com/gradii/framework/database/gorm/relations"
-	databaseorm "github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/database/orm/morphmap"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
@@ -209,7 +209,11 @@ func isNullValue(value any) bool {
 // resolves to — Relation::touch()'s rawUpdate: an unscoped UPDATE of the related table matched
 // by the relation's key pair, with no model events and no further propagation.
 func (r *OrmBuilder) touchRelationRows(model any, desc *relationDescriptor) error {
-	if databaseorm.IsIgnoringTouch(desc.RelatedModel) {
+	if desc.Kind == relKindMany2Many || desc.Kind == relKindMorphToMany {
+		return r.TouchMany2ManyRelated(model, desc.Name)
+	}
+
+	if r.IsIgnoringTouch(desc.RelatedModel) {
 		return nil
 	}
 
@@ -218,12 +222,9 @@ func (r *OrmBuilder) touchRelationRows(model any, desc *relationDescriptor) erro
 		return nil
 	}
 
-	updatedAt, err := touchedUpdatedAtColumn(desc.RelatedModel)
-	if err != nil {
+	updatedAt, stamp, hasUpdatedAt, err := touchedUpdatedAtStamp(desc.RelatedModel, carbon.Now().StdTime())
+	if err != nil || !hasUpdatedAt || updatedAt == "" {
 		return err
-	}
-	if updatedAt == "" {
-		return nil
 	}
 
 	value, err := readParentColumn(r, model, parentColumn)
@@ -236,7 +237,7 @@ func (r *OrmBuilder) touchRelationRows(model any, desc *relationDescriptor) erro
 		return err
 	}
 
-	_, err = update.Update(map[string]any{updatedAt: carbon.Now().StdTime()})
+	_, err = update.Update(map[string]any{updatedAt: stamp})
 
 	return err
 }
@@ -266,11 +267,17 @@ func (r *OrmBuilder) touchRelationUpdate(desc *relationDescriptor, relatedColumn
 		return nil, errors.OrmRelationUnsupported.Args("", desc.RelatedTable, "touch update is not an OrmBuilder")
 	}
 
-	// HasOneOrMany::addConstraints guards the foreign key with whereNotNull, and Relation::touch's
-	// rawUpdate carries the constraint along; a BelongsTo's qualified owner key has no such guard.
-	if desc.Kind == relKindHasOne || desc.Kind == relKindHasMany {
+	// HasOneOrMany::addConstraints guards the foreign key with whereNotNull, and MorphOneOrMany
+	// additionally pins the morph type column; Relation::touch's rawUpdate carries those constraints
+	// along, while a BelongsTo's qualified owner key has no such guard.
+	if desc.Kind == relKindHasOne || desc.Kind == relKindHasMany || desc.Kind == relKindMorphOne || desc.Kind == relKindMorphMany {
 		if notNull, ok := where.WhereNotNull(column).(*OrmBuilder); ok {
 			where = notNull
+		}
+		if (desc.Kind == relKindMorphOne || desc.Kind == relKindMorphMany) && desc.MorphTypeColumn != "" {
+			if morphWhere, ok := where.Where(desc.RelatedTable+"."+desc.MorphTypeColumn, desc.MorphValue).(*OrmBuilder); ok {
+				where = morphWhere
+			}
 		}
 	}
 
@@ -320,7 +327,7 @@ func (r *OrmBuilder) touchOwnersOfLoadedRelation(model any, name string, desc *r
 	}
 
 	// A single-result owner's lazy load is getResults() -> first(), so it carries Laravel's limit 1.
-	if desc.Kind == relKindBelongsTo || desc.Kind == relKindHasOne {
+	if desc.Kind == relKindBelongsTo || desc.Kind == relKindHasOne || desc.Kind == relKindMorphOne {
 		loaded = loaded.Limit(1).(*OrmBuilder)
 	}
 
@@ -360,7 +367,7 @@ func (r *OrmBuilder) walkTouchedOwners(owners []reflect.Value, desc *relationDes
 		ownerModel := owner.Interface()
 
 		// `if ($this->$relation instanceof self) { $this->$relation->fireModelEvent('saved', false); ... }`
-		if desc.Kind == relKindBelongsTo || desc.Kind == relKindHasOne {
+		if desc.Kind == relKindBelongsTo || desc.Kind == relKindHasOne || desc.Kind == relKindMorphOne {
 			if _, err := r.event(contractsorm.EventSaved, ownerModel, ownerModel); err != nil {
 				return err
 			}
@@ -387,7 +394,7 @@ func loadedRelationOwners(parent reflect.Value, name string, desc *relationDescr
 	}
 
 	switch desc.Kind {
-	case relKindBelongsTo, relKindHasOne, relKindMorphTo:
+	case relKindBelongsTo, relKindHasOne, relKindMorphTo, relKindMorphOne:
 		if field.Kind() == reflect.Interface {
 			field = field.Elem()
 		}
@@ -396,7 +403,7 @@ func loadedRelationOwners(parent reflect.Value, name string, desc *relationDescr
 		}
 
 		return []reflect.Value{field}, true
-	case relKindHasMany:
+	case relKindHasMany, relKindMorphMany, relKindMany2Many, relKindMorphToMany:
 		if field.Kind() != reflect.Slice {
 			return nil, false
 		}
@@ -439,6 +446,16 @@ func touchedRelationNames(relations map[string]contractsorm.Relation) []string {
 			touches = typed.Touches
 		case contractsorm.HasMany:
 			touches = typed.Touches
+		case contractsorm.MorphOne:
+			touches = typed.Touches
+		case contractsorm.MorphMany:
+			touches = typed.Touches
+		case contractsorm.Many2Many:
+			touches = typed.TouchesRelated
+		case contractsorm.MorphToMany:
+			touches = typed.TouchesRelated
+		case contractsorm.MorphedByMany:
+			touches = typed.TouchesRelated
 		}
 
 		if touches {
@@ -452,9 +469,7 @@ func touchedRelationNames(relations map[string]contractsorm.Relation) []string {
 }
 
 // touchColumns names the columns a touch matches on: the column on the related table holding the
-// match value, and the column on the parent table the value is read from. The descriptor's single
-// reference pair points related -> parent for BelongsTo (the parent carries the foreign key) and
-// parent -> related for HasOne / HasMany (the related carries it).
+// match value, and the column on the parent table the value is read from.
 func touchColumns(desc *relationDescriptor) (relatedColumn string, parentColumn string, ok bool) {
 	if len(desc.References) == 0 {
 		return "", "", false
@@ -464,7 +479,7 @@ func touchColumns(desc *relationDescriptor) (relatedColumn string, parentColumn 
 	switch desc.Kind {
 	case relKindBelongsTo:
 		return ref.PrimaryColumn, ref.ForeignColumn, true
-	case relKindHasOne, relKindHasMany:
+	case relKindHasOne, relKindHasMany, relKindMorphOne, relKindMorphMany:
 		return ref.ForeignColumn, ref.PrimaryColumn, true
 	}
 
@@ -475,22 +490,40 @@ func touchColumns(desc *relationDescriptor) (relatedColumn string, parentColumn 
 // for Eloquent's getUpdatedAtColumn(): the automatic updated-at field's column, or the column
 // named updated_at. Empty when the model declares neither.
 func touchedUpdatedAtColumn(related any) (string, error) {
+	col, _, _, err := touchedUpdatedAtStamp(related, time.Time{})
+	return col, err
+}
+
+func touchedUpdatedAtStamp(related any, now time.Time) (string, any, bool, error) {
 	schema, err := parseSchema(related)
 	if err != nil {
-		return "", err
+		return "", nil, false, err
 	}
 
+	var target *schemaField
 	for _, field := range schema.Fields {
 		if field.AutoUpdateTime != 0 {
-			return field.DBName, nil
+			target = field
+			break
 		}
 	}
-
-	if field, ok := schema.FieldsByDBName["updated_at"]; ok {
-		return field.DBName, nil
+	if target == nil {
+		if field, ok := schema.FieldsByDBName["updated_at"]; ok {
+			target = field
+		}
+	}
+	if target == nil {
+		return "", nil, false, nil
+	}
+	if now.IsZero() {
+		return target.DBName, nil, true, nil
+	}
+	stamp, err := target.timestampValue(now)
+	if err != nil {
+		return target.DBName, now, true, nil
 	}
 
-	return "", nil
+	return target.DBName, stamp, true, nil
 }
 
 // touchIdentity names a model in the walk's visited set: its class plus its key. Eloquent's

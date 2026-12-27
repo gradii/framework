@@ -24,6 +24,7 @@ func (j *joinClause) on(first any, args []string, boolean string) db.JoinClause 
 			child := q.withBuilder(b)
 			callback(&joinClause{query: child})
 			if child.err != nil {
+				q.err = child.err
 				b.SetError(child.err)
 			}
 			return b
@@ -78,22 +79,22 @@ func (j *joinClause) OrWhereRaw(sql string, bindings []any) db.JoinClause {
 	return j
 }
 
-func (j *joinClause) WhereIn(column string, values []any) db.JoinClause {
+func (j *joinClause) WhereIn(column string, values any) db.JoinClause {
 	j.query.WhereIn(column, values)
 	return j
 }
 
-func (j *joinClause) OrWhereIn(column string, values []any) db.JoinClause {
+func (j *joinClause) OrWhereIn(column string, values any) db.JoinClause {
 	j.query.OrWhereIn(column, values)
 	return j
 }
 
-func (j *joinClause) WhereNotIn(column string, values []any) db.JoinClause {
+func (j *joinClause) WhereNotIn(column string, values any) db.JoinClause {
 	j.query.WhereNotIn(column, values)
 	return j
 }
 
-func (j *joinClause) OrWhereNotIn(column string, values []any) db.JoinClause {
+func (j *joinClause) OrWhereNotIn(column string, values any) db.JoinClause {
 	j.query.OrWhereNotIn(column, values)
 	return j
 }
@@ -235,6 +236,21 @@ func (j *joinClause) WhereFullText(columns []string, value string, options ...st
 
 func (j *joinClause) OrWhereFullText(columns []string, value string, options ...string) db.JoinClause {
 	j.query.OrWhereFullText(columns, value, options...)
+	return j
+}
+
+func (j *joinClause) WhereAll(columns []string, args ...any) db.JoinClause {
+	j.query.WhereAll(columns, args...)
+	return j
+}
+
+func (j *joinClause) WhereAny(columns []string, args ...any) db.JoinClause {
+	j.query.WhereAny(columns, args...)
+	return j
+}
+
+func (j *joinClause) WhereNone(columns []string, args ...any) db.JoinClause {
+	j.query.WhereNone(columns, args...)
 	return j
 }
 
@@ -393,6 +409,11 @@ func (j *joinClause) OrWhereToday(columns ...string) db.JoinClause {
 	return j
 }
 
+func (j *joinClause) WhereExists(query any) db.JoinClause {
+	j.query.WhereExists(query)
+	return j
+}
+
 func (j *joinClause) OrWhereExists(query any) db.JoinClause {
 	j.query.OrWhereExists(query)
 	return j
@@ -414,6 +435,7 @@ func (r *Query) joinCondition(first any, args []any) (any, any, any) {
 			child := r.withBuilder(b)
 			callback(&joinClause{query: child})
 			if child.err != nil {
+				r.err = child.err
 				b.SetError(child.err)
 			}
 			return b

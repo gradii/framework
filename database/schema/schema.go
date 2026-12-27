@@ -578,7 +578,10 @@ func (r *Schema) Prune() error {
 }
 
 func (r *Schema) Register(migrations []contractsschema.Migration) {
-	existingSignatures := make(map[string]bool)
+	existingSignatures := make(map[string]bool, len(r.migrations)+len(migrations))
+	for _, existing := range r.migrations {
+		existingSignatures[existing.Signature()] = true
+	}
 
 	for _, migration := range migrations {
 		signature := migration.Signature()

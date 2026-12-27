@@ -5,11 +5,86 @@ import (
 	"database/sql"
 	stderrors "errors"
 	"reflect"
+	"slices"
 
 	"github.com/gradii/framework/contracts/database"
 	"github.com/gradii/framework/contracts/database/db"
 	"github.com/gradii/framework/errors"
 )
+
+type touchScopedEngine struct {
+	Engine
+	ignoreAll    bool
+	ignoredItems []any
+}
+
+func (e *touchScopedEngine) apply(q EngineQuery) EngineQuery {
+	if isNilValue(q) {
+		return q
+	}
+	if e.ignoreAll {
+		q = q.WithoutTouching()
+	}
+	if len(e.ignoredItems) > 0 {
+		q = q.WithoutTouchingOn(e.ignoredItems...)
+	}
+
+	return q
+}
+
+func (e *touchScopedEngine) NewQuery() EngineQuery {
+	return e.apply(e.Engine.NewQuery())
+}
+
+func (e *touchScopedEngine) Related(parent any, relation string) RelationQuery {
+	q := e.NewQuery()
+	if isNilValue(q) {
+		return nil
+	}
+
+	return q.Related(parent, relation)
+}
+
+func (e *touchScopedEngine) Relation(parent any, name string) RelationWriter {
+	q := e.NewQuery()
+	if isNilValue(q) {
+		return nil
+	}
+
+	return q.Relation(parent, name)
+}
+
+func (e *touchScopedEngine) Transaction(txFunc func(tx EngineQuery) error) error {
+	return e.Engine.Transaction(func(tx EngineQuery) error {
+		return txFunc(e.apply(tx))
+	})
+}
+
+func (e *touchScopedEngine) Connection(name string) Engine {
+	conn := e.Engine.Connection(name)
+	if isNilValue(conn) {
+		return nil
+	}
+
+	return &touchScopedEngine{
+		Engine:       conn,
+		ignoreAll:    e.ignoreAll,
+		ignoredItems: slices.Clone(e.ignoredItems),
+	}
+}
+
+func (e *touchScopedEngine) WithContext(ctx context.Context) Engine {
+	next := e.Engine.WithContext(ctx)
+	if isNilValue(next) {
+		return nil
+	}
+
+	return &touchScopedEngine{
+		Engine:       next,
+		ignoreAll:    e.ignoreAll,
+		ignoredItems: slices.Clone(e.ignoredItems),
+	}
+}
 
 // Orm is the concrete Go 1.27 generic-method ORM handle returned by facades.Orm() and schema.Orm().
 // It wraps the mockable Engine interface bound in the IoC container and exposes strongly-typed
@@ -82,6 +157,48 @@ func (o *Orm) WithContext(ctx context.Context) *Orm {
 	}
 
 	return Wrap(o.engine.WithContext(ctx))
+}
+
+// WithoutTouching returns a new isolated *Orm handle with relationship touching disabled for all
+// models, leaving the receiver handle untouched and goroutine-safe.
+func (o *Orm) WithoutTouching() *Orm {
+	if o == nil || isNilValue(o.engine) {
+		return nil
+	}
+	base := o.engine
+	if scoped, ok := base.(*touchScopedEngine); ok {
+		base = scoped.Engine
+	}
+
+	return Wrap(&touchScopedEngine{
+		Engine:    base,
+		ignoreAll: true,
+	})
+}
+
+// WithoutTouchingOn returns a new isolated *Orm handle with relationship touching disabled for the
+// given model types (and models embedding them), leaving the receiver handle untouched.
+func (o *Orm) WithoutTouchingOn(models ...any) *Orm {
+	if o == nil || isNilValue(o.engine) {
+		return nil
+	}
+	base := o.engine
+	var (
+		ignoreAll    bool
+		ignoredItems []any
+	)
+	if scoped, ok := base.(*touchScopedEngine); ok {
+		base = scoped.Engine
+		ignoreAll = scoped.ignoreAll
+		ignoredItems = slices.Clone(scoped.ignoredItems)
+	}
+	ignoredItems = append(ignoredItems, models...)
+
+	return Wrap(&touchScopedEngine{
+		Engine:       base,
+		ignoreAll:    ignoreAll,
+		ignoredItems: ignoredItems,
+	})
 }
 
 // DB gets the underlying database connection.
@@ -365,6 +482,36 @@ func (tx *Tx) WithoutEvents() *Tx {
 	}
 	base := tx.freshEngineQuery()
 	next := base.WithoutEvents()
+	if isNilValue(next) {
+		return NewTx(base)
+	}
+
+	return NewTx(next)
+}
+
+// WithoutTouching returns a new isolated *Tx handle with relationship touching disabled for all
+// models, without mutating the receiver transaction handle.
+func (tx *Tx) WithoutTouching() *Tx {
+	if tx == nil || isNilValue(tx.query) {
+		return nil
+	}
+	base := tx.freshEngineQuery()
+	next := base.WithoutTouching()
+	if isNilValue(next) {
+		return NewTx(base)
+	}
+
+	return NewTx(next)
+}
+
+// WithoutTouchingOn returns a new isolated *Tx handle with relationship touching disabled for the
+// given model types (and models embedding them), without mutating the receiver transaction handle.
+func (tx *Tx) WithoutTouchingOn(models ...any) *Tx {
+	if tx == nil || isNilValue(tx.query) {
+		return nil
+	}
+	base := tx.freshEngineQuery()
+	next := base.WithoutTouchingOn(models...)
 	if isNilValue(next) {
 		return NewTx(base)
 	}

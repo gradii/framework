@@ -12,10 +12,10 @@ type JoinClause interface {
 	OrWhereColumn(column string, columns ...string) JoinClause
 	WhereRaw(sql string, bindings []any) JoinClause
 	OrWhereRaw(sql string, bindings []any) JoinClause
-	WhereIn(column string, values []any) JoinClause
-	OrWhereIn(column string, values []any) JoinClause
-	WhereNotIn(column string, values []any) JoinClause
-	OrWhereNotIn(column string, values []any) JoinClause
+	WhereIn(column string, values any) JoinClause
+	OrWhereIn(column string, values any) JoinClause
+	WhereNotIn(column string, values any) JoinClause
+	OrWhereNotIn(column string, values any) JoinClause
 	WhereNull(column string) JoinClause
 	OrWhereNull(column string) JoinClause
 	WhereNotNull(column string) JoinClause
@@ -44,6 +44,9 @@ type JoinClause interface {
 	OrWhereJsonDoesntOverlap(column string, value any) JoinClause
 	WhereFullText(columns []string, value string, options ...string) JoinClause
 	OrWhereFullText(columns []string, value string, options ...string) JoinClause
+	WhereAll(columns []string, args ...any) JoinClause
+	WhereAny(columns []string, args ...any) JoinClause
+	WhereNone(columns []string, args ...any) JoinClause
 	OrWhereAll(columns []string, args ...any) JoinClause
 	OrWhereAny(columns []string, args ...any) JoinClause
 	OrWhereNone(columns []string, args ...any) JoinClause
@@ -75,6 +78,7 @@ type JoinClause interface {
 	OrWhereTodayOrAfter(columns ...string) JoinClause
 	WhereToday(columns ...string) JoinClause
 	OrWhereToday(columns ...string) JoinClause
+	WhereExists(query any) JoinClause
 	OrWhereExists(query any) JoinClause
 	WhereNotExists(query any) JoinClause
 	OrWhereNotExists(query any) JoinClause

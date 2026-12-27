@@ -570,9 +570,17 @@ func TestUpsertHonoursAnExplicitUpdateList(t *testing.T) {
 	assert.Equal(t, "score", updates[0].Column)
 	assert.Equal(t, "updated_at", updates[1].Column)
 
-	_, insertOnly, err = query.upsertUpdates(records, []any{[]string{}})
+	emptyOnTimestamped, insertOnly, err := query.upsertUpdates(records, []any{[]string{}})
 	require.NoError(t, err)
-	assert.True(t, insertOnly, "an empty update list means insert only, as $update === [] does")
+	assert.False(t, insertOnly, "Eloquent\\Builder::upsert runs addUpdatedAtToUpsertColumns([]) before toBase()->upsert")
+	require.Len(t, emptyOnTimestamped, 1)
+	assert.Equal(t, "updated_at", emptyOnTimestamped[0].Column)
+
+	noTs := query.cloneInternal()
+	noTs.withoutTimestamps = 1
+	_, insertOnly, err = noTs.upsertUpdates(records, []any{[]string{}})
+	require.NoError(t, err)
+	assert.True(t, insertOnly, "an empty update list without timestamps stays empty and means insert only")
 
 	bound, _, err := query.upsertUpdates(records, []any{map[string]any{"score": 9}})
 	require.NoError(t, err)

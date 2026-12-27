@@ -278,6 +278,13 @@ func (f *schemaField) Set(_ context.Context, value reflect.Value, source any) er
 	}
 
 	sourceValue := reflect.ValueOf(source)
+	if target.Type().Kind() != reflect.Pointer && sourceValue.Kind() == reflect.Pointer {
+		if sourceValue.IsNil() {
+			target.Set(reflect.Zero(target.Type()))
+			return nil
+		}
+		sourceValue = sourceValue.Elem()
+	}
 	sourceType := sourceValue.Type()
 
 	if sourceType.AssignableTo(target.Type()) {

@@ -29,6 +29,19 @@ func (s *SeederTestSuite) TestRegister() {
 	})
 
 	s.Len(s.seederFacade.GetSeeders(), 2)
+
+	// Cross-call duplicate registration must be skipped while preserving registration order.
+	s.seederFacade.Register([]seeder.Seeder{
+		&MockSeeder2{},
+		&MockSeeder3{},
+		&MockSeeder{},
+	})
+
+	seeders := s.seederFacade.GetSeeders()
+	s.Require().Len(seeders, 3)
+	s.Equal("mock", seeders[0].Signature())
+	s.Equal("mock2", seeders[1].Signature())
+	s.Equal("mock3", seeders[2].Signature())
 }
 
 func (s *SeederTestSuite) TestGetSeeder() {
@@ -114,4 +127,22 @@ func (m *MockSeeder2) Signature() string {
 
 func (m *MockSeeder2) Run() error {
 	return nil
+}
+
+type MockSeeder3 struct{}
+
+func (m *MockSeeder3) Signature() string {
+	return "mock3"
+}
+
+func (m *MockSeeder3) Run() error {
+	return nil
+}
+
+func (s *SeederTestSuite) TestResetCalled() {
+	s.NoError(s.seederFacade.CallOnce([]seeder.Seeder{&MockSeeder{}}))
+	s.Equal([]string{"mock"}, s.seederFacade.Called)
+
+	s.seederFacade.ResetCalled()
+	s.Empty(s.seederFacade.Called)
 }

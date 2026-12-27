@@ -13,8 +13,10 @@ func (r *ToSql) InsertGetID(data any, sequence ...string) string {
 	if len(values) == 0 {
 		return r.generate("", nil, errors.DatabaseUnsupportedType.Args("nil", "struct, map[string]any").SetModule("DB"))
 	}
-	statement, bindings := r.query.builder.ToInsertGetIdSQL([]map[string]any{values}, firstString(sequence, ""))
-	return r.generateWrite(statement, bindings)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	statement, bindings := q.builder.ToInsertGetIdSQL([]map[string]any{values}, firstString(sequence, ""))
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) InsertOrIgnore(data any) string {
@@ -25,26 +27,33 @@ func (r *ToSql) InsertOrIgnore(data any) string {
 	if err != nil {
 		return r.generate("", nil, err)
 	}
-	statement, bindings := r.query.builder.ToInsertOrIgnoreSQL(uniformInsertRecords(values))
-	return r.generateWrite(statement, bindings)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	statement, bindings := q.builder.ToInsertOrIgnoreSQL(uniformInsertRecords(values))
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) InsertUsing(columns []string, query any) string {
-	r.query.builder.InsertUsing(toStrings(columns), r.query.subquery(query))
-	statement, bindings := r.query.builder.ToInsertUsingSQL()
-	return r.generateWrite(statement, bindings)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	q.builder.InsertUsing(toStrings(columns), q.subquery(query))
+	statement, bindings := q.builder.ToInsertUsingSQL()
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) InsertOrIgnoreUsing(columns []string, query any) string {
 	r.query.builder.ApplyBeforeQueryCallbacks()
-	r.query.builder.InsertOrIgnoreUsing(toStrings(columns), r.query.subquery(query))
-	statement, bindings := r.query.builder.ToInsertOrIgnoreUsingSQL()
-	return r.generateWrite(statement, bindings)
+	q := r.query.clone()
+	q.builder.InsertOrIgnoreUsing(toStrings(columns), q.subquery(query))
+	statement, bindings := q.builder.ToInsertOrIgnoreUsingSQL()
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) UpdateFrom(values any) string {
-	statement, bindings := r.query.builder.ToUpdateFromSQL(values)
-	return r.generateWrite(statement, bindings)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	statement, bindings := q.builder.ToUpdateFromSQL(values)
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) Upsert(data any, uniqueBy []string, update ...any) string {
@@ -63,31 +72,39 @@ func (r *ToSql) Upsert(data any, uniqueBy []string, update ...any) string {
 	if insertOnly {
 		return r.Insert(data)
 	}
-	statement, bindings := r.query.builder.ToUpsertSQL(values, uniqueBy, updates)
-	return r.generateWrite(statement, bindings)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	statement, bindings := q.builder.ToUpsertSQL(values, uniqueBy, updates)
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) IncrementEach(columns any, extra ...map[string]any) string {
-	r.query.builder.IncrementEach(columns, arithmeticExtra(extra)...)
-	statement, bindings := r.query.builder.ToUpdateSQL(r.query.builder.UpdateValues())
-	return r.generateWrite(statement, bindings)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	q.builder.IncrementEach(columns, arithmeticExtra(extra)...)
+	statement, bindings := q.builder.ToUpdateSQL(q.builder.UpdateValues())
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) DecrementEach(columns any, extra ...map[string]any) string {
-	r.query.builder.DecrementEach(columns, arithmeticExtra(extra)...)
-	statement, bindings := r.query.builder.ToUpdateSQL(r.query.builder.UpdateValues())
-	return r.generateWrite(statement, bindings)
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	q.builder.DecrementEach(columns, arithmeticExtra(extra)...)
+	statement, bindings := q.builder.ToUpdateSQL(q.builder.UpdateValues())
+	return r.generateWriteFor(q, statement, bindings)
 }
 
 func (r *ToSql) Truncate() []string {
-	statements := r.query.builder.ToTruncateSQL()
-	if err := r.query.writeReady(); err != nil {
+	r.query.builder.ApplyBeforeQueryCallbacks()
+	q := r.query.clone()
+	statements := q.builder.ToTruncateSQL()
+	if err := q.writeReady(); err != nil {
 		r.generate("", nil, err)
 		return nil
 	}
 	result := make([]string, len(statements))
 	for i, statement := range statements {
-		result[i] = r.generateWrite(statement.SQL, statement.Bindings)
+		result[i] = r.generateWriteFor(q, statement.SQL, statement.Bindings)
 		if result[i] == "" {
 			return nil
 		}
@@ -95,6 +112,6 @@ func (r *ToSql) Truncate() []string {
 	return result
 }
 
-func (r *ToSql) generateWrite(statement string, bindings []any) string {
-	return r.generate(querybuilder.ReplacePlaceholdersForBindings(statement, r.query.driver, len(bindings)), bindings, r.query.writeReady())
+func (r *ToSql) generateWriteFor(q *Query, statement string, bindings []any) string {
+	return r.generate(querybuilder.ReplacePlaceholdersForBindings(statement, q.driver, len(bindings)), bindings, q.writeReady())
 }

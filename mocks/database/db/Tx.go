@@ -364,6 +364,53 @@ func (_c *Tx_Commit_Call) RunAndReturn(run func() error) *Tx_Commit_Call {
 	return _c
 }
 
+// Context provides a mock function with no fields
+func (_m *Tx) Context() context.Context {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Context")
+	}
+
+	var r0 context.Context
+	if rf, ok := ret.Get(0).(func() context.Context); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(context.Context)
+		}
+	}
+
+	return r0
+}
+
+// Tx_Context_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Context'
+type Tx_Context_Call struct {
+	*mock.Call
+}
+
+// Context is a helper method to define mock.On call
+func (_e *Tx_Expecter) Context() *Tx_Context_Call {
+	return &Tx_Context_Call{Call: _e.mock.On("Context")}
+}
+
+func (_c *Tx_Context_Call) Run(run func()) *Tx_Context_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *Tx_Context_Call) Return(_a0 context.Context) *Tx_Context_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *Tx_Context_Call) RunAndReturn(run func() context.Context) *Tx_Context_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Delete provides a mock function with given fields: sql, args
 func (_m *Tx) Delete(sql string, args ...interface{}) (*db.Result, error) {
 	var _ca []interface{}

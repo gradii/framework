@@ -192,6 +192,27 @@ func (r *DB) applyVersionSource(version func(context.Context) (string, error)) {
 	r.Tx = tx
 }
 
+func (r *DB) transactionState() *connectionState {
+	if r.state == nil {
+		return nil
+	}
+	if r.isolated {
+		return r.state
+	}
+	state := r.state.newContext()
+	if state.serverVersion == nil {
+		state.serverVersion = r.versionSource()
+	}
+	if r.state.pretend() {
+		state.pretending = true
+		state.logging = true
+		r.state.mu.Lock()
+		state.session = r.state.session
+		r.state.mu.Unlock()
+	}
+	return state
+}
+
 func (r *DB) BeginTransaction() (contractsdb.Tx, error) {
 	if err := r.ctx.Err(); err != nil {
 		return nil, err
@@ -205,7 +226,7 @@ func (r *DB) BeginTransaction() (contractsdb.Tx, error) {
 	}
 	if r.state.pretend() {
 		tx := newTx(r.ctx, r.config, r.driver, r.logger, nil, nil, &pretendTxBuilder{}, &[]TxLog{}, nil, r.versionSource())
-		tx.state = r.state
+		tx.state = r.transactionState()
 		return tx, nil
 	}
 	conn, inst := r.currentConnection()
@@ -236,7 +257,7 @@ func (r *DB) BeginTransaction() (contractsdb.Tx, error) {
 	}
 
 	tx := newTx(r.ctx, r.config, r.driver, r.logger, nil, conn, txBuilder, &[]TxLog{}, inst, r.versionSource())
-	tx.state = r.state
+	tx.state = r.transactionState()
 	return tx, nil
 }
 
@@ -379,6 +400,13 @@ func connectionIsCurrent(connection contractsdb.DB) bool {
 
 func (r *DB) Transaction(callback func(contractsdb.Tx) error, attempts ...int) error {
 	return runTransaction(r.BeginTransaction, callback, attempts)
+}
+
+func (r *DB) Context() context.Context {
+	if r == nil || r.ctx == nil {
+		return context.Background()
+	}
+	return r.ctx
 }
 
 func (r *DB) WithContext(ctx context.Context) contractsdb.DB {
@@ -596,6 +624,25 @@ func newTx(
 		tx.transactions, tx.record = newTransactionManager(txBuilder)
 	}
 	return tx
+}
+
+func (r *Tx) Context() context.Context {
+	if r == nil || r.ctx == nil {
+		return context.Background()
+	}
+	return r.ctx
+}
+
+func (r *Tx) WithContext(ctx context.Context) contractsdb.Tx {
+	if r == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	scoped := *r
+	scoped.ctx = ctx
+	return &scoped
 }
 
 func (r *Tx) SqlTx() *databasesql.Tx {
