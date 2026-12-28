@@ -57,7 +57,7 @@ func (r *SchemaTestSuite) TestExtendGoTypes() {
 			name:      "empty_overrides",
 			overrides: nil,
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen, len(schema.goTypes), "goTypes length should remain unchanged with nil overrides")
+				r.Equal(defaultLen, len(schema.GoTypes()), "goTypes length should remain unchanged with nil overrides")
 			},
 		},
 		{
@@ -66,9 +66,9 @@ func (r *SchemaTestSuite) TestExtendGoTypes() {
 				{Pattern: "custom_type", Type: "CustomType", NullType: "*CustomType", Import: "github.com/custom/pkg"},
 			},
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen+1, len(schema.goTypes), "goTypes length should increase by 1")
+				r.Equal(defaultLen+1, len(schema.GoTypes()), "goTypes length should increase by 1")
 
-				customType, found := findGoTypeByPattern("custom_type", schema.goTypes)
+				customType, found := findGoTypeByPattern("custom_type", schema.GoTypes())
 				r.True(found, "custom_type should be found in goTypes")
 				r.Equal("CustomType", customType.Type, "Type should match")
 				r.Equal("*CustomType", customType.NullType, "NullType should match")
@@ -82,13 +82,13 @@ func (r *SchemaTestSuite) TestExtendGoTypes() {
 				{Pattern: "type2", Type: "Type2", NullType: "*Type2", Import: "pkg2"},
 			},
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen+2, len(schema.goTypes), "goTypes length should increase by 2")
+				r.Equal(defaultLen+2, len(schema.GoTypes()), "goTypes length should increase by 2")
 
-				type1, found := findGoTypeByPattern("type1", schema.goTypes)
+				type1, found := findGoTypeByPattern("type1", schema.GoTypes())
 				r.True(found, "type1 should be found in goTypes")
 				r.Equal("Type1", type1.Type, "Type should match for type1")
 
-				type2, found := findGoTypeByPattern("type2", schema.goTypes)
+				type2, found := findGoTypeByPattern("type2", schema.GoTypes())
 				r.True(found, "type2 should be found in goTypes")
 				r.Equal("Type2", type2.Type, "Type should match for type2")
 			},
@@ -99,10 +99,10 @@ func (r *SchemaTestSuite) TestExtendGoTypes() {
 				{Pattern: "(?i)^uuid$", Type: "custom.UUID", NullType: "*custom.UUID", Import: "custom/uuid", NullImport: "custom/uuid/null"},
 			},
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen, len(schema.goTypes), "goTypes length should remain unchanged when overriding")
+				r.Equal(defaultLen, len(schema.GoTypes()), "goTypes length should remain unchanged when overriding")
 
 				// Find the overridden type
-				uuidType, found := findGoTypeByPattern("(?i)^uuid$", schema.goTypes)
+				uuidType, found := findGoTypeByPattern("(?i)^uuid$", schema.GoTypes())
 				r.True(found, "uuid type should be found in goTypes")
 				r.Equal("custom.UUID", uuidType.Type, "Type should be overridden")
 				r.Equal("*custom.UUID", uuidType.NullType, "NullType should be overridden")
@@ -116,7 +116,7 @@ func (r *SchemaTestSuite) TestExtendGoTypes() {
 				{Pattern: "(?i)^timestamp$", Type: "time.Time", NullType: "", Import: "time"},
 			},
 			assert: func(schema *Schema) {
-				timestampType, found := findGoTypeByPattern("(?i)^timestamp$", schema.goTypes)
+				timestampType, found := findGoTypeByPattern("(?i)^timestamp$", schema.GoTypes())
 				r.True(found, "timestamp type should be found in goTypes")
 				r.Equal("time.Time", timestampType.Type, "Type should be overridden")
 				r.Equal("time", timestampType.Import, "Import should be overridden")
@@ -132,15 +132,15 @@ func (r *SchemaTestSuite) TestExtendGoTypes() {
 				{Pattern: "(?i)^json$", Type: "CustomJSON", NullType: "*CustomJSON"},
 			},
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen+1, len(schema.goTypes), "goTypes length should increase by 1")
+				r.Equal(defaultLen+1, len(schema.GoTypes()), "goTypes length should increase by 1")
 
 				// Check new type
-				newType, found := findGoTypeByPattern("new_pattern", schema.goTypes)
+				newType, found := findGoTypeByPattern("new_pattern", schema.GoTypes())
 				r.True(found, "new_pattern should be found in goTypes")
 				r.Equal("NewType", newType.Type, "Type should match for new pattern")
 
 				// Check overridden type
-				jsonType, found := findGoTypeByPattern("(?i)^json$", schema.goTypes)
+				jsonType, found := findGoTypeByPattern("(?i)^json$", schema.GoTypes())
 				r.True(found, "json type should be found in goTypes")
 				r.Equal("CustomJSON", jsonType.Type, "Type should be overridden for json")
 				r.Equal("*CustomJSON", jsonType.NullType, "NullType should be overridden for json")
@@ -153,7 +153,7 @@ func (r *SchemaTestSuite) TestExtendGoTypes() {
 				{Pattern: "(?i)^uuid$", Type: "LastUUID", NullType: "*LastUUID"},
 			},
 			assert: func(schema *Schema) {
-				uuidType, found := findGoTypeByPattern("(?i)^uuid$", schema.goTypes)
+				uuidType, found := findGoTypeByPattern("(?i)^uuid$", schema.GoTypes())
 				r.True(found, "uuid type should be found in goTypes")
 				r.Equal("LastUUID", uuidType.Type, "Type should be set to the last override value")
 				r.Equal("*LastUUID", uuidType.NullType, "NullType should be set to the last override value")
@@ -181,14 +181,14 @@ func (r *SchemaTestSuite) TestExtendModels() {
 			name:      "empty_overrides",
 			overrides: nil,
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen, len(schema.models), "models length should remain unchanged with nil overrides")
+				r.Equal(defaultLen, len(schema.registry.models), "models length should remain unchanged with nil overrides")
 			},
 		},
 		{
 			name:      "add_single_new_model",
 			overrides: []any{&Address{}},
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen+1, len(schema.models), "models length should increase by 1")
+				r.Equal(defaultLen+1, len(schema.registry.models), "models length should increase by 1")
 
 				addressModel := schema.GetModel("schema.Address")
 				r.NotNil(addressModel, "Address model should not be nil")
@@ -198,7 +198,7 @@ func (r *SchemaTestSuite) TestExtendModels() {
 			name:      "add_multiple_new_models",
 			overrides: []any{&Address{}, &Relation{}},
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen+2, len(schema.models), "models length should increase by 2")
+				r.Equal(defaultLen+2, len(schema.registry.models), "models length should increase by 2")
 
 				addressModel := schema.GetModel("schema.Address")
 				r.NotNil(addressModel, "Address model should not be nil")
@@ -211,7 +211,7 @@ func (r *SchemaTestSuite) TestExtendModels() {
 			name:      "duplicate_model_ignored",
 			overrides: []any{&User{}},
 			assert: func(schema *Schema) {
-				r.Equal(defaultLen, len(schema.models), "models length should remain unchanged for duplicates")
+				r.Equal(defaultLen, len(schema.registry.models), "models length should remain unchanged for duplicates")
 
 				userModel := schema.GetModel("schema.User")
 				r.NotNil(userModel, "User model should not be nil")
@@ -291,8 +291,7 @@ func (r *SchemaTestSuite) TestSetConnectionUsesConnectionDriver() {
 
 func getSchema() *Schema {
 	schema := &Schema{
-		goTypes:          defaultGoTypes(),
-		modelsByFullName: make(map[string]any),
+		registry: newSchemaRegistry(nil),
 	}
 	schema.Extend(contractsschema.Extension{
 		Models: defaultModels(),

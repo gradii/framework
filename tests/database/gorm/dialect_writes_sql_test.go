@@ -516,14 +516,11 @@ func TestDialectWrites_FillAndInsertFamily(t *testing.T) {
 		for _, spec := range dwAllDialects() {
 			t.Run(spec.key, func(t *testing.T) {
 				q, rec := newRecordingDialectQuery(t, spec.dialect(), spec.driver, &dwFillEntity{})
-				var execErr error
-				err := q.WithoutTimestamps(func() error {
-					_, execErr = q.FillAndInsertOrIgnore([]map[string]any{
-						{"email": "a@x.com", "name": "Alice"},
-						{"email": "b@x.com", "name": "Bob", "role": 5},
-					})
-					return execErr
+				_, err := q.WithoutTimestamps().FillAndInsertOrIgnore([]map[string]any{
+					{"email": "a@x.com", "name": "Alice"},
+					{"email": "b@x.com", "name": "Bob", "role": 5},
 				})
+				assert.True(t, q.UsesTimestamps(), "original query must remain timestamp-enabled")
 
 				if spec.key == "sqlserver" {
 					require.Error(t, err)
@@ -694,12 +691,12 @@ func TestDialectWrites_SaveAndUpdateMatrix(t *testing.T) {
 				assert.Equal(t, []driver.Value{"bar", frozen, int64(1)}, stmt.args)
 
 				qNoTs, recNoTs := newRecordingDialectQuery(t, spec.dialect(), spec.driver, &dwUser{})
-				err = qNoTs.WithoutTimestamps(func() error {
-					assert.Equal(t, w.noTsSql, qNoTs.Clone().Where("id", 1).ToSql().Update(map[string]any{"name": "bar"}))
-					assert.Equal(t, w.noTsRaw, qNoTs.Clone().Where("id", 1).ToRawSql().Update(map[string]any{"name": "bar"}))
-					_, innerErr := qNoTs.Where("id", 1).Update(map[string]any{"name": "bar"})
-					return innerErr
-				})
+				scopedNoTs := qNoTs.WithoutTimestamps().(*databasegorm.OrmBuilder)
+				assert.True(t, qNoTs.UsesTimestamps(), "original query must remain timestamp-enabled")
+				assert.False(t, scopedNoTs.UsesTimestamps())
+				assert.Equal(t, w.noTsSql, scopedNoTs.Clone().Where("id", 1).ToSql().Update(map[string]any{"name": "bar"}))
+				assert.Equal(t, w.noTsRaw, scopedNoTs.Clone().Where("id", 1).ToRawSql().Update(map[string]any{"name": "bar"}))
+				_, err = scopedNoTs.Where("id", 1).Update(map[string]any{"name": "bar"})
 				require.NoError(t, err)
 				stmtNoTs := dwLastStatement(t, recNoTs)
 				assert.Equal(t, w.noTsSql, stmtNoTs.sql)

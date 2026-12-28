@@ -6,6 +6,8 @@ import (
 	contractsdriver "github.com/gradii/framework/contracts/database/driver"
 	frameworkschema "github.com/gradii/framework/database/schema"
 	frameworkerrors "github.com/gradii/framework/errors"
+	"github.com/gradii/framework/testing/utils"
+	"github.com/gradii/postgres"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -678,5 +680,44 @@ func TestBlueprintCommentsTemporaryIDAndForeignIDAcrossDialects(t *testing.T) {
 			"alter table [posts] add [legacy_flag] INT null",
 			"alter table [posts] add [happened_at] datetime2(2) not null",
 		}, mustCompileBlueprint(t, sqlserverGrammar(t), "", "posts", fn))
+	})
+
+	t.Run("Per-instance Schema DefaultStringLength and DefaultTimePrecision do not pollute sibling connections", func(t *testing.T) {
+		cfg := newInMemoryConfig("conn_a", postgres.Name, grammarOptions{})
+		cfg.Add("database.connections.conn_b.driver", postgres.Name)
+		cfg.Add("database.connections.conn_b.database", "goravel")
+
+		drvA := postgres.NewPostgres(cfg, utils.NewTestLog(), nil, "conn_a")
+		drvB := postgres.NewPostgres(cfg, utils.NewTestLog(), nil, "conn_b")
+		applyServerVersion(drvA, grammarOptions{}, "18.0")
+		applyServerVersion(drvB, grammarOptions{}, "18.0")
+
+		schemaA, err := frameworkschema.NewSchema(cfg, utils.NewTestLog(), nil, drvA, nil)
+		require.NoError(t, err)
+		schemaB, err := frameworkschema.NewSchema(cfg, utils.NewTestLog(), nil, drvB, nil)
+		require.NoError(t, err)
+
+		require.NoError(t, schemaA.DefaultStringLength(191))
+		require.NoError(t, schemaA.DefaultTimePrecision(2))
+
+		bpA := frameworkschema.NewBlueprint(schemaA, "", "posts")
+		bpA.String("slug")
+		bpA.Timestamp("happened_at")
+		sqlA, err := bpA.ToSql(drvA.Grammar())
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			`alter table "posts" add column "slug" varchar(191) not null`,
+			`alter table "posts" add column "happened_at" timestamp(2) without time zone not null`,
+		}, sqlA)
+
+		bpB := frameworkschema.NewBlueprint(schemaB, "", "posts")
+		bpB.String("slug")
+		bpB.Timestamp("happened_at")
+		sqlB, err := bpB.ToSql(drvB.Grammar())
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			`alter table "posts" add column "slug" varchar(255) not null`,
+			`alter table "posts" add column "happened_at" timestamp(0) without time zone not null`,
+		}, sqlB)
 	})
 }

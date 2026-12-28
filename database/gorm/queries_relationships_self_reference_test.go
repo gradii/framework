@@ -64,15 +64,13 @@ func (selfRefPost) Relations() map[string]contractsorm.Relation {
 	}
 }
 
-// compileSelfRefExistence compiles the statement build() chains on the model's query. The alias
-// counter is reset first: Laravel's Relation::$selfJoinCount is process-wide, so the oracle pins
-// read with the index normalised (its first allocation per statement), which resetting here
-// reproduces exactly.
+// compileSelfRefExistence compiles the statement build() chains on the model's query. Each
+// top-level compilation numbers its self-join aliases deterministically starting from
+// laravel_reserved_0 without any process-wide counter.
 func compileSelfRefExistence(t *testing.T, model any, build func(contractsorm.EngineQuery) contractsorm.EngineQuery) (string, []any) {
 	t.Helper()
 
 	query := build(compiledQuery(t, model))
-	selfJoinAliasCount.Store(0)
 
 	statement, bindings, err := query.(*OrmBuilder).compileSelect()
 	require.NoError(t, err)
@@ -200,7 +198,6 @@ func TestSelfReferencingExistence_WithWhereHasKeepsTheConstraint(t *testing.T) {
 	}
 	query := compiledQuery(t, &selfRefUser{}).WithWhereHas("Friends", callback).(*OrmBuilder)
 
-	selfJoinAliasCount.Store(0)
 	statement, bindings, err := query.compileSelect()
 	require.NoError(t, err)
 

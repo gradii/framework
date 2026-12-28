@@ -21,8 +21,9 @@ import (
 )
 
 type queriesCache struct {
-	mu sync.RWMutex
-	m  map[string]contractsdb.DB
+	mu        sync.RWMutex
+	m         map[string]contractsdb.DB
+	rootHooks *connectionHooks
 }
 
 type sqlTxExtractor interface {
@@ -78,6 +79,12 @@ func NewDB(ctx context.Context, config config.Config, driver contractsdriver.Dri
 			return activeConn.ServerVersion(callCtx)
 		}
 	}
+	tx.state.sharedRoot = true
+	rootHooks := tx.state.rootHooks
+	if rootHooks == nil {
+		rootHooks = &connectionHooks{}
+		tx.state.rootHooks = rootHooks
+	}
 	result := &DB{
 		Tx:                tx,
 		state:             tx.state,
@@ -88,7 +95,7 @@ func NewDB(ctx context.Context, config config.Config, driver contractsdriver.Dri
 		connection:        connection,
 		instrument:        instrument,
 		logger:            logger,
-		queries:           &queriesCache{m: make(map[string]contractsdb.DB)},
+		queries:           &queriesCache{m: make(map[string]contractsdb.DB), rootHooks: rootHooks},
 		telemetryResolver: telemetryResolver,
 	}
 	slot.refresh = result.refreshConnection
@@ -192,6 +199,43 @@ func (r *DB) applyVersionSource(version func(context.Context) (string, error)) {
 	r.Tx = tx
 }
 
+func (r *DB) resolveRootHooksLocked() *connectionHooks {
+	if r.queries != nil && r.queries.rootHooks != nil {
+		return r.queries.rootHooks
+	}
+	var hooks *connectionHooks
+	if r.state != nil && r.state.rootHooks != nil {
+		hooks = r.state.rootHooks
+	} else {
+		hooks = &connectionHooks{}
+	}
+	if r.queries != nil {
+		r.queries.rootHooks = hooks
+	}
+	return hooks
+}
+
+func (r *DB) resolveRootHooks() *connectionHooks {
+	if r == nil {
+		return &connectionHooks{}
+	}
+	if r.queries != nil {
+		r.queries.mu.RLock()
+		hooks := r.queries.rootHooks
+		r.queries.mu.RUnlock()
+		if hooks != nil {
+			return hooks
+		}
+		r.queries.mu.Lock()
+		defer r.queries.mu.Unlock()
+		return r.resolveRootHooksLocked()
+	}
+	if r.state != nil && r.state.rootHooks != nil {
+		return r.state.rootHooks
+	}
+	return &connectionHooks{}
+}
+
 func (r *DB) transactionState() *connectionState {
 	if r.state == nil {
 		return nil
@@ -200,6 +244,12 @@ func (r *DB) transactionState() *connectionState {
 		return r.state
 	}
 	state := r.state.newContext()
+	if state.rootHooks == nil {
+		state.rootHooks = r.resolveRootHooks()
+	}
+	if state.localHooks == nil {
+		state.localHooks = &connectionHooks{}
+	}
 	if state.serverVersion == nil {
 		state.serverVersion = r.versionSource()
 	}
@@ -365,11 +415,11 @@ func (r *DB) buildAndCacheConnection(name string) contractsdb.DB {
 		return nil
 	}
 
-	r.queries.m[name] = db
+	rootHooks := r.resolveRootHooksLocked()
 	db.queries = r.queries
-	if r.state != nil {
-		db.state.hooks = r.state.hooks
-	}
+	db.state.rootHooks = rootHooks
+	db.state.localHooks = nil
+	r.queries.m[name] = db
 
 	return db
 }
@@ -409,6 +459,20 @@ func (r *DB) Context() context.Context {
 	return r.ctx
 }
 
+func (r *DB) newSessionScope() *sessionScope {
+	var hooks *connectionHooks
+	if r != nil && r.state != nil && r.state.localHooks != nil {
+		hooks = r.state.localHooks.clone()
+	} else {
+		hooks = &connectionHooks{}
+	}
+	return &sessionScope{
+		hooks:       hooks,
+		pretending:  r.state.pretend(),
+		connections: make(map[string]*DB),
+	}
+}
+
 func (r *DB) WithContext(ctx context.Context) contractsdb.DB {
 	if r == nil {
 		return nil
@@ -416,10 +480,7 @@ func (r *DB) WithContext(ctx context.Context) contractsdb.DB {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	session := &sessionScope{
-		pretending:  r.state.pretend(),
-		connections: make(map[string]*DB),
-	}
+	session := r.newSessionScope()
 	child := r.cloneForSession(ctx, session)
 	if child == nil {
 		return nil
@@ -444,11 +505,18 @@ func (r *DB) cloneForSession(ctx context.Context, session *sessionScope) *DB {
 	slot := newConnectionSlot(conn, instrument)
 
 	var pretending, logging bool
+	var sessionHooks *connectionHooks
 	if session != nil {
 		session.mu.Lock()
 		pretending = session.pretending
 		logging = session.logging
+		if session.hooks == nil {
+			session.hooks = &connectionHooks{}
+		}
+		sessionHooks = session.hooks
 		session.mu.Unlock()
+	} else {
+		sessionHooks = &connectionHooks{}
 	}
 
 	serverVersion := r.versionSource()
@@ -471,6 +539,7 @@ func (r *DB) cloneForSession(ctx context.Context, session *sessionScope) *DB {
 		r.logger.Panicf(r.ctx, tx.initErr.Error())
 		return nil
 	}
+	rootHooks := r.resolveRootHooks()
 	state := tx.state
 	if r.state != nil {
 		state = r.state.newContext()
@@ -483,13 +552,15 @@ func (r *DB) cloneForSession(ctx context.Context, session *sessionScope) *DB {
 		}
 		state.serverVersion = serverVersion
 	}
+	state.rootHooks = rootHooks
+	state.localHooks = sessionHooks
 	state.session = session
 	state.pretending = pretending
 	state.logging = logging || pretending
 
 	queries := r.queries
 	if queries == nil {
-		queries = &queriesCache{m: make(map[string]contractsdb.DB)}
+		queries = &queriesCache{m: make(map[string]contractsdb.DB), rootHooks: rootHooks}
 	}
 	child := &DB{
 		Tx:                tx,

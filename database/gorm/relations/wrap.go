@@ -1712,6 +1712,14 @@ func (r *relationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.
 	return withRelationBuilder(r, next)
 }
 
+func (r *relationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.WithoutEvents())
+}
+
+func (r *relationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(r, r.Builder.WithoutTimestamps())
+}
+
 func (r *relationQuery) WithoutTouching() contractsorm.EngineQuery {
 	return preserveRelationWrapper(r, r.Builder.WithoutTouching())
 }
@@ -1738,6 +1746,14 @@ func (r *relationQuery) AfterQuery(callback func(dest any) error) contractsorm.E
 
 func (h *hasOneRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(h, next)
+}
+
+func (h *hasOneRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutEvents())
+}
+
+func (h *hasOneRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutTimestamps())
 }
 
 func (h *hasOneRelationQuery) WithoutTouching() contractsorm.EngineQuery {
@@ -1772,6 +1788,14 @@ func (m *morphOneRelationQuery) WithBuilder(next contractsorm.EngineQuery) contr
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphOneRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEvents())
+}
+
+func (m *morphOneRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTimestamps())
+}
+
 func (m *morphOneRelationQuery) WithoutTouching() contractsorm.EngineQuery {
 	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
 }
@@ -1802,6 +1826,14 @@ func (m *morphOneRelationQuery) ValidateTypedRelation(allowedKinds []contractsor
 
 func (h *hasManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(h, next)
+}
+
+func (h *hasManyRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutEvents())
+}
+
+func (h *hasManyRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(h, h.Builder.WithoutTimestamps())
 }
 
 func (h *hasManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
@@ -1836,6 +1868,14 @@ func (m *morphManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) cont
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphManyRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEvents())
+}
+
+func (m *morphManyRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTimestamps())
+}
+
 func (m *morphManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
 	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
 }
@@ -1866,6 +1906,14 @@ func (m *morphManyRelationQuery) ValidateTypedRelation(allowedKinds []contractso
 
 func (b *belongsToRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(b, next)
+}
+
+func (b *belongsToRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.WithoutEvents())
+}
+
+func (b *belongsToRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(b, b.Builder.WithoutTimestamps())
 }
 
 func (b *belongsToRelationQuery) WithoutTouching() contractsorm.EngineQuery {
@@ -1900,6 +1948,14 @@ func (m *morphToRelationQuery) WithBuilder(next contractsorm.EngineQuery) contra
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphToRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEvents())
+}
+
+func (m *morphToRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTimestamps())
+}
+
 func (m *morphToRelationQuery) WithoutTouching() contractsorm.EngineQuery {
 	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
 }
@@ -1930,6 +1986,14 @@ func (m *morphToRelationQuery) ValidateTypedRelation(allowedKinds []contractsorm
 
 func (m *belongsToManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(m, next)
+}
+
+func (m *belongsToManyRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEvents())
+}
+
+func (m *belongsToManyRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTimestamps())
 }
 
 func (m *belongsToManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
@@ -1964,6 +2028,14 @@ func (m *morphToManyRelationQuery) WithBuilder(next contractsorm.EngineQuery) co
 	return withRelationBuilder(m, next)
 }
 
+func (m *morphToManyRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutEvents())
+}
+
+func (m *morphToManyRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(m, m.Builder.WithoutTimestamps())
+}
+
 func (m *morphToManyRelationQuery) WithoutTouching() contractsorm.EngineQuery {
 	return preserveRelationWrapper(m, m.Builder.WithoutTouching())
 }
@@ -1996,6 +2068,14 @@ func (t *hasOneThroughRelationQuery) WithBuilder(next contractsorm.EngineQuery) 
 	return withRelationBuilder(t, next)
 }
 
+func (t *hasOneThroughRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutEvents())
+}
+
+func (t *hasOneThroughRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutTimestamps())
+}
+
 func (t *hasOneThroughRelationQuery) WithoutTouching() contractsorm.EngineQuery {
 	return preserveRelationWrapper(t, t.Builder.WithoutTouching())
 }
@@ -2026,6 +2106,14 @@ func (t *hasOneThroughRelationQuery) ValidateTypedRelation(allowedKinds []contra
 
 func (t *hasManyThroughRelationQuery) WithBuilder(next contractsorm.EngineQuery) contractsorm.RelationQuery {
 	return withRelationBuilder(t, next)
+}
+
+func (t *hasManyThroughRelationQuery) WithoutEvents() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutEvents())
+}
+
+func (t *hasManyThroughRelationQuery) WithoutTimestamps() contractsorm.EngineQuery {
+	return preserveRelationWrapper(t, t.Builder.WithoutTimestamps())
 }
 
 func (t *hasManyThroughRelationQuery) WithoutTouching() contractsorm.EngineQuery {

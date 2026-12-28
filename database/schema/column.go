@@ -31,6 +31,7 @@ type ColumnDefinition struct {
 	nullable           *bool
 	places             *int
 	precision          *int
+	defaultPrecision   *int
 	total              *int
 	ttype              *string
 	unsigned           *bool
@@ -175,8 +176,11 @@ func (r *ColumnDefinition) GetPrecision() int {
 	if r.precision != nil {
 		return *r.precision
 	}
+	if r.defaultPrecision != nil {
+		return *r.defaultPrecision
+	}
 
-	return int(configuredTimePrecision.Load())
+	return currentTimePrecision()
 }
 
 func (r *ColumnDefinition) GetTotal() int {

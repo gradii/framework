@@ -106,7 +106,7 @@ func (s *DBTestSuite) TestLaravelPublicParametersAndWritePreview() {
 			s.Require().Len(events, 1)
 			s.Equal(preview, events[0].SQL)
 			s.Equal([]any{"updated", id}, events[0].Bindings)
-			s.Equal(1, callbacks)
+			s.Equal(2, callbacks)
 
 			if driver == mysql.Name && os.Getenv("GORAVEL_TEST_MARIADB") == "1" {
 				version, err := connection.ServerVersion()

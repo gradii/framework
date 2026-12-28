@@ -1,6 +1,7 @@
 package gorm
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,27 +19,27 @@ func (r *OrmBuilder) CreateOrFirst(dest any, conds ...any) error {
 	if err := r.err(); err != nil {
 		return err
 	}
-	defer r.withZeroFor(conds...)()
-	pendingZeroCols, err := r.applyDefaultsAndPendingAttributes(dest)
+	query := r.withZeroFor(conds...)
+	pendingZeroCols, err := query.applyDefaultsAndPendingAttributes(dest)
 	if err != nil {
 		return err
 	}
-	defer r.withZeroColumns(pendingZeroCols)()
+	query = query.withZeroColumns(pendingZeroCols)
 
 	var find any
 	if len(conds) > 0 {
 		find = conds[0]
-		if err := r.assignValue(dest, conds[0]); err != nil {
+		if err := query.assignValue(dest, conds[0]); err != nil {
 			return err
 		}
 		for _, value := range conds[1:] {
-			if err := r.assignValue(dest, value); err != nil {
+			if err := query.assignValue(dest, value); err != nil {
 				return err
 			}
 		}
 	}
 
-	_, err = r.createWithUniqueRetry(dest, find)
+	_, err = query.createWithUniqueRetry(dest, find)
 
 	return err
 }
@@ -99,41 +100,49 @@ func (r *OrmBuilder) withSavepointIfNeeded(scope func() error) error {
 	if !r.InTransaction() {
 		return scope()
 	}
-	if r.tx != nil && r.txManager == nil {
-		r.txManager, r.txRecord = newOrmTxManager(r.tx)
+	manager, baseRecord := r.txManager, r.txRecord
+	if manager == nil {
+		manager, baseRecord = newOrmTxManager(r.tx)
+		if r.owned {
+			r.txManager, r.txRecord = manager, baseRecord
+		}
+	}
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	sub, err := r.BeginTransaction()
+	record, err := manager.beginSavepoint(ctx, baseRecord, r.queryGrammar, r.dbConfig.Driver)
 	if err != nil {
 		return err
 	}
 
-	prevRecord := r.txRecord
-	var (
-		parentSession    *OrmBuilder
-		prevParentRecord *ormTxRecord
-	)
-	if subBuilder, ok := sub.(*OrmBuilder); ok {
-		r.txRecord = subBuilder.txRecord
-		if r.relation != nil && r.relation.parentSession != nil && r.relation.parentSession.txManager == r.txManager {
+	if r.owned {
+		prevRecord := r.txRecord
+		r.txRecord = record
+		var (
+			parentSession    *OrmBuilder
+			prevParentRecord *ormTxRecord
+		)
+		if r.relation != nil && r.relation.parentSession != nil && r.relation.parentSession.txManager == manager {
 			parentSession = r.relation.parentSession
 			prevParentRecord = parentSession.txRecord
-			parentSession.txRecord = subBuilder.txRecord
+			parentSession.txRecord = record
 		}
+		defer func() {
+			r.txRecord = prevRecord
+			if parentSession != nil {
+				parentSession.txRecord = prevParentRecord
+			}
+		}()
 	}
-	defer func() {
-		r.txRecord = prevRecord
-		if parentSession != nil {
-			parentSession.txRecord = prevParentRecord
-		}
-	}()
 
 	if err := scope(); err != nil {
-		_ = sub.Rollback()
+		_ = manager.rollback(ctx, record, r.queryGrammar, r.dbConfig.Driver)
 		return err
 	}
 
-	return sub.Commit()
+	return manager.commit(record)
 }
 
 // isUniqueConstraintViolation reports whether err is a unique-constraint violation the way each
@@ -221,9 +230,9 @@ func (r *OrmBuilder) IncrementOrCreate(dest any, attributes any, args ...any) er
 	// The create default is an explicit value like the attributes: Eloquent inserts it even when
 	// it is 0 (oracle v12.55.1, /tmp/r15v/probe_v.out P1: `insert into "counters" ("name",
 	// "count", ...)` with count = 0), so its column joins WithZero beside the attribute keys.
-	defer r.withZeroFor(attributes, extra, map[string]any{column: defaultAmount})()
+	query := r.withZeroFor(attributes, extra, map[string]any{column: defaultAmount})
 
-	created, err := r.firstOrCreateWithCreated(dest, attributes, map[string]any{column: defaultAmount})
+	created, err := query.firstOrCreateWithCreated(dest, attributes, map[string]any{column: defaultAmount})
 	if err != nil {
 		return err
 	}
@@ -231,7 +240,7 @@ func (r *OrmBuilder) IncrementOrCreate(dest any, attributes any, args ...any) er
 		return nil
 	}
 
-	return r.incrementModel(dest, column, step, extra)
+	return query.incrementModel(dest, column, step, extra)
 }
 
 // incrementModel runs one found record through Model::increment — incrementOrDecrement's Go form.

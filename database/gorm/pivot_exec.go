@@ -45,6 +45,9 @@ func (r *OrmBuilder) NewPivotQuery(table string, connection string) (contractsor
 	}
 
 	pq := query.pivotTableQuery(table)
+	pq.withoutEvents = r.withoutEvents
+	pq.withoutTimestamps = r.withoutTimestamps
+	pq.withoutTouch = r.withoutTouch
 	pq.ignoringAllTouch = r.ignoringAllTouch
 	pq.addIgnoringTouchTypes(r.ignoringTouchTypes...)
 	return pq.WithContext(r.ctx), nil

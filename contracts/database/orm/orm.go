@@ -503,10 +503,10 @@ type EngineQuery interface {
 	// With no update columns every inserted column is updated; an empty update list inserts only.
 	Upsert(values any, uniqueBy []string, update ...any) (*db.Result, error)
 	// UsesTimestamps reports whether writes through the query stamp the model's automatic timestamps,
-	// the query-level form of Eloquent's HasTimestamps::usesTimestamps: false while a
-	// WithoutTimestamps scope is active, and false when the query's model carries the per-instance
-	// flag (a databaseorm.Timestamps whose Disabled field names it ignored, read through the model's
-	// own UsesTimestamps method). A query with no model attached reports the scope alone.
+	// the query-level form of Eloquent's HasTimestamps::usesTimestamps: false on a query/session derived
+	// from WithoutTimestamps(), and false when the query's model carries the per-instance flag (a
+	// databaseorm.Timestamps whose Disabled field names it ignored, read through the model's own
+	// UsesTimestamps method). A query with no model attached reports the query flag alone.
 	UsesTimestamps() bool
 	// Value retrieves a single column of the first row into dest, mirroring Laravel's
 	// Builder::value.
@@ -594,7 +594,8 @@ type EngineQuery interface {
 	// query creates afterwards, mirroring Laravel's Builder::withAttributes. Pass a map, or a column
 	// with its value. asConditions false records the attributes without adding the where clauses.
 	WithAttributes(attributes any, args ...any) EngineQuery
-	// WithoutEvents disables event firing for the query.
+	// WithoutEvents returns an isolated query handle with model event firing disabled across this
+	// query/session and any derived relation writes.
 	WithoutEvents() EngineQuery
 	// WithoutTouching returns an isolated query handle with relationship touching disabled for all
 	// models across this query/session and any derived relation writes.
@@ -642,13 +643,10 @@ type EngineQuery interface {
 	// AfterQuery registers a callback invoked on hydrated query results, mirroring Eloquent's
 	// Builder::afterQuery().
 	AfterQuery(callback func(dest any) error) EngineQuery
-	// WithoutTimestamps runs the callback with the query's automatic created_at / updated_at
-	// stamping suspended, mirroring Eloquent's HasTimestamps::withoutTimestamps for the query-level
-	// Go surface: while a scope is active, writes through the query write neither column — a value
-	// the caller supplied is still written — nested scopes stay suspended with each restoring
-	// exactly its own, and the suspension is lifted before the callback's error (or panic)
-	// propagates. The callback's error is returned unchanged.
-	WithoutTimestamps(callback func() error) error
+	// WithoutTimestamps returns an isolated query handle with automatic created_at / updated_at
+	// stamping disabled across this query/session and any derived relation writes; caller-supplied
+	// timestamp values are still written.
+	WithoutTimestamps() EngineQuery
 	// WithTrashed allows soft deleted models to be included in the results.
 	WithTrashed() EngineQuery
 	// WithoutTrashed restricts the results to non-soft-deleted models, mirroring Laravel's

@@ -57,6 +57,8 @@ type Orm struct {
 	fresh              func(key ...any)
 	connection         string
 	explicitConnection bool
+	isolatedSession    bool
+	baseObservers      []contractsorm.ModelToObserver
 	modelToObserver    []contractsorm.ModelToObserver
 	dbConfig           database.Config
 	mutex              sync.Mutex
@@ -122,7 +124,7 @@ func (r *Orm) Connection(name string) contractsorm.Engine {
 	return r.connectionOrm(name, true)
 }
 
-func (r *Orm) observersSnapshot() []contractsorm.ModelToObserver {
+func (r *Orm) rootObserversSnapshot() []contractsorm.ModelToObserver {
 	if r.queries != nil {
 		r.queries.mu.RLock()
 		defer r.queries.mu.RUnlock()
@@ -131,7 +133,44 @@ func (r *Orm) observersSnapshot() []contractsorm.ModelToObserver {
 
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	if r.isolatedSession {
+		return slices.Clone(r.baseObservers)
+	}
 	return slices.Clone(r.modelToObserver)
+}
+
+func (r *Orm) localObserversSnapshot() []contractsorm.ModelToObserver {
+	if !r.isolatedSession {
+		return nil
+	}
+
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	return slices.Clone(r.modelToObserver)
+}
+
+func (r *Orm) deriveConnectionOrm(name string, dbConfig database.Config, query contractsorm.EngineQuery, explicit bool, rootObservers []contractsorm.ModelToObserver) *Orm {
+	if r.isolatedSession {
+		return &Orm{
+			ctx:                r.ctx,
+			config:             r.config,
+			connection:         name,
+			dbConfig:           dbConfig,
+			log:                r.log,
+			isolatedSession:    true,
+			explicitConnection: explicit,
+			baseObservers:      slices.Clone(rootObservers),
+			modelToObserver:    r.localObserversSnapshot(),
+			query:              query,
+			queries:            r.queries,
+			fresh:              r.fresh,
+			telemetryResolver:  r.telemetryResolver,
+		}
+	}
+
+	orm := NewOrm(r.ctx, r.config, name, dbConfig, query, r.queries, r.log, rootObservers, r.fresh, r.telemetryResolver)
+	orm.explicitConnection = explicit
+	return orm
 }
 
 func (r *Orm) connectionOrm(name string, explicit bool) *Orm {
@@ -140,16 +179,14 @@ func (r *Orm) connectionOrm(name string, explicit bool) *Orm {
 	}
 
 	if r.queries == nil {
-		observers := r.observersSnapshot()
+		observers := r.rootObserversSnapshot()
 		query, dbConfig, err := gorm.BuildQuery(r.ctx, r.config, name, r.log, observers, r.telemetryResolver)
 		if err != nil || query == nil {
 			if r.log != nil {
 				r.log.Errorf("[Orm] Init %s connection error: %v", name, err)
 			}
 		}
-		orm := NewOrm(r.ctx, r.config, name, dbConfig, query, nil, r.log, observers, r.fresh, r.telemetryResolver)
-		orm.explicitConnection = explicit
-		return orm
+		return r.deriveConnectionOrm(name, dbConfig, query, explicit, observers)
 	}
 
 	r.queries.mu.RLock()
@@ -157,18 +194,14 @@ func (r *Orm) connectionOrm(name string, explicit bool) *Orm {
 	observers := slices.Clone(r.queries.observers)
 	r.queries.mu.RUnlock()
 	if exist && queryConnectionIsCurrent(instance.query) {
-		orm := NewOrm(r.ctx, r.config, name, instance.dbConfig, instance.query, r.queries, r.log, observers, r.fresh, r.telemetryResolver)
-		orm.explicitConnection = explicit
-		return orm
+		return r.deriveConnectionOrm(name, instance.dbConfig, instance.query, explicit, observers)
 	}
 
 	r.queries.mu.Lock()
 	defer r.queries.mu.Unlock()
 	observers = slices.Clone(r.queries.observers)
 	if instance, exist := r.queries.connections[name]; exist && queryConnectionIsCurrent(instance.query) {
-		orm := NewOrm(r.ctx, r.config, name, instance.dbConfig, instance.query, r.queries, r.log, observers, r.fresh, r.telemetryResolver)
-		orm.explicitConnection = explicit
-		return orm
+		return r.deriveConnectionOrm(name, instance.dbConfig, instance.query, explicit, observers)
 	}
 	query, dbConfig, err := gorm.BuildQuery(context.Background(), r.config, name, r.log, observers, r.telemetryResolver)
 	if err != nil || query == nil {
@@ -176,16 +209,12 @@ func (r *Orm) connectionOrm(name string, explicit bool) *Orm {
 			r.log.Errorf("[Orm] Init %s connection error: %v", name, err)
 		}
 
-		orm := NewOrm(r.ctx, r.config, name, dbConfig, nil, r.queries, r.log, observers, r.fresh, r.telemetryResolver)
-		orm.explicitConnection = explicit
-		return orm
+		return r.deriveConnectionOrm(name, dbConfig, nil, explicit, observers)
 	}
 
 	r.queries.connections[name] = cachedConnection{query: query, dbConfig: dbConfig}
 
-	orm := NewOrm(r.ctx, r.config, name, dbConfig, query, r.queries, r.log, observers, r.fresh, r.telemetryResolver)
-	orm.explicitConnection = explicit
-	return orm
+	return r.deriveConnectionOrm(name, dbConfig, query, explicit, observers)
 }
 
 func queryConnectionIsCurrent(query contractsorm.EngineQuery) bool {
@@ -215,15 +244,31 @@ func (r *Orm) Name() string {
 }
 
 func (r *Orm) Observe(model any, observer contractsorm.Observer) {
+	if observer == nil {
+		return
+	}
 	entry := contractsorm.ModelToObserver{
 		Model:    model,
 		Observer: observer,
 	}
 
+	if r.isolatedSession {
+		r.mutex.Lock()
+		next := make([]contractsorm.ModelToObserver, len(r.modelToObserver)+1)
+		copy(next, r.modelToObserver)
+		next[len(r.modelToObserver)] = entry
+		r.modelToObserver = next
+		r.mutex.Unlock()
+		return
+	}
+
 	var queries []contractsorm.EngineQuery
 	if r.queries != nil {
 		r.queries.mu.Lock()
-		r.queries.observers = append(r.queries.observers, entry)
+		next := make([]contractsorm.ModelToObserver, len(r.queries.observers)+1)
+		copy(next, r.queries.observers)
+		next[len(r.queries.observers)] = entry
+		r.queries.observers = next
 		queries = make([]contractsorm.EngineQuery, 0, len(r.queries.connections))
 		for _, connection := range r.queries.connections {
 			if connection.query != nil {
@@ -233,7 +278,10 @@ func (r *Orm) Observe(model any, observer contractsorm.Observer) {
 		r.queries.mu.Unlock()
 	} else {
 		r.mutex.Lock()
-		r.modelToObserver = append(r.modelToObserver, entry)
+		next := make([]contractsorm.ModelToObserver, len(r.modelToObserver)+1)
+		copy(next, r.modelToObserver)
+		next[len(r.modelToObserver)] = entry
+		r.modelToObserver = next
 		r.mutex.Unlock()
 	}
 
@@ -268,6 +316,13 @@ func (r *Orm) NewQuery() contractsorm.EngineQuery {
 	if r.explicitConnection {
 		if gq, ok := query.(*gorm.OrmBuilder); ok {
 			gq.SetExplicitConnection(true)
+		}
+	}
+	if r.isolatedSession {
+		if qwo, ok := query.(contractsorm.QueryWithObserver); ok {
+			for _, obs := range r.localObserversSnapshot() {
+				qwo.Observe(obs.Model, obs.Observer)
+			}
 		}
 	}
 
@@ -363,7 +418,19 @@ func (r *Orm) Transaction(txFunc func(tx contractsorm.EngineQuery) error) (err e
 }
 
 func (r *Orm) WithContext(ctx context.Context) contractsorm.Engine {
-	orm := NewOrm(ctx, r.config, r.connection, r.dbConfig, r.query, r.queries, r.log, r.observersSnapshot(), r.fresh, r.telemetryResolver)
-	orm.explicitConnection = r.explicitConnection
-	return orm
+	return &Orm{
+		ctx:                ctx,
+		config:             r.config,
+		connection:         r.connection,
+		dbConfig:           r.dbConfig,
+		log:                r.log,
+		isolatedSession:    true,
+		explicitConnection: r.explicitConnection,
+		baseObservers:      r.rootObserversSnapshot(),
+		modelToObserver:    r.localObserversSnapshot(),
+		query:              r.query,
+		queries:            r.queries,
+		fresh:              r.fresh,
+		telemetryResolver:  r.telemetryResolver,
+	}
 }

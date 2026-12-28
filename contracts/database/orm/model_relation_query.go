@@ -137,23 +137,25 @@ func (c relationChain[R, Self]) WithContext(ctx context.Context) Self {
 	return c.wrapNext(raw)
 }
 
-// Observe registers observer for related model R on this typed relation builder.
+// Observe returns an isolated copy of this typed relation builder with observer registered for
+// related model R, leaving c untouched.
 func (c relationChain[R, Self]) Observe(observer Observer) Self {
-	raw := c.safeRel()
 	if observer == nil {
-		return c.wrapNext(raw)
+		return c.wrapNext(c.safeRel())
 	}
-	if qwo, ok := raw.(QueryWithObserver); ok {
+	next := c.cloneRaw()
+	if qwo, ok := next.(QueryWithObserver); ok {
 		qwo.Observe(new(R), observer)
-		return c.wrapNext(raw)
+		return c.wrapNext(next)
 	}
-	if unwrapper, ok := raw.(interface{ UnwrapBuilder() EngineQuery }); ok {
+	if unwrapper, ok := next.(interface{ UnwrapBuilder() EngineQuery }); ok {
 		if inner, ok := unwrapper.UnwrapBuilder().(QueryWithObserver); ok {
 			inner.Observe(new(R), observer)
+			return c.wrapNext(next)
 		}
 	}
 
-	return c.wrapNext(raw)
+	return c.wrapNext(next)
 }
 
 // --- Connection, Context & Transaction State ----------------------------------------------------
@@ -415,10 +417,6 @@ func (c relationChain[R, Self]) Increment(column string, args ...any) (*db.Resul
 
 func (c relationChain[R, Self]) Decrement(column string, args ...any) (*db.Result, error) {
 	return c.safeRel().Decrement(column, args...)
-}
-
-func (c relationChain[R, Self]) WithoutTimestamps(callback func() error) error {
-	return c.safeRel().WithoutTimestamps(callback)
 }
 
 func (c relationChain[R, Self]) UsesTimestamps() bool {
@@ -752,7 +750,7 @@ func (c relationChain[R, Self]) WithAttributes(attributes any, args ...any) Self
 }
 
 func (c relationChain[R, Self]) WithoutEvents() Self {
-	return c.wrap(c.safeRel().WithoutEvents())
+	return c.wrapNext(c.cloneRaw().WithoutEvents())
 }
 
 func (c relationChain[R, Self]) WithoutTouching() Self {
@@ -761,6 +759,10 @@ func (c relationChain[R, Self]) WithoutTouching() Self {
 
 func (c relationChain[R, Self]) WithoutTouchingOn(models ...any) Self {
 	return c.wrapNext(c.cloneRaw().WithoutTouchingOn(models...))
+}
+
+func (c relationChain[R, Self]) WithoutTimestamps() Self {
+	return c.wrapNext(c.cloneRaw().WithoutTimestamps())
 }
 
 func (c relationChain[R, Self]) WithTrashed() Self {

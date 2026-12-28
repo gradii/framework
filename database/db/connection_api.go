@@ -15,20 +15,33 @@ import (
 	"github.com/gradii/framework/support/carbon"
 )
 
+func (r *DB) targetHooks() *connectionHooks {
+	if r.isolated && r.state.localHooks != nil {
+		return r.state.localHooks
+	}
+	if r.state.rootHooks == nil {
+		r.state.rootHooks = r.resolveRootHooks()
+	}
+	return r.state.rootHooks
+}
+
 func (r *DB) Listen(callback func(db.QueryExecuted)) {
-	r.state.hooks.mu.Lock()
-	defer r.state.hooks.mu.Unlock()
-	r.state.hooks.listeners = append(r.state.hooks.listeners, callback)
+	hooks := r.targetHooks()
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	hooks.listeners = append(hooks.listeners, callback)
 }
 func (r *DB) BeforeExecuting(callback func(context.Context, string, []any) error) {
-	r.state.hooks.mu.Lock()
-	defer r.state.hooks.mu.Unlock()
-	r.state.hooks.before = append(r.state.hooks.before, callback)
+	hooks := r.targetHooks()
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	hooks.before = append(hooks.before, callback)
 }
 func (r *DB) WhenQueryingForLongerThan(duration time.Duration, callback func(db.QueryExecuted)) {
-	r.state.hooks.mu.Lock()
-	defer r.state.hooks.mu.Unlock()
-	r.state.hooks.durations = append(r.state.hooks.durations, queryDurationHandler{duration: duration, callback: callback})
+	hooks := r.targetHooks()
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	hooks.durations = append(hooks.durations, queryDurationHandler{duration: duration, callback: callback})
 }
 func (r *DB) TotalQueryDuration() time.Duration {
 	r.state.mu.Lock()
@@ -43,19 +56,62 @@ func (r *DB) ResetTotalQueryDuration() {
 func (r *DB) AllowQueryDurationHandlersToRunAgain() {
 	r.state.mu.Lock()
 	defer r.state.mu.Unlock()
-	r.state.fired = make(map[int]bool)
+	r.state.firedRoot = make(map[int]bool)
+	r.state.firedLocal = make(map[int]bool)
+}
+func (r *DB) isolatedTarget() *DB {
+	if r == nil || r.isolated {
+		return r
+	}
+	if r.driver != nil && len(r.driver.Pool().Writers) > 0 {
+		if child, ok := r.WithContext(r.ctx).(*DB); ok && child != nil {
+			return child
+		}
+	}
+	session := r.newSessionScope()
+	var state *connectionState
+	if r.state != nil {
+		state = r.state.newContext()
+	} else {
+		state = newConnectionState("", "")
+	}
+	state.rootHooks = r.resolveRootHooks()
+	state.localHooks = session.hooks
+	state.session = session
+
+	child := *r
+	child.state = state
+	child.session = session
+	child.isolated = true
+	if baseTx, ok := r.Tx.(*Tx); ok && baseTx != nil {
+		txCopy := *baseTx
+		txCopy.state = state
+		child.Tx = &txCopy
+	}
+	if name := child.Name(); name != "" {
+		session.connections[name] = &child
+	}
+	return &child
 }
 func (r *DB) Sticky(enabled bool) db.DB {
-	r.state.mu.Lock()
-	defer r.state.mu.Unlock()
-	r.state.sticky = enabled
-	return r
+	target := r.isolatedTarget()
+	if target == nil || target.state == nil {
+		return target
+	}
+	target.state.mu.Lock()
+	target.state.sticky = enabled
+	target.state.mu.Unlock()
+	return target
 }
 func (r *DB) UseWriteConnectionWhenReading(enabled bool) db.DB {
-	r.state.mu.Lock()
-	defer r.state.mu.Unlock()
-	r.state.forceWriter = enabled
-	return r
+	target := r.isolatedTarget()
+	if target == nil || target.state == nil {
+		return target
+	}
+	target.state.mu.Lock()
+	target.state.forceWriter = enabled
+	target.state.mu.Unlock()
+	return target
 }
 func (r *DB) HasModifiedRecords() bool {
 	r.state.mu.Lock()
@@ -182,10 +238,10 @@ func (r *DB) Reconnect(connection ...string) (db.DB, error) {
 		r.queries.mu.Unlock()
 		return nil, err
 	}
+	rootHooks := r.resolveRootHooksLocked()
 	fresh.queries = r.queries
-	if r.state != nil {
-		fresh.state.hooks = r.state.hooks
-	}
+	fresh.state.rootHooks = rootHooks
+	fresh.state.localHooks = nil
 	r.queries.m[name] = fresh
 	r.queries.mu.Unlock()
 
@@ -195,8 +251,17 @@ func (r *DB) Reconnect(connection ...string) (db.DB, error) {
 	}
 	if r.isolated && r.session != nil {
 		r.session.mu.Lock()
-		if sessDB, ok := r.session.connections[name]; ok && sessDB.slot != nil {
-			sessDB.slot.store(freshConn, freshInst)
+		if r.session.hooks == nil {
+			r.session.hooks = &connectionHooks{}
+		}
+		if sessDB, ok := r.session.connections[name]; ok {
+			if sessDB.slot != nil {
+				sessDB.slot.store(freshConn, freshInst)
+			}
+			if sessDB.state != nil {
+				sessDB.state.rootHooks = rootHooks
+				sessDB.state.localHooks = r.session.hooks
+			}
 		}
 		r.session.mu.Unlock()
 		return r.sessionConnection(name), nil

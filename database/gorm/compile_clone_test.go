@@ -11,34 +11,35 @@ import (
 )
 
 func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
-	t.Run("explicit table compiles directly on r.query with zero clones", func(t *testing.T) {
-		q := compiledQuery(t, nil).Table("rel_users").Where("id", 1).(*OrmBuilder)
+	t.Run("unowned shared builder clones r.query so From and error state are never mutated in place", func(t *testing.T) {
+		q := compiledQuery(t, &relUser{}).Where("id", 1).(*OrmBuilder)
+		require.Nil(t, q.query.State().From)
+		require.False(t, q.owned)
 
 		scoped := q.applyScopes()
 		assert.Same(t, q, scoped, "unscoped applyScopes must return receiver directly")
 
 		builder, restore, err := scoped.compileBuilder(compileModeSelect, false)
 		require.NoError(t, err)
-		assert.Same(t, q.query, builder, "unscoped compileBuilder must reuse r.query without cloning")
-		require.NotNil(t, restore, "zero-clone path returns restore to clear transient compile errors")
+		assert.NotSame(t, q.query, builder, "unowned compileBuilder must clone r.query rather than mutating From in place")
+		assert.Nil(t, restore)
+		assert.Equal(t, "rel_users", builder.State().From)
+		assert.Nil(t, q.query.State().From, "shared receiver From must remain nil even during compilation")
 
 		sql, bindings := builder.ToSelectSQL()
-		restore()
 		assert.Equal(t, `select * from "rel_users" where "id" = ?`, sql)
 		assert.Equal(t, []any{1}, bindings)
-		assert.Equal(t, "rel_users", q.query.State().From, "explicit From must remain intact")
+		assert.Nil(t, q.query.State().From)
 	})
 
-	t.Run("model-derived table temporarily binds From and restores it with zero clones", func(t *testing.T) {
+	t.Run("owned per-call clone compiles directly on owned.query with zero extra clones", func(t *testing.T) {
 		q := compiledQuery(t, &relUser{}).Where("id", 1).(*OrmBuilder)
-		require.Nil(t, q.query.State().From)
+		owned := q.cloneOwned()
+		require.True(t, owned.owned)
 
-		scoped := q.applyScopes()
-		assert.Same(t, q, scoped)
-
-		builder, restore, err := scoped.compileBuilder(compileModeSelect, false)
+		builder, restore, err := owned.compileBuilder(compileModeSelect, false)
 		require.NoError(t, err)
-		assert.Same(t, q.query, builder)
+		assert.Same(t, owned.query, builder, "owned compileBuilder must reuse owned.query without cloning a second time")
 		require.NotNil(t, restore)
 		assert.Equal(t, "rel_users", builder.State().From)
 
@@ -47,10 +48,10 @@ func TestCompileBuilder_ZeroCloneOnUnscopedQuery(t *testing.T) {
 
 		assert.Equal(t, `select * from "rel_users" where "id" = ?`, sql)
 		assert.Equal(t, []any{1}, bindings)
-		assert.Nil(t, q.query.State().From, "restore must clear model-derived From on receiver")
+		assert.Nil(t, owned.query.State().From, "restore clears model-derived From on owned copy")
 	})
 
-	t.Run("forTarget shares r.query and leaves receiver model untouched", func(t *testing.T) {
+	t.Run("forTarget shares r.query while compileSelect leaves receiver model and From untouched", func(t *testing.T) {
 		q := compiledQuery(t, nil).Where("id", 1).(*OrmBuilder)
 
 		withD := q.forTarget(&relUser{})

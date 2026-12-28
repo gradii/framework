@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,8 +25,24 @@ type connectionHooks struct {
 	listeners          []func(db.QueryExecuted)
 	durations          []queryDurationHandler
 }
+
+func (h *connectionHooks) clone() *connectionHooks {
+	if h == nil {
+		return &connectionHooks{}
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return &connectionHooks{
+		beforeTransactions: slices.Clone(h.beforeTransactions),
+		before:             slices.Clone(h.before),
+		listeners:          slices.Clone(h.listeners),
+		durations:          slices.Clone(h.durations),
+	}
+}
+
 type sessionScope struct {
 	mu          sync.Mutex
+	hooks       *connectionHooks
 	pretending  bool
 	logging     bool
 	pretendLog  []db.QueryExecuted
@@ -99,8 +116,10 @@ type connectionState struct {
 	mu             sync.Mutex
 	name           string
 	driver         string
-	hooks          *connectionHooks
+	rootHooks      *connectionHooks
+	localHooks     *connectionHooks
 	session        *sessionScope
+	sharedRoot     bool
 	sticky         bool
 	modified       bool
 	forceWriter    bool
@@ -108,19 +127,50 @@ type connectionState struct {
 	logging        bool
 	queryLog       []db.QueryExecuted
 	total          time.Duration
-	fired          map[int]bool
+	firedRoot      map[int]bool
+	firedLocal     map[int]bool
 	useUpsertAlias bool
 	serverVersion  func(context.Context) (string, error)
 }
 
 func newConnectionState(name, driver string) *connectionState {
-	return &connectionState{name: name, driver: driver, hooks: &connectionHooks{}, fired: make(map[int]bool)}
+	return &connectionState{
+		name:       name,
+		driver:     driver,
+		rootHooks:  &connectionHooks{},
+		firedRoot:  make(map[int]bool),
+		firedLocal: make(map[int]bool),
+	}
 }
+
+func (s *connectionState) targetHooks() *connectionHooks {
+	if s.localHooks != nil {
+		return s.localHooks
+	}
+	if s.rootHooks == nil {
+		s.rootHooks = &connectionHooks{}
+	}
+	return s.rootHooks
+}
+
 func (s *connectionState) newContext() *connectionState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &connectionState{name: s.name, driver: s.driver, hooks: s.hooks, sticky: s.sticky,
-		useUpsertAlias: s.useUpsertAlias, serverVersion: s.serverVersion, fired: make(map[int]bool)}
+	var localHooks *connectionHooks
+	if s.localHooks != nil {
+		localHooks = s.localHooks.clone()
+	}
+	return &connectionState{
+		name:           s.name,
+		driver:         s.driver,
+		rootHooks:      s.rootHooks,
+		localHooks:     localHooks,
+		sticky:         s.sticky,
+		useUpsertAlias: s.useUpsertAlias,
+		serverVersion:  s.serverVersion,
+		firedRoot:      make(map[int]bool),
+		firedLocal:     make(map[int]bool),
+	}
 }
 func (s *connectionState) useWriter() bool {
 	s.mu.Lock()
@@ -148,9 +198,17 @@ func (s *connectionState) beforeQuery(ctx context.Context, statement string, bin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.hooks.mu.RLock()
-	callbacks := append([]func(context.Context, string, []any) error(nil), s.hooks.before...)
-	s.hooks.mu.RUnlock()
+	var callbacks []func(context.Context, string, []any) error
+	if s.rootHooks != nil {
+		s.rootHooks.mu.RLock()
+		callbacks = append(callbacks, s.rootHooks.before...)
+		s.rootHooks.mu.RUnlock()
+	}
+	if s.localHooks != nil && s.localHooks != s.rootHooks {
+		s.localHooks.mu.RLock()
+		callbacks = append(callbacks, s.localHooks.before...)
+		s.localHooks.mu.RUnlock()
+	}
 	for _, callback := range callbacks {
 		if err := callback(ctx, statement, copyBindings(bindings)); err != nil {
 			return err
@@ -160,24 +218,46 @@ func (s *connectionState) beforeQuery(ctx context.Context, statement string, bin
 }
 func (s *connectionState) completed(statement string, bindings []any, begin time.Time, modified bool) {
 	event := db.QueryExecuted{SQL: statement, Bindings: copyBindings(bindings), Duration: time.Since(begin), ConnectionName: s.name}
-	s.hooks.mu.RLock()
-	listeners := append([]func(db.QueryExecuted){}, s.hooks.listeners...)
-	handlers := append([]queryDurationHandler(nil), s.hooks.durations...)
-	s.hooks.mu.RUnlock()
+	var listeners []func(db.QueryExecuted)
+	var rootHandlers, localHandlers []queryDurationHandler
+	if s.rootHooks != nil {
+		s.rootHooks.mu.RLock()
+		listeners = append(listeners, s.rootHooks.listeners...)
+		rootHandlers = append(rootHandlers, s.rootHooks.durations...)
+		s.rootHooks.mu.RUnlock()
+	}
+	if s.localHooks != nil && s.localHooks != s.rootHooks {
+		s.localHooks.mu.RLock()
+		listeners = append(listeners, s.localHooks.listeners...)
+		localHandlers = append(localHandlers, s.localHooks.durations...)
+		s.localHooks.mu.RUnlock()
+	}
 	s.mu.Lock()
 	s.total += event.Duration
 	isPretending := s.pretending
 	session := s.session
-	if modified && !isPretending {
+	if modified && !isPretending && !s.sharedRoot {
 		s.modified = true
 	}
 	if s.logging || isPretending {
 		s.queryLog = append(s.queryLog, event)
 	}
+	if s.firedRoot == nil && len(rootHandlers) > 0 {
+		s.firedRoot = make(map[int]bool)
+	}
+	if s.firedLocal == nil && len(localHandlers) > 0 {
+		s.firedLocal = make(map[int]bool)
+	}
 	var callbacks []func(db.QueryExecuted)
-	for i, handler := range handlers {
-		if !s.fired[i] && s.total > handler.duration {
-			s.fired[i] = true
+	for i, handler := range rootHandlers {
+		if !s.firedRoot[i] && s.total > handler.duration {
+			s.firedRoot[i] = true
+			callbacks = append(callbacks, handler.callback)
+		}
+	}
+	for i, handler := range localHandlers {
+		if !s.firedLocal[i] && s.total > handler.duration {
+			s.firedLocal[i] = true
 			callbacks = append(callbacks, handler.callback)
 		}
 	}

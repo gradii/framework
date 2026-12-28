@@ -2,11 +2,14 @@ package db
 
 import (
 	"context"
+	"slices"
+	"sync"
 )
 
 type queryLogKey struct{}
 
 type queryLogValue struct {
+	mu        sync.Mutex
 	queryLogs []QueryLog
 	enabled   bool
 }
@@ -31,15 +34,23 @@ func EnableQueryLog(ctx context.Context) context.Context {
 }
 
 func GetQueryLog(ctx context.Context) []QueryLog {
+	if ctx == nil {
+		return nil
+	}
 	value := ctx.Value(queryLogKey{})
 	if value == nil {
 		return nil
 	}
 
-	queryLogValue := value.(*queryLogValue)
-	if !queryLogValue.enabled {
+	ql, ok := value.(*queryLogValue)
+	if !ok || ql == nil {
+		return nil
+	}
+	ql.mu.Lock()
+	defer ql.mu.Unlock()
+	if !ql.enabled {
 		return nil
 	}
 
-	return queryLogValue.queryLogs
+	return slices.Clone(ql.queryLogs)
 }

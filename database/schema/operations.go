@@ -34,9 +34,12 @@ func (r *Schema) WithWriteConnection(callback func(contractsschema.Schema) error
 	if r.executor != nil {
 		return callback(r)
 	}
-	r.constraints.mu.Lock()
-	pinned := r.constraints.connection != nil
-	r.constraints.mu.Unlock()
+	var pinned bool
+	if r.constraints != nil {
+		r.constraints.mu.Lock()
+		pinned = r.constraints.connection != nil
+		r.constraints.mu.Unlock()
+	}
 	if pinned {
 		return callback(r)
 	}
@@ -82,6 +85,9 @@ func (r *Schema) foreignKeySQL(enabled bool) (string, error) {
 func (r *Schema) DisableForeignKeyConstraints() error {
 	if r.db == nil {
 		return errors.DatabaseConnectionIsNil
+	}
+	if r.constraints == nil {
+		r.constraints = &schemaConstraintScope{}
 	}
 	r.constraints.mu.Lock()
 	existing := r.constraints.connection
@@ -147,9 +153,16 @@ func (r *Schema) DisableForeignKeyConstraints() error {
 	return nil
 }
 func (r *Schema) restoreForeignKeyConstraints(original bool) error {
-	r.constraints.mu.Lock()
-	connection, restore, close := r.constraints.connection, r.constraints.restore, r.constraints.close
-	r.constraints.mu.Unlock()
+	var (
+		connection db.Tx
+		restore    string
+		close      func() error
+	)
+	if r.constraints != nil {
+		r.constraints.mu.Lock()
+		connection, restore, close = r.constraints.connection, r.constraints.restore, r.constraints.close
+		r.constraints.mu.Unlock()
+	}
 	if !original {
 		var err error
 		restore, err = r.foreignKeySQL(true)
@@ -186,11 +199,15 @@ func (r *Schema) EnableForeignKeyConstraints() error { return r.restoreForeignKe
 
 // The callback's schema owns the pinned connection and restores its previous setting on exit.
 func (r *Schema) WithoutForeignKeyConstraints(callback func(contractsschema.Schema) error) (err error) {
-	r.constraints.mu.Lock()
-	existing := r.constraints.connection
-	r.constraints.mu.Unlock()
+	var existing db.Tx
+	if r.constraints != nil {
+		r.constraints.mu.Lock()
+		existing = r.constraints.connection
+		r.constraints.mu.Unlock()
+	}
 	if existing != nil {
-		return callback(r)
+		nested := *r
+		return callback(&nested)
 	}
 	scoped := *r
 	scoped.constraints = &schemaConstraintScope{}

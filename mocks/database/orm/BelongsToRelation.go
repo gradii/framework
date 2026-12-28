@@ -11450,19 +11450,21 @@ func (_c *BelongsToRelation_WithoutEvents_Call) RunAndReturn(run func() orm.Engi
 	return _c
 }
 
-// WithoutTimestamps provides a mock function with given fields: callback
-func (_m *BelongsToRelation) WithoutTimestamps(callback func() error) error {
-	ret := _m.Called(callback)
+// WithoutTimestamps provides a mock function with no fields
+func (_m *BelongsToRelation) WithoutTimestamps() orm.EngineQuery {
+	ret := _m.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for WithoutTimestamps")
 	}
 
-	var r0 error
-	if rf, ok := ret.Get(0).(func(func() error) error); ok {
-		r0 = rf(callback)
+	var r0 orm.EngineQuery
+	if rf, ok := ret.Get(0).(func() orm.EngineQuery); ok {
+		r0 = rf()
 	} else {
-		r0 = ret.Error(0)
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(orm.EngineQuery)
+		}
 	}
 
 	return r0
@@ -11474,24 +11476,23 @@ type BelongsToRelation_WithoutTimestamps_Call struct {
 }
 
 // WithoutTimestamps is a helper method to define mock.On call
-//   - callback func() error
-func (_e *BelongsToRelation_Expecter) WithoutTimestamps(callback interface{}) *BelongsToRelation_WithoutTimestamps_Call {
-	return &BelongsToRelation_WithoutTimestamps_Call{Call: _e.mock.On("WithoutTimestamps", callback)}
+func (_e *BelongsToRelation_Expecter) WithoutTimestamps() *BelongsToRelation_WithoutTimestamps_Call {
+	return &BelongsToRelation_WithoutTimestamps_Call{Call: _e.mock.On("WithoutTimestamps")}
 }
 
-func (_c *BelongsToRelation_WithoutTimestamps_Call) Run(run func(callback func() error)) *BelongsToRelation_WithoutTimestamps_Call {
+func (_c *BelongsToRelation_WithoutTimestamps_Call) Run(run func()) *BelongsToRelation_WithoutTimestamps_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(func() error))
+		run()
 	})
 	return _c
 }
 
-func (_c *BelongsToRelation_WithoutTimestamps_Call) Return(_a0 error) *BelongsToRelation_WithoutTimestamps_Call {
+func (_c *BelongsToRelation_WithoutTimestamps_Call) Return(_a0 orm.EngineQuery) *BelongsToRelation_WithoutTimestamps_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *BelongsToRelation_WithoutTimestamps_Call) RunAndReturn(run func(func() error) error) *BelongsToRelation_WithoutTimestamps_Call {
+func (_c *BelongsToRelation_WithoutTimestamps_Call) RunAndReturn(run func() orm.EngineQuery) *BelongsToRelation_WithoutTimestamps_Call {
 	_c.Call.Return(run)
 	return _c
 }

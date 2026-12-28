@@ -77,6 +77,15 @@ func ormSavepointSQL(grammar querybuilder.Grammar, driver, name string, rollback
 	return "SAVEPOINT " + name
 }
 
+func (r *ormTxRecord) isAncestorOfOrSame(candidate *ormTxRecord) bool {
+	for cur := candidate; cur != nil; cur = cur.parent {
+		if cur == r {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *ormTxManager) begin(ctx context.Context, parent *ormTxRecord, grammar querybuilder.Grammar, driver string) (*ormTxRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -88,6 +97,32 @@ func (m *ormTxManager) begin(ctx context.Context, parent *ormTxRecord, grammar q
 		return nil, errors.DatabaseTransactionOrder
 	}
 
+	level := parent.level + 1
+	stmt := ormSavepointSQL(grammar, driver, "trans"+strconv.Itoa(level), false)
+	if _, err := m.tx.ExecContext(ctx, stmt); err != nil {
+		return nil, err
+	}
+
+	record := &ormTxRecord{
+		level:  level,
+		parent: parent,
+	}
+	m.current = record
+	return record, nil
+}
+
+func (m *ormTxManager) beginSavepoint(ctx context.Context, base *ormTxRecord, grammar querybuilder.Grammar, driver string) (*ormTxRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.closed || base == nil || base.status != ormTxPending || m.current == nil || m.current.status != ormTxPending {
+		return nil, sql.ErrTxDone
+	}
+	if !base.isAncestorOfOrSame(m.current) {
+		return nil, errors.DatabaseTransactionOrder
+	}
+
+	parent := m.current
 	level := parent.level + 1
 	stmt := ormSavepointSQL(grammar, driver, "trans"+strconv.Itoa(level), false)
 	if _, err := m.tx.ExecContext(ctx, stmt); err != nil {

@@ -600,7 +600,7 @@ func (r *OrmBuilder) FirstOrNewRelation(parent any, relation string, attrs map[s
 	if err := r.err(); err != nil {
 		return err
 	}
-	defer r.withZeroFor(attrs, values)()
+	r = r.withZeroFor(attrs, values)
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -805,7 +805,7 @@ func (r *OrmBuilder) FirstOrCreateRelation(parent any, relation string, attrs ma
 	if err := r.err(); err != nil {
 		return err
 	}
-	defer r.withZeroFor(attrs, values)()
+	r = r.withZeroFor(attrs, values)
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -841,7 +841,7 @@ func (r *OrmBuilder) UpdateOrCreateRelation(parent any, relation string, attrs m
 	if err := r.err(); err != nil {
 		return err
 	}
-	defer r.withZeroFor(attrs, values)()
+	r = r.withZeroFor(attrs, values)
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -1071,6 +1071,9 @@ func (r *OrmBuilder) UpdateExistingPivotRelationOrFail(parent any, relation stri
 // prefix once when the statement is rendered.
 func (r *OrmBuilder) pivotTableQuery(table string) *OrmBuilder {
 	child := r.fresh()
+	child.withoutEvents = r.withoutEvents
+	child.withoutTimestamps = r.withoutTimestamps
+	child.withoutTouch = r.withoutTouch
 	child.query.From(table, "")
 
 	return child
@@ -1182,7 +1185,7 @@ func (r *OrmBuilder) CreateOrFirstRelation(parent any, relation string, attrs ma
 	if err := r.err(); err != nil {
 		return err
 	}
-	defer r.withZeroFor(attrs, values)()
+	r = r.withZeroFor(attrs, values)
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}
@@ -1219,7 +1222,7 @@ func (r *OrmBuilder) MakeRelation(parent any, relation string, attrs map[string]
 	if err := r.err(); err != nil {
 		return err
 	}
-	defer r.withZeroFor(attrs)()
+	r = r.withZeroFor(attrs)
 	if !isValidParent(parent) {
 		return errors.OrmRelationParentNotPointer.Args(parent)
 	}

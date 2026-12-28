@@ -158,8 +158,9 @@ func TestS7_4_SchemaRegisterDeduplicatesAcrossMultipleCalls(t *testing.T) {
 	s.Register([]contractsschema.Migration{m1, m2})
 	s.Register([]contractsschema.Migration{m2, m3, m1})
 
-	require.Len(t, s.migrations, 3)
-	assert.Equal(t, "2026_01_01_create_users", s.migrations[0].Signature())
-	assert.Equal(t, "2026_01_02_create_posts", s.migrations[1].Signature())
-	assert.Equal(t, "2026_01_03_create_comments", s.migrations[2].Signature())
+	migrations := s.Migrations()
+	require.Len(t, migrations, 3)
+	assert.Equal(t, "2026_01_01_create_users", migrations[0].Signature())
+	assert.Equal(t, "2026_01_02_create_posts", migrations[1].Signature())
+	assert.Equal(t, "2026_01_03_create_comments", migrations[2].Signature())
 }

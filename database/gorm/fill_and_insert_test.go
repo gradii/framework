@@ -139,13 +139,11 @@ func TestFillAndInsert_WithoutTimestampsAndWithAttributesPrecedence(t *testing.T
 		"Row1", int64(3), "custom-uuid",
 	}, stmt.args)
 
-	// WithoutTimestamps suspends created_at / updated_at on timestamped models.
+	// WithoutTimestamps suspends created_at / updated_at on derived handle without mutating qUser.
 	qUser, recUser := newFillInsertTestQuery(t, &fiUser{})
-	err = qUser.WithoutTimestamps(func() error {
-		_, innerErr := qUser.FillAndInsert(map[string]any{"email": "{{EMAIL_5xpmp4o3}}"})
-		return innerErr
-	})
+	_, err = qUser.WithoutTimestamps().FillAndInsert(map[string]any{"email": "{{EMAIL_5xpmp4o3}}"})
 	require.NoError(t, err)
+	assert.True(t, qUser.UsesTimestamps())
 	require.Equal(t, 1, recUser.count())
 	assert.Equal(t, `insert into "fi_users" ("email") values (?)`, recUser.at(t, 0).sql)
 }

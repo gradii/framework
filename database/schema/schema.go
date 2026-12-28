@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cast"
 
@@ -21,48 +22,109 @@ import (
 
 var _ contractsschema.Schema = (*Schema)(nil)
 
-type Schema struct {
-	executor         contractsdb.Tx
-	constraints      *schemaConstraintScope
-	charset          string
-	db               contractsdb.DB
-	driverName       string
-	databaseName     string
-	username         string
-	queryProcessor   processors.Processor
-	config           config.Config
-	driver           driver.Driver
-	grammar          driver.Grammar
-	log              log.Log
+type schemaRegistry struct {
+	mu               sync.RWMutex
 	migrations       []contractsschema.Migration
-	orm              contractsorm.Engine
-	rootOrm          contractsorm.Engine
-	rootConnection   string
-	prefix           string
-	processor        driver.Processor
-	schema           string
 	goTypes          []contractsschema.GoType
 	models           []any
 	modelsByFullName map[string]any
 }
 
+func newSchemaRegistry(migrations []contractsschema.Migration) *schemaRegistry {
+	return &schemaRegistry{
+		migrations:       slices.Clone(migrations),
+		goTypes:          defaultGoTypes(),
+		models:           make([]any, 0),
+		modelsByFullName: make(map[string]any),
+	}
+}
+
+func (r *schemaRegistry) clone() *schemaRegistry {
+	if r == nil {
+		return newSchemaRegistry(nil)
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	modelsByFullName := make(map[string]any, len(r.modelsByFullName))
+	for name, model := range r.modelsByFullName {
+		modelsByFullName[name] = model
+	}
+
+	return &schemaRegistry{
+		migrations:       slices.Clone(r.migrations),
+		goTypes:          slices.Clone(r.goTypes),
+		models:           slices.Clone(r.models),
+		modelsByFullName: modelsByFullName,
+	}
+}
+
+type Schema struct {
+	executor             contractsdb.Tx
+	constraints          *schemaConstraintScope
+	registry             *schemaRegistry
+	defaultStringLength  *int
+	defaultTimePrecision *int
+	charset              string
+	connectionName       string
+	db                   contractsdb.DB
+	driverName           string
+	databaseName         string
+	username             string
+	queryProcessor       processors.Processor
+	config               config.Config
+	driver               driver.Driver
+	grammar              driver.Grammar
+	log                  log.Log
+	orm                  contractsorm.Engine
+	rootOrm              contractsorm.Engine
+	rootConnection       string
+	prefix               string
+	processor            driver.Processor
+	schema               string
+}
+
+func (r *Schema) ensureRegistry() *schemaRegistry {
+	if r.registry == nil {
+		r.registry = newSchemaRegistry(nil)
+	}
+	return r.registry
+}
+
 func NewSchema(config config.Config, log log.Log, orm contractsorm.Engine, databaseDriver driver.Driver, migrations []contractsschema.Migration, connections ...contractsdb.DB) (*Schema, error) {
+	return newSchema(config, log, orm, databaseDriver, migrations, "", connections...)
+}
+
+func newSchema(config config.Config, log log.Log, orm contractsorm.Engine, databaseDriver driver.Driver, migrations []contractsschema.Migration, explicitConnection string, connections ...contractsdb.DB) (*Schema, error) {
 	var connection contractsdb.DB
 	if len(connections) > 0 {
 		connection = connections[0]
 	}
 	if databaseDriver == nil {
+		resolvedConn := explicitConnection
+		if resolvedConn == "" && connection != nil {
+			resolvedConn = connection.Name()
+		}
+		if resolvedConn == "" && orm != nil && config != nil {
+			resolvedConn = config.GetString("database.default")
+		}
+		var rootConnection string
+		var rootOrm contractsorm.Engine
+		if orm != nil && resolvedConn != "" {
+			rootConnection = resolvedConn
+			rootOrm = orm
+		}
 		return &Schema{
-			constraints:      &schemaConstraintScope{},
-			db:               connection,
-			config:           config,
-			driver:           databaseDriver,
-			log:              log,
-			migrations:       migrations,
-			orm:              orm,
-			goTypes:          defaultGoTypes(),
-			models:           make([]any, 0),
-			modelsByFullName: make(map[string]any),
+			constraints:    &schemaConstraintScope{},
+			registry:       newSchemaRegistry(migrations),
+			connectionName: resolvedConn,
+			db:             connection,
+			config:         config,
+			driver:         databaseDriver,
+			log:            log,
+			orm:            orm,
+			rootOrm:        rootOrm,
+			rootConnection: rootConnection,
 		}, nil
 	}
 
@@ -82,34 +144,43 @@ func NewSchema(config config.Config, log log.Log, orm contractsorm.Engine, datab
 	}
 	processor := databaseDriver.Processor()
 
+	resolvedConn := explicitConnection
+	if resolvedConn == "" && connection != nil && orm != nil {
+		resolvedConn = connection.Name()
+	}
+	if resolvedConn == "" && writers[0].Connection != "" {
+		resolvedConn = writers[0].Connection
+	}
+	if resolvedConn == "" && orm != nil && config != nil {
+		resolvedConn = config.GetString("database.default")
+	}
+
 	var rootConnection string
 	var rootOrm contractsorm.Engine
-	if orm != nil && writers[0].Connection != "" {
-		rootConnection = writers[0].Connection
+	if orm != nil && resolvedConn != "" {
+		rootConnection = resolvedConn
 		rootOrm = orm
 	}
 
 	result := &Schema{
-		constraints:      &schemaConstraintScope{},
-		charset:          writers[0].Charset,
-		db:               connection,
-		driverName:       writers[0].Driver,
-		databaseName:     writers[0].Database,
-		username:         writers[0].Username,
-		config:           config,
-		driver:           databaseDriver,
-		grammar:          grammar,
-		log:              log,
-		migrations:       migrations,
-		orm:              orm,
-		rootOrm:          rootOrm,
-		rootConnection:   rootConnection,
-		prefix:           prefix,
-		processor:        processor,
-		schema:           schema,
-		goTypes:          defaultGoTypes(),
-		models:           make([]any, 0),
-		modelsByFullName: make(map[string]any),
+		constraints:    &schemaConstraintScope{},
+		registry:       newSchemaRegistry(migrations),
+		charset:        writers[0].Charset,
+		connectionName: resolvedConn,
+		db:             connection,
+		driverName:     writers[0].Driver,
+		databaseName:   writers[0].Database,
+		username:       writers[0].Username,
+		config:         config,
+		driver:         databaseDriver,
+		grammar:        grammar,
+		log:            log,
+		orm:            orm,
+		rootOrm:        rootOrm,
+		rootConnection: rootConnection,
+		prefix:         prefix,
+		processor:      processor,
+		schema:         schema,
 	}
 	if provider, ok := databaseDriver.(driver.DriverWithDialect); ok {
 		dialect := provider.Dialect()
@@ -368,17 +439,13 @@ func (r *Schema) legacyGetColumns(table string) ([]driver.Column, error) {
 }
 
 func (r *Schema) GetConnection() string {
-	var name string
 	if r.db != nil {
-		name = r.db.Name()
-	} else if r.orm != nil {
-		name = r.orm.Name()
+		return r.db.Name()
 	}
-	if r.rootOrm == nil && r.orm != nil && name != "" {
-		r.rootOrm = r.orm
-		r.rootConnection = name
+	if r.orm != nil {
+		return r.orm.Name()
 	}
-	return name
+	return r.connectionName
 }
 
 func (r *Schema) connName() string {
@@ -439,12 +506,17 @@ func (r *Schema) legacyGetIndexes(table string) ([]driver.Index, error) {
 // (no dot), it automatically prepends "models." to the name. Returns nil if the model
 // is not found in the registry.
 func (r *Schema) GetModel(name string) any {
+	if r.registry == nil {
+		return nil
+	}
 	// If no dot, assume "models" package
 	if !strings.Contains(name, ".") {
 		name = "models." + name
 	}
 
-	return r.modelsByFullName[name]
+	r.registry.mu.RLock()
+	defer r.registry.mu.RUnlock()
+	return r.registry.modelsByFullName[name]
 }
 
 func (r *Schema) legacyGetTables() ([]driver.Table, error) {
@@ -475,7 +547,12 @@ func (r *Schema) legacyGetViews() ([]driver.View, error) {
 }
 
 func (r *Schema) GoTypes() []contractsschema.GoType {
-	return r.goTypes
+	if r.registry == nil {
+		return nil
+	}
+	r.registry.mu.RLock()
+	defer r.registry.mu.RUnlock()
+	return slices.Clone(r.registry.goTypes)
 }
 
 func (r *Schema) HasColumn(table, column string) bool {
@@ -546,7 +623,19 @@ func (r *Schema) HasType(name string) bool {
 }
 
 func (r *Schema) Migrations() []contractsschema.Migration {
-	return r.migrations
+	if r.registry == nil {
+		return nil
+	}
+	r.registry.mu.RLock()
+	defer r.registry.mu.RUnlock()
+	return slices.Clone(r.registry.migrations)
+}
+
+func (r *Schema) SetMigrations(migrations []contractsschema.Migration) {
+	reg := r.ensureRegistry()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.migrations = slices.Clone(migrations)
 }
 
 func (r *Schema) Orm() *contractsorm.Orm {
@@ -578,8 +667,12 @@ func (r *Schema) Prune() error {
 }
 
 func (r *Schema) Register(migrations []contractsschema.Migration) {
-	existingSignatures := make(map[string]bool, len(r.migrations)+len(migrations))
-	for _, existing := range r.migrations {
+	reg := r.ensureRegistry()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
+	existingSignatures := make(map[string]bool, len(reg.migrations)+len(migrations))
+	for _, existing := range reg.migrations {
 		existingSignatures[existing.Signature()] = true
 	}
 
@@ -590,7 +683,7 @@ func (r *Schema) Register(migrations []contractsschema.Migration) {
 			color.Errorf("Duplicate migration signature: %s in %T\n", signature, migration)
 		} else {
 			existingSignatures[signature] = true
-			r.migrations = append(r.migrations, migration)
+			reg.migrations = append(reg.migrations, migration)
 		}
 	}
 }
@@ -620,7 +713,10 @@ func (r *Schema) SetConnection(name string) {
 		}
 	}
 	r.charset = schema.charset
+	r.connectionName = schema.connectionName
 	r.constraints = schema.constraints
+	r.defaultStringLength = schema.defaultStringLength
+	r.defaultTimePrecision = schema.defaultTimePrecision
 	r.executor = schema.executor
 	r.driver = schema.driver
 	r.grammar = schema.grammar
@@ -636,7 +732,7 @@ func (r *Schema) SetConnection(name string) {
 }
 
 func (r *Schema) newConnection(name string) (*Schema, error) {
-	connection := r.connectionName(name)
+	connection := r.connectionNameFor(name)
 	connectionDriver, err := r.driverForConnection(connection)
 	if err != nil {
 		return nil, err
@@ -652,7 +748,7 @@ func (r *Schema) newConnection(name string) (*Schema, error) {
 	} else if r.orm != nil {
 		connectionORM = r.orm.Connection(connection)
 	}
-	schema, err := NewSchema(r.config, r.log, connectionORM, connectionDriver, r.migrations, connectionDB)
+	schema, err := newSchema(r.config, r.log, connectionORM, connectionDriver, nil, connection, connectionDB)
 	if err != nil {
 		return nil, err
 	}
@@ -662,17 +758,14 @@ func (r *Schema) newConnection(name string) (*Schema, error) {
 		schema.rootConnection = r.rootConnection
 	}
 
-	schema.goTypes = slices.Clone(r.goTypes)
-	schema.models = slices.Clone(r.models)
-	schema.modelsByFullName = make(map[string]any, len(r.modelsByFullName))
-	for name, model := range r.modelsByFullName {
-		schema.modelsByFullName[name] = model
+	if r.registry != nil {
+		schema.registry = r.registry.clone()
 	}
 
 	return schema, nil
 }
 
-func (r *Schema) connectionName(name string) string {
+func (r *Schema) connectionNameFor(name string) string {
 	if name != "" {
 		return name
 	}
@@ -739,7 +832,11 @@ func (r *Schema) extendGoTypes(overrides []contractsschema.GoType) {
 		return
 	}
 
-	defaults := r.goTypes
+	reg := r.ensureRegistry()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
+	defaults := reg.goTypes
 	defaultPatterns := make(map[string]bool, len(defaults))
 	for _, d := range defaults {
 		defaultPatterns[d.Pattern] = true
@@ -775,10 +872,18 @@ func (r *Schema) extendGoTypes(overrides []contractsschema.GoType) {
 		result = append(result, d)
 	}
 
-	r.goTypes = result
+	reg.goTypes = result
 }
 
 func (r *Schema) extendModels(models []any) {
+	if len(models) == 0 {
+		return
+	}
+
+	reg := r.ensureRegistry()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
 	for _, m := range models {
 		fullName := getModelName(m)
 		if fullName == "" {
@@ -786,12 +891,12 @@ func (r *Schema) extendModels(models []any) {
 		}
 
 		// Use full name for duplicate detection
-		if _, exists := r.modelsByFullName[fullName]; exists {
+		if _, exists := reg.modelsByFullName[fullName]; exists {
 			continue
 		}
 
-		r.models = append(r.models, m)
-		r.modelsByFullName[fullName] = m
+		reg.models = append(reg.models, m)
+		reg.modelsByFullName[fullName] = m
 	}
 }
 

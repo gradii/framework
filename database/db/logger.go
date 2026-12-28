@@ -47,9 +47,13 @@ func (r *Logger) Log() log.Log {
 }
 
 func (r *Logger) Level(level logger.Level) logger.Logger {
-	r.level = level
+	if r == nil {
+		return nil
+	}
+	next := *r
+	next.level = level
 
-	return r
+	return &next
 }
 
 func (r *Logger) Infof(ctx context.Context, msg string, data ...any) {
@@ -115,20 +119,26 @@ func (r *Logger) Trace(ctx context.Context, begin *carbon.Carbon, sql string, ro
 }
 
 func addQueryLogToContext(ctx context.Context, sql string, time float64) {
+	if ctx == nil {
+		return
+	}
 	value := ctx.Value(queryLogKey{})
 	if value == nil {
 		return
 	}
 
-	queryLogValue := value.(*queryLogValue)
-	if !queryLogValue.enabled {
+	ql, ok := value.(*queryLogValue)
+	if !ok || ql == nil {
+		return
+	}
+	ql.mu.Lock()
+	defer ql.mu.Unlock()
+	if !ql.enabled {
 		return
 	}
 
-	queryLogValue.queryLogs = append(queryLogValue.queryLogs, QueryLog{
+	ql.queryLogs = append(ql.queryLogs, QueryLog{
 		Query: sql,
 		Time:  time,
 	})
-
-	_ = context.WithValue(ctx, queryLogKey{}, queryLogValue)
 }

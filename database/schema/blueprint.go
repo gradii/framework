@@ -37,23 +37,37 @@ const (
 )
 
 type Blueprint struct {
-	engine    string
-	charset   string
-	collation string
-	temporary bool
-	schema    schema.Schema
-	prefix    string
-	table     string
-	columns   []*ColumnDefinition
-	commands  []*driver.Command
+	engine               string
+	charset              string
+	collation            string
+	temporary            bool
+	schema               schema.Schema
+	prefix               string
+	table                string
+	columns              []*ColumnDefinition
+	commands             []*driver.Command
+	defaultStringLength  *int
+	defaultTimePrecision *int
 }
 
 func NewBlueprint(schema schema.Schema, prefix, table string) *Blueprint {
-	return &Blueprint{
+	bp := &Blueprint{
 		prefix: prefix,
 		schema: schema,
 		table:  table,
 	}
+	if owner, ok := schema.(*Schema); ok && owner != nil {
+		bp.defaultStringLength = owner.effectiveDefaultStringLength()
+		bp.defaultTimePrecision = owner.effectiveDefaultTimePrecision()
+	}
+	return bp
+}
+
+func (r *Blueprint) stringLength() int {
+	if r != nil && r.defaultStringLength != nil && *r.defaultStringLength > 0 {
+		return *r.defaultStringLength
+	}
+	return currentStringLength()
 }
 
 func (r *Blueprint) BigIncrements(column string) driver.ColumnDefinition {
@@ -84,7 +98,7 @@ func (r *Blueprint) Build(query orm.EngineQuery, grammar driver.Grammar) error {
 }
 
 func (r *Blueprint) Char(column string, length ...int) driver.ColumnDefinition {
-	defaultLength := currentStringLength()
+	defaultLength := r.stringLength()
 	if len(length) > 0 {
 		defaultLength = length[0]
 	}
@@ -463,7 +477,7 @@ func (r *Blueprint) SoftDeletesTz(column ...string) driver.ColumnDefinition {
 }
 
 func (r *Blueprint) String(column string, length ...int) driver.ColumnDefinition {
-	defaultLength := currentStringLength()
+	defaultLength := r.stringLength()
 	if len(length) > 0 {
 		defaultLength = length[0]
 	}
@@ -750,8 +764,9 @@ func (r *Blueprint) addImpliedCommands(grammar driver.Grammar) {
 
 func (r *Blueprint) createAndAddColumn(ttype, name string) *ColumnDefinition {
 	columnImpl := &ColumnDefinition{
-		name:  &name,
-		ttype: new(ttype),
+		defaultPrecision: r.defaultTimePrecision,
+		name:             &name,
+		ttype:            new(ttype),
 	}
 
 	r.columns = append(r.columns, columnImpl)

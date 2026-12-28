@@ -333,4 +333,71 @@ func TestRound2_SH7_And_SL2_InternalOrmFreshAndConcurrentObserve(t *testing.T) {
 		}
 		wg.Wait()
 	})
+
+	t.Run("isolated WithContext(ctx).Observe stays session-local without polluting global QueriesCache or sibling sessions", func(t *testing.T) {
+		mockCfg := mocksconfig.NewConfig(t)
+		mockCfg.EXPECT().GetString("database.default").Return("primary").Maybe()
+
+		primaryBuilder, _, _ := newExtOrmBuilder(t, mockCfg, "primary")
+		secondaryBuilder, _, _ := newExtOrmBuilder(t, mockCfg, "secondary")
+
+		cache := internal.NewQueriesCache(
+			map[string]contractsorm.EngineQuery{
+				"primary":   primaryBuilder,
+				"secondary": secondaryBuilder,
+			},
+			map[string]contractsdatabase.Config{
+				"primary":   {Driver: "sqlite", Connection: "primary"},
+				"secondary": {Driver: "sqlite", Connection: "secondary"},
+			},
+		)
+		rootOrm := internal.NewOrm(
+			context.Background(),
+			mockCfg,
+			"primary",
+			contractsdatabase.Config{Driver: "sqlite", Connection: "primary"},
+			primaryBuilder,
+			cache,
+			nil,
+			nil,
+			nil,
+			nil,
+		)
+
+		globalObs := &extObserverCounter{}
+		rootOrm.Observe(&extOrmParent{}, globalObs)
+
+		isoA := rootOrm.WithContext(context.Background())
+		isoB := rootOrm.WithContext(context.Background())
+
+		localObsA := &extObserverCounter{}
+		isoA.Observe(&extOrmParent{}, localObsA)
+
+		// Child WithContext and Connection derived from isoA inherit localObsA, while child WithContext Observe does not leak back up to isoA.
+		childA := isoA.WithContext(context.Background())
+		childObs := &extObserverCounter{}
+		childA.Observe(&extOrmParent{}, childObs)
+
+		require.NoError(t, isoA.NewQuery().Create(&extOrmParent{ID: 10}))
+		assert.Equal(t, int64(1), globalObs.creatingCount.Load())
+		assert.Equal(t, int64(1), localObsA.creatingCount.Load())
+		assert.Equal(t, int64(0), childObs.creatingCount.Load(), "child WithContext observer must not leak back onto parent isolated session")
+
+		require.NoError(t, isoA.Connection("secondary").NewQuery().Create(&extOrmParent{ID: 11}))
+		assert.Equal(t, int64(2), globalObs.creatingCount.Load())
+		assert.Equal(t, int64(2), localObsA.creatingCount.Load(), "isolated observer must propagate across Connection()")
+
+		require.NoError(t, childA.NewQuery().Create(&extOrmParent{ID: 12}))
+		assert.Equal(t, int64(3), globalObs.creatingCount.Load())
+		assert.Equal(t, int64(3), localObsA.creatingCount.Load())
+		assert.Equal(t, int64(1), childObs.creatingCount.Load())
+
+		// Root Orm and sibling WithContext session isoB must NEVER fire localObsA or childObs!
+		require.NoError(t, rootOrm.NewQuery().Create(&extOrmParent{ID: 13}))
+		require.NoError(t, rootOrm.Connection("secondary").NewQuery().Create(&extOrmParent{ID: 14}))
+		require.NoError(t, isoB.NewQuery().Create(&extOrmParent{ID: 15}))
+		assert.Equal(t, int64(6), globalObs.creatingCount.Load())
+		assert.Equal(t, int64(3), localObsA.creatingCount.Load(), "isolated observer must never leak to rootOrm, cached connections, or sibling sessions")
+		assert.Equal(t, int64(1), childObs.creatingCount.Load())
+	})
 }

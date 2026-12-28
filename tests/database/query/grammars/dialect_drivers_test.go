@@ -16,5 +16,4 @@ var (
 	NewSqliteGrammar    = sqlite.NewQueryGrammar
 	NewSqlServerGrammar = sqlserver.NewQueryGrammar
 	CustomOperators     = postgres.CustomOperators
-	CascadeOnTruncate   = postgres.CascadeOnTruncate
 )

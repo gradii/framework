@@ -140,13 +140,12 @@ func TestUpdateWithAStructHonoursWithZero(t *testing.T) {
 // naming the column writes it all the same, as SQL NULL.
 func TestCreateWithoutTimestampsWritesAWithZeroTimestampAsNull(t *testing.T) {
 	plain, recorder := newWithZeroQuery(t, &saveSemanticsUser{})
-	require.NoError(t, plain.WithoutTimestamps(func() error { return plain.Create(&saveSemanticsUser{Name: "a"}) }))
+	require.NoError(t, plain.WithoutTimestamps().Create(&saveSemanticsUser{Name: "a"}))
+	assert.True(t, plain.UsesTimestamps())
 	assert.Equal(t, `insert into "users" ("name") values (?)`, recorder.last(t).sql)
 
 	named, recorder := newWithZeroQuery(t, &saveSemanticsUser{})
-	require.NoError(t, named.WithZero("updated_at").WithoutTimestamps(func() error {
-		return named.Create(&saveSemanticsUser{Name: "a"})
-	}))
+	require.NoError(t, named.WithZero("updated_at").WithoutTimestamps().Create(&saveSemanticsUser{Name: "a"}))
 	insert := recorder.last(t)
 	assert.Equal(t, `insert into "users" ("name", "updated_at") values (?, ?)`, insert.sql)
 	assert.Nil(t, insert.args[1])
@@ -203,9 +202,7 @@ func TestWithZeroWildcardLeavesTheAutomaticTimestampsAlone(t *testing.T) {
 	assert.Equal(t, `update "users" set "age" = ?, "name" = ?, "updated_at" = ? where "id" = ?`, recorder.last(t).sql, "Update with a struct follows the same wildcard rule")
 
 	inserted, recorder := newWithZeroQuery(t, &withZeroStampedUser{})
-	require.NoError(t, inserted.WithZero("*").WithoutTimestamps(func() error {
-		return inserted.Create(&withZeroStampedUser{Name: "a"})
-	}))
+	require.NoError(t, inserted.WithZero("*").WithoutTimestamps().Create(&withZeroStampedUser{Name: "a"}))
 	assert.Equal(t, `insert into "users" ("age", "name") values (?, ?)`, recorder.last(t).sql, "an unstamped insert leaves the timestamps to the database under the wildcard")
 }
 
@@ -217,26 +214,20 @@ func TestWithZeroWildcardLeavesTheAutomaticTimestampsAlone(t *testing.T) {
 // when WithZero names it outright (as NULL), and never through the "*" wildcard.
 func TestSaveWithoutTimestampsWritesTheCarriedUpdatedAt(t *testing.T) {
 	named, recorder := newWithZeroQuery(t, &withZeroStampedUser{})
-	require.NoError(t, named.WithZero("updated_at").WithoutTimestamps(func() error {
-		return named.Save(&withZeroStampedUser{ID: 1, Name: "a"})
-	}))
+	require.NoError(t, named.WithZero("updated_at").WithoutTimestamps().Save(&withZeroStampedUser{ID: 1, Name: "a"}))
 	update := recorder.last(t)
 	assert.Equal(t, `update "users" set "name" = ?, "updated_at" = ? where "id" = ?`, update.sql, "WithZero names the zero updated_at")
 	assert.Nil(t, update.args[1])
 
 	carried, recorder := newWithZeroQuery(t, &withZeroStampedUser{})
 	at := carbon.NewDateTime(carbon.FromDateTime(2020, 1, 2, 3, 4, 5))
-	require.NoError(t, carried.WithoutTimestamps(func() error {
-		return carried.Save(&withZeroStampedUser{ID: 1, Name: "a", UpdatedAt: at})
-	}))
+	require.NoError(t, carried.WithoutTimestamps().Save(&withZeroStampedUser{ID: 1, Name: "a", UpdatedAt: at}))
 	update = recorder.last(t)
 	assert.Equal(t, `update "users" set "name" = ?, "updated_at" = ? where "id" = ?`, update.sql, "a carried updated_at is written as it is")
 	assert.NotNil(t, update.args[1])
 
 	wildcard, recorder := newWithZeroQuery(t, &withZeroStampedUser{})
-	require.NoError(t, wildcard.WithZero("*").WithoutTimestamps(func() error {
-		return wildcard.Save(&withZeroStampedUser{ID: 1, Name: "a"})
-	}))
+	require.NoError(t, wildcard.WithZero("*").WithoutTimestamps().Save(&withZeroStampedUser{ID: 1, Name: "a"}))
 	assert.Equal(t, `update "users" set "age" = ?, "name" = ? where "id" = ?`, recorder.last(t).sql, "the wildcard does not reach the automatic timestamps")
 }
 
@@ -261,11 +252,8 @@ func TestUpdateWithAStructWritesAWithZeroUpdatedAtAsNull(t *testing.T) {
 	assert.NotNil(t, recorder.last(t).args[1], "an unnamed zero updated_at is stamped")
 
 	unstamped, recorder := newWithZeroQuery(t, &withZeroStampedUser{})
-	require.NoError(t, unstamped.WithZero("updated_at").WithoutTimestamps(func() error {
-		_, err := unstamped.Where("id", 1).Update(withZeroStampedUser{Name: "a"})
-
-		return err
-	}))
+	_, err = unstamped.WithZero("updated_at").WithoutTimestamps().Where("id", 1).Update(withZeroStampedUser{Name: "a"})
+	require.NoError(t, err)
 	update = recorder.last(t)
 	assert.Equal(t, `update "users" set "name" = ?, "updated_at" = ? where "id" = ?`, update.sql)
 	assert.Nil(t, update.args[1])
@@ -285,9 +273,7 @@ func (withZeroTimeStampedUser) TableName() string { return "users" }
 // null Eloquent writes (oracle /tmp/r15vv/probe_ts.out T1), never the zero time.Time.
 func TestSaveWithoutTimestampsBindsAWithZeroUpdatedAtAsNull(t *testing.T) {
 	query, recorder := newWithZeroQuery(t, &withZeroTimeStampedUser{})
-	require.NoError(t, query.WithZero("updated_at").WithoutTimestamps(func() error {
-		return query.Save(&withZeroTimeStampedUser{ID: 1, Name: "a"})
-	}))
+	require.NoError(t, query.WithZero("updated_at").WithoutTimestamps().Save(&withZeroTimeStampedUser{ID: 1, Name: "a"}))
 	update := recorder.last(t)
 	assert.Equal(t, `update "users" set "name" = ?, "updated_at" = ? where "id" = ?`, update.sql)
 	assert.Nil(t, update.args[1], "the zero time.Time is written as NULL")

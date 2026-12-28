@@ -2,7 +2,6 @@ package timestamps
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,15 +21,14 @@ import (
 // the corpus's toDateTimeString() comparisons do.
 //
 // Laravel's timestamp suspension family is ported as far as the Go model design reaches:
-// HasTimestamps::withoutTimestamps became the query-level Query.WithoutTimestamps scope (a closure
-// that suspends the query's automatic created_at / updated_at stamping, re-entrantly, and restores
-// the state even when the callback fails), Query.UsesTimestamps is the query-side form of the
-// trait's usesTimestamps(), and the per-instance $timestamps flag became the Disabled field on
-// databaseorm.Timestamps, read back through its UsesTimestamps method. The class-scoped statics —
-// Eloquent::withoutTimestamps(), withoutTimestampsOn() and isIgnoringTimestamps(), which PHP scopes
-// to the model class through one static list — still have no Go counterpart, because the Go scope
-// suspends a query rather than a class; the test built on them
-// (testWithoutTimestampsRespectsClasses) is omitted rather than weakened.
+// HasTimestamps::withoutTimestamps became the immutable fluent WithoutTimestamps() method on Orm,
+// Tx, Query[T], and RelationQuery (returning an isolated handle with automatic created_at /
+// updated_at stamping disabled while leaving the original handle untouched and goroutine-safe),
+// Query.UsesTimestamps is the query-side form of the trait's usesTimestamps(), and the per-instance
+// $timestamps flag became the Disabled field on databaseorm.Timestamps, read back through its
+// UsesTimestamps method. The class-scoped statics — withoutTimestampsOn() and
+// isIgnoringTimestamps(), which PHP scopes to a model class list — have no Go counterpart; the test
+// built on them (testWithoutTimestampsRespectsClasses) is omitted rather than weakened.
 //
 // The SQL behind the ported behaviour was measured with the oracle
 // (.claude/laravel-oracle/oracle.php against illuminate/database v12.55.1, sqlite):
@@ -57,11 +55,6 @@ import (
 // '1995-01-01T00:00:00Z' for all three tables, where Laravel writes '1995-01-01 00:00:00' for the
 // default models and '788918400' for the 'U' models. The assertions here read the in-memory values,
 // which match; the byte encoding is an ORM-level divergence this corpus does not observe.
-
-// errTimestampsThrown stands in for the RuntimeException the corpus's throwing closure raises: the
-// Go form of "the closure threw" is the callback returning an error, which WithoutTimestamps
-// restores around and returns unchanged.
-var errTimestampsThrown = errors.New("thrown by the closure")
 
 // --- models ------------------------------------------------------------------
 
@@ -187,20 +180,13 @@ func TestTimestamps_WithoutTimestamp(t *testing.T) {
 
 	assert.True(t, logged.UsesTimestamps())
 
-	require.NoError(t, logged.WithoutTimestamps(func() error {
-		assert.False(t, logged.UsesTimestamps())
+	scoped := logged.WithoutTimestamps()
+	assert.False(t, scoped.UsesTimestamps())
+	assert.False(t, scoped.WithoutTimestamps().UsesTimestamps())
+	assert.True(t, logged.UsesTimestamps(), "original query handle must remain timestamp-enabled")
 
-		require.NoError(t, logged.WithoutTimestamps(func() error {
-			assert.False(t, logged.UsesTimestamps())
-
-			return nil
-		}))
-		assert.False(t, logged.UsesTimestamps())
-
-		_, err := logged.Update(map[string]any{"email": "bar@example.com"})
-
-		return err
-	}))
+	_, err := scoped.Update(map[string]any{"email": "bar@example.com"})
+	require.NoError(t, err)
 
 	assert.True(t, logged.UsesTimestamps())
 
@@ -241,15 +227,13 @@ func TestTimestamps_WithoutTimestampWhenAlreadyIgnoringTimestamps(t *testing.T) 
 
 	assert.False(t, logged.UsesTimestamps())
 
-	require.NoError(t, logged.WithoutTimestamps(func() error {
-		assert.False(t, logged.UsesTimestamps())
+	scoped := logged.WithoutTimestamps()
+	assert.False(t, scoped.UsesTimestamps())
 
-		_, err := logged.Update(map[string]any{"email": "bar@example.com"})
+	_, err := scoped.Update(map[string]any{"email": "bar@example.com"})
+	require.NoError(t, err)
 
-		return err
-	}))
-
-	// The scope restores to the flag's own state — still ignoring.
+	// Both handles continue to report the per-instance Disabled flag's state — still ignoring.
 	assert.False(t, logged.UsesTimestamps())
 
 	logs := databasedb.GetQueryLog(ctx)
@@ -278,17 +262,15 @@ func TestTimestamps_WithoutTimestampRestoresWhenClosureThrowsException(t *testin
 	user.Disabled = false
 
 	attached := query.Query[userWithCreatedAndUpdated]().Model(&user)
+	scoped := attached.WithoutTimestamps()
+	assert.False(t, scoped.UsesTimestamps())
 
-	// Laravel's closure throws a RuntimeException; the Go form of "the closure threw" is the
-	// callback returning an error, which WithoutTimestamps restores around and returns unchanged.
-	require.ErrorIs(t, attached.WithoutTimestamps(func() error {
-		assert.False(t, attached.UsesTimestamps())
+	// An operation failing on the derived WithoutTimestamps() handle leaves the original handle
+	// and model flag completely untouched, because WithoutTimestamps() is immutable rather than
+	// mutating global/receiver state.
+	_, err := scoped.Update(map[string]any{"non_existent_column": "boom"})
+	require.Error(t, err)
 
-		return errTimestampsThrown
-	}), errTimestampsThrown)
-
-	// Laravel asserts $user->timestamps is true again afterwards; the Go flag reads back enabled and
-	// the query reports the suspension lifted.
 	assert.False(t, user.Disabled)
 	assert.True(t, attached.UsesTimestamps())
 }

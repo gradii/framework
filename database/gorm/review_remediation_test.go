@@ -348,7 +348,6 @@ func TestFinding4And5_SelfReferentialMorphAndExistenceAlias(t *testing.T) {
 	})
 
 	t.Run("self-referential MorphTo WhereHasMorph aliases inner table and flips correlation", func(t *testing.T) {
-		selfJoinAliasCount.Store(0)
 		q := newRelQueryWith(t, &remSelfComment{}).
 			WithTrashed().
 			WhereHasMorph("Commentable", []any{&remSelfComment{}, &c1Post{}}, func(sq contractsorm.EngineQuery, _ string) contractsorm.EngineQuery {
@@ -365,7 +364,6 @@ func TestFinding4And5_SelfReferentialMorphAndExistenceAlias(t *testing.T) {
 	})
 
 	t.Run("self-referential MorphMany Has aliases inner table", func(t *testing.T) {
-		selfJoinAliasCount.Store(0)
 		q := newRelQueryWith(t, &remSelfComment{}).WithTrashed().Has("Replies").(*OrmBuilder)
 
 		sqlStr, bindings, err := q.compileSelect()
@@ -378,7 +376,6 @@ func TestFinding4And5_SelfReferentialMorphAndExistenceAlias(t *testing.T) {
 	})
 
 	t.Run("polymorphic existence inside self-relation callback uses parent existenceAlias", func(t *testing.T) {
-		selfJoinAliasCount.Store(0)
 		q, rec := newRecordingRelQuery(t, &remSelfComment{})
 		rec.returnRows(`distinct "commentable_type"`, []string{"commentable_type"}, []driver.Value{"c1_posts"})
 
@@ -404,7 +401,6 @@ func TestFinding4And5_SelfReferentialMorphAndExistenceAlias(t *testing.T) {
 
 func TestFinding6_SelfReferentialOneOfManyOuterOnUsesReservedAlias(t *testing.T) {
 	t.Run("HasOne LatestOfMany WhereHas and WithCount", func(t *testing.T) {
-		selfJoinAliasCount.Store(0)
 		qWhere := newRelQueryWith(t, &remSelfCategory{}).WhereHas("LatestChild").(*OrmBuilder)
 		sqlWhere, _, err := qWhere.compileSelect()
 		require.NoError(t, err)
@@ -413,7 +409,6 @@ func TestFinding6_SelfReferentialOneOfManyOuterOnUsesReservedAlias(t *testing.T)
 			sqlWhere,
 		)
 
-		selfJoinAliasCount.Store(0)
 		qCount := newRelQueryWith(t, &remSelfCategory{}).WithCount("LatestChild").(*OrmBuilder)
 		sqlCount, _, err := qCount.compileSelect()
 		require.NoError(t, err)
@@ -424,7 +419,6 @@ func TestFinding6_SelfReferentialOneOfManyOuterOnUsesReservedAlias(t *testing.T)
 	})
 
 	t.Run("MorphOne LatestOfMany WhereHas", func(t *testing.T) {
-		selfJoinAliasCount.Store(0)
 		qMorph := newRelQueryWith(t, &remSelfComment{}).WithTrashed().WhereHas("LatestReply").(*OrmBuilder)
 		sqlMorph, bindings, err := qMorph.compileSelect()
 		require.NoError(t, err)

@@ -2,9 +2,11 @@ package migration
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -982,4 +984,48 @@ func (s *MigratorSuite) TestRestoreOrderSetsConnectionBeforeOrmSetQueryAndUsesRu
 		"defaultOrm.SetQuery",
 		"Repository.Log",
 	}, order)
+}
+
+type concurrentConnMigration struct {
+	sig  string
+	conn string
+	fn   func() error
+}
+
+func (m concurrentConnMigration) Signature() string  { return m.sig }
+func (m concurrentConnMigration) Connection() string { return m.conn }
+func (m concurrentConnMigration) Up() error          { return m.fn() }
+func (m concurrentConnMigration) Down() error        { return m.fn() }
+
+func (s *MigratorSuite) TestConcurrentExecuteMigrationSerializesConnectionSwitching() {
+	var order []string
+	trackingSchema := &runnerTrackingSchema{
+		Schema:      s.mockSchema,
+		currentConn: "primary",
+		orms:        map[string]*mocksorm.Engine{},
+		order:       &order,
+	}
+	migrator := &Migrator{
+		schema: trackingSchema,
+	}
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			targetConn := fmt.Sprintf("conn_%d", id)
+			mig := concurrentConnMigration{
+				sig:  fmt.Sprintf("2026_01_%02d_test", id),
+				conn: targetConn,
+				fn: func() error {
+					s.Equal(targetConn, trackingSchema.GetConnection())
+					return nil
+				},
+			}
+			s.NoError(migrator.executeMigration(mig, mig.Up))
+		}(worker)
+	}
+	wg.Wait()
+	s.Equal("primary", trackingSchema.GetConnection())
 }

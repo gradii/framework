@@ -75,6 +75,7 @@ type OrmBuilder struct {
 	onCloneCallbacks    []onCloneEntry
 
 	// Write-path & subquery correlation state:
+	owned              bool
 	explicitConnection bool
 	omit               []string
 	withZero           []string
@@ -84,6 +85,8 @@ type OrmBuilder struct {
 	ignoringAllTouch   bool
 	ignoringTouchTypes []reflect.Type
 	existenceAlias     string
+	selfJoinCount      int
+	selfJoinCounter    *int
 	relation           *relationState
 }
 
@@ -1792,8 +1795,8 @@ func (r *OrmBuilder) FirstOr(dest any, callback func() error) error {
 }
 
 func (r *OrmBuilder) FirstOrCreate(dest any, conds ...any) error {
-	defer r.withZeroFor(conds...)()
-	_, err := r.firstOrCreateWithCreated(dest, conds...)
+	query := r.withZeroFor(conds...)
+	_, err := query.firstOrCreateWithCreated(dest, conds...)
 
 	return err
 }
@@ -1929,6 +1932,9 @@ func (r *OrmBuilder) Get(dest any, columns ...any) error {
 
 	var restoreCols func()
 	if !hasSelectColumns(query) {
+		if !query.owned {
+			query = query.cloneOwned()
+		}
 		cols := columnsToStrings(columns)
 		prevCols := query.query.State().Columns
 		query.query.State().Columns = nil
@@ -2095,6 +2101,9 @@ func (r *OrmBuilder) compileHavingSubquery(sub any, isLHS bool) (any, []any, err
 	}
 	if err := eff.err(); err != nil {
 		return nil, nil, err
+	}
+	if r.selfJoinCounter == nil && eff.selfJoinCount > r.selfJoinCount {
+		r.selfJoinCount = eff.selfJoinCount
 	}
 
 	return querybuilder.Expression{Value: "(" + sqlStr + ")"}, bindings, nil
@@ -2772,13 +2781,19 @@ func (r *OrmBuilder) observersSnapshot() []contractsorm.ModelToObserver {
 }
 
 func (r *OrmBuilder) Observe(model any, observer contractsorm.Observer) {
+	if observer == nil {
+		return
+	}
 	entry := contractsorm.ModelToObserver{
 		Model:    model,
 		Observer: observer,
 	}
 	if r.observerStore != nil {
 		r.observerStore.mu.Lock()
-		r.observerStore.entries = append(r.observerStore.entries, entry)
+		next := make([]contractsorm.ModelToObserver, len(r.observerStore.entries)+1)
+		copy(next, r.observerStore.entries)
+		next[len(r.observerStore.entries)] = entry
+		r.observerStore.entries = next
 		r.observerStore.mu.Unlock()
 		return
 	}
@@ -2786,7 +2801,10 @@ func (r *OrmBuilder) Observe(model any, observer contractsorm.Observer) {
 		r.mutex.Lock()
 		defer r.mutex.Unlock()
 	}
-	r.modelToObserver = append(r.modelToObserver, entry)
+	next := make([]contractsorm.ModelToObserver, len(r.modelToObserver)+1)
+	copy(next, r.modelToObserver)
+	next[len(r.modelToObserver)] = entry
+	r.modelToObserver = next
 }
 
 func (r *OrmBuilder) Offset(offset int) contractsorm.EngineQuery {
@@ -2807,7 +2825,7 @@ func (r *OrmBuilder) WithZero(columns ...string) contractsorm.EngineQuery {
 	return r
 }
 
-func (r *OrmBuilder) withZeroFor(values ...any) (restore func()) {
+func (r *OrmBuilder) withZeroFor(values ...any) *OrmBuilder {
 	var columns []string
 	for _, value := range values {
 		if mapping, ok := asColumnMap(value); ok {
@@ -2816,16 +2834,15 @@ func (r *OrmBuilder) withZeroFor(values ...any) (restore func()) {
 			}
 		}
 	}
-	if len(columns) == 0 {
-		return func() {}
+	target := r
+	if !target.owned {
+		target = target.cloneOwned()
+	}
+	if len(columns) > 0 {
+		target.WithZero(columns...)
 	}
 
-	own := r.withZero
-	r.WithZero(columns...)
-
-	return func() {
-		r.withZero = own
-	}
+	return target
 }
 
 func (r *OrmBuilder) writesZero(schema *modelSchema, column string) bool {
@@ -3469,6 +3486,9 @@ func (r *OrmBuilder) Save(dest any) error {
 
 	origModel := r.model
 	query := r.forTarget(dest)
+	if !query.owned {
+		query = query.cloneOwned()
+	}
 	update := query.hasPrimaryKey(dest)
 
 	if update {
@@ -3586,7 +3606,7 @@ func (r *OrmBuilder) execKeyedSaveUpdate(origModel, value any) (bool, int64, err
 }
 
 func (r *OrmBuilder) SaveQuietly(value any) error {
-	quiet := *r
+	quiet := r.cloneOwned()
 	quiet.withoutEvents = true
 
 	return quiet.Save(value)
@@ -3659,6 +3679,9 @@ func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.EngineQuery {
 	if err := eff.err(); err != nil {
 		return r.withError(err)
 	}
+	if r.selfJoinCounter == nil && eff.selfJoinCount > r.selfJoinCount {
+		r.selfJoinCount = eff.selfJoinCount
+	}
 
 	r.query.SelectRaw("("+sqlStr+") as "+eff.query.Grammar().Wrap(as), bindings)
 
@@ -3667,6 +3690,7 @@ func (r *OrmBuilder) SelectSub(query any, as string) contractsorm.EngineQuery {
 
 func (r *OrmBuilder) WithContext(ctx context.Context) contractsorm.EngineQuery {
 	query := *r
+	query.owned = false
 	query.ctx = ctx
 	query.cloneSlicesFrom(r)
 	if query.relation != nil && query.relation.parentSession != nil {
@@ -3881,6 +3905,9 @@ func (r *OrmBuilder) Update(column any, value ...any) (*contractsdb.Result, erro
 	if _, ok := column.(string); !ok && len(value) > 0 {
 		return nil, errors.OrmQueryInvalidParameter
 	}
+	if !query.owned {
+		query = query.cloneOwned()
+	}
 
 	var singleUpdate bool
 	if model := query.model; model != nil {
@@ -3894,7 +3921,7 @@ func (r *OrmBuilder) Update(column any, value ...any) (*contractsdb.Result, erro
 		values = map[string]any{name: value[0]}
 	}
 	if _, isMap := asColumnMap(values); isMap {
-		defer query.withZeroFor(values)()
+		query = query.withZeroFor(values)
 	}
 
 	if singleUpdate {
@@ -3935,33 +3962,33 @@ func (r *OrmBuilder) UpdateOrCreate(dest any, attributes any, values any) error 
 	if err := r.err(); err != nil {
 		return err
 	}
-	defer r.withZeroFor(attributes, values)()
+	query := r.withZeroFor(attributes, values)
 	// Mirrors Eloquent's Builder::updateOrCreate -> firstOrCreate, which clones for the lookup
 	// (`(clone $this)->where($attributes)->first()`) so the receiver is left untouched on normal
 	// found/create paths.
-	found, err := r.clone().firstOrInit(dest, attributes, nil, nil)
+	found, err := query.clone().firstOrInit(dest, attributes, nil, nil)
 	if err != nil {
 		return err
 	}
 
-	if err := r.assignValue(dest, values); err != nil {
+	if err := query.assignValue(dest, values); err != nil {
 		return err
 	}
 
 	if found {
-		return r.modelSaveQuery(dest).Save(dest)
+		return query.modelSaveQuery(dest).Save(dest)
 	}
 
-	readBack, err := r.createWithUniqueRetry(dest, attributes)
+	readBack, err := query.createWithUniqueRetry(dest, attributes)
 	if err != nil {
 		return err
 	}
 	if readBack {
-		if err := r.assignValue(dest, values); err != nil {
+		if err := query.assignValue(dest, values); err != nil {
 			return err
 		}
 
-		return r.modelSaveQuery(dest).Save(dest)
+		return query.modelSaveQuery(dest).Save(dest)
 	}
 
 	return nil
@@ -4675,6 +4702,31 @@ func (r *OrmBuilder) nestedWhereQueryCallback(cb func(contractsorm.EngineQuery) 
 	}
 }
 
+func (r *OrmBuilder) compileChildSubquery(target *OrmBuilder) (*querybuilder.Builder, error) {
+	if target == nil {
+		return nil, errors.QuerySubqueryTypeInvalid
+	}
+	counter := r.selfJoinCounter
+	localCount := r.selfJoinCount
+	if counter == nil {
+		counter = &localCount
+	}
+	cp := *target
+	if cp.selfJoinCount > *counter {
+		*counter = cp.selfJoinCount
+	}
+	cp.selfJoinCounter = counter
+	compiled, err := (&cp).compileSubqueryBuilder()
+	if err != nil {
+		return nil, err
+	}
+	if r.selfJoinCounter == nil {
+		r.selfJoinCount = localCount
+	}
+
+	return compiled, nil
+}
+
 // subqueryCallback wraps an ORM subquery closure lazily for database/query. Wrapping lazily ensures
 // database/query validates operators (InvalidOperator) before invoking the closure.
 func (r *OrmBuilder) subqueryCallback(fn func(contractsorm.EngineQuery) contractsorm.EngineQuery) func(*querybuilder.Builder) *querybuilder.Builder {
@@ -4703,7 +4755,7 @@ func (r *OrmBuilder) subqueryCallback(fn func(contractsorm.EngineQuery) contract
 			}
 			target = unwrapped
 		}
-		compiled, err := target.compileSubqueryBuilder()
+		compiled, err := r.compileChildSubquery(target)
 		if err != nil {
 			sub.SetError(err)
 			return sub
@@ -4756,7 +4808,7 @@ func (r *OrmBuilder) adaptWhereColumn(column any) any {
 			}
 		}
 		return func(sub *querybuilder.Builder) *querybuilder.Builder {
-			compiled, err := target.compileSubqueryBuilder()
+			compiled, err := r.compileChildSubquery(target)
 			if err != nil {
 				sub.SetError(err)
 				return sub
@@ -4794,7 +4846,7 @@ func (r *OrmBuilder) adaptWhereColumn(column any) any {
 			}
 		}
 		return func(sub *querybuilder.Builder) *querybuilder.Builder {
-			compiled, err := target.compileSubqueryBuilder()
+			compiled, err := r.compileChildSubquery(target)
 			if err != nil {
 				sub.SetError(err)
 				return sub
@@ -4859,7 +4911,7 @@ func (r *OrmBuilder) adaptSubqueryValue(value any) any {
 			}
 		}
 		return func(sub *querybuilder.Builder) *querybuilder.Builder {
-			compiled, err := target.compileSubqueryBuilder()
+			compiled, err := r.compileChildSubquery(target)
 			if err != nil {
 				sub.SetError(err)
 				return sub
@@ -4897,7 +4949,7 @@ func (r *OrmBuilder) adaptSubqueryValue(value any) any {
 			}
 		}
 		return func(sub *querybuilder.Builder) *querybuilder.Builder {
-			compiled, err := target.compileSubqueryBuilder()
+			compiled, err := r.compileChildSubquery(target)
 			if err != nil {
 				sub.SetError(err)
 				return sub
@@ -5049,9 +5101,10 @@ func (r *OrmBuilder) WhereNull(column string) contractsorm.EngineQuery {
 }
 
 func (r *OrmBuilder) WithoutEvents() contractsorm.EngineQuery {
-	r.withoutEvents = true
+	next := r.cloneInternal()
+	next.withoutEvents = true
 
-	return r
+	return next
 }
 
 func (r *OrmBuilder) InternalClone() contractsorm.EngineQuery {
@@ -5085,14 +5138,11 @@ func (r *OrmBuilder) addIgnoringTouchTypes(types ...reflect.Type) {
 	r.ignoringTouchTypes = merged
 }
 
-func (r *OrmBuilder) WithoutTimestamps(callback func() error) error {
-	r.withoutTimestamps++
+func (r *OrmBuilder) WithoutTimestamps() contractsorm.EngineQuery {
+	next := r.cloneInternal()
+	next.withoutTimestamps = 1
 
-	defer func() {
-		r.withoutTimestamps--
-	}()
-
-	return callback()
+	return next
 }
 
 func (r *OrmBuilder) UsesTimestamps() bool {
@@ -5226,34 +5276,34 @@ func (r *OrmBuilder) createWith(origModel, dest any) error {
 	if err != nil {
 		return err
 	}
-	defer r.withZeroColumns(pendingZeroCols)()
+	query := r.withZeroColumns(pendingZeroCols)
 
-	if dest, err = r.savingWith(origModel, dest); err != nil {
+	if dest, err = query.savingWith(origModel, dest); err != nil {
 		return err
 	}
-	if err := r.applyUniqueIdsToDest(dest); err != nil {
+	if err := query.applyUniqueIdsToDest(dest); err != nil {
 		return err
 	}
-	if dest, err = r.creatingWith(origModel, dest); err != nil {
+	if dest, err = query.creatingWith(origModel, dest); err != nil {
 		return err
 	}
 
-	inserted, err := r.execInsert(dest)
+	inserted, err := query.execInsert(dest)
 	if err != nil {
 		return err
 	}
 
 	if inserted {
-		if err := r.createdWith(origModel, dest); err != nil {
+		if err := query.createdWith(origModel, dest); err != nil {
 			return err
 		}
 	}
-	if _, err := r.savedWith(origModel, dest); err != nil {
+	if _, err := query.savedWith(origModel, dest); err != nil {
 		return err
 	}
 
-	if !r.withoutTouch {
-		if err := r.touchOwners(dest); err != nil {
+	if !query.withoutTouch {
+		if err := query.touchOwners(dest); err != nil {
 			return err
 		}
 	}
@@ -5781,6 +5831,7 @@ func (r *OrmBuilder) fresh() *OrmBuilder {
 	query.connection = r.connection
 	query.ignoringAllTouch = r.ignoringAllTouch
 	query.ignoringTouchTypes = slices.Clone(r.ignoringTouchTypes)
+	query.selfJoinCounter = r.selfJoinCounter
 	if r.tx != nil && r.txManager != nil {
 		query.txManager = r.txManager
 		query.txRecord = r.txRecord
@@ -5826,6 +5877,7 @@ func (r *OrmBuilder) refreshConnection() (*OrmBuilder, error) {
 	}
 
 	rebound := *query
+	rebound.owned = false
 	rebound.ctx = r.ctx
 	rebound.mutex = &sync.Mutex{}
 	rebound.modelToObserver = nil
@@ -5851,6 +5903,8 @@ func (r *OrmBuilder) copyStateFrom(src *OrmBuilder) {
 	r.withoutTouch = src.withoutTouch
 	r.ignoringAllTouch = src.ignoringAllTouch
 	r.existenceAlias = src.existenceAlias
+	r.selfJoinCount = src.selfJoinCount
+	r.selfJoinCounter = src.selfJoinCounter
 	r.cloneSlicesFrom(src)
 }
 
@@ -5998,6 +6052,7 @@ func (r *OrmBuilder) WithTargetModel(target reflect.Type) contractsorm.EngineQue
 
 func (r *OrmBuilder) clone() *OrmBuilder {
 	query := *r
+	query.owned = false
 	query.cloneSlicesFrom(r)
 	if r.query != nil {
 		query.query = r.query.Clone()
@@ -6024,6 +6079,7 @@ func (r *OrmBuilder) notifyInternalDerive(derived *OrmBuilder) {
 // `clone $this`, while preserving Go's receiver immutability and callScope lineage tracking).
 func (r *OrmBuilder) cloneInternal() *OrmBuilder {
 	query := *r
+	query.owned = false
 	query.cloneSlicesFrom(r)
 	if r.query != nil {
 		query.query = r.query.Clone()
@@ -6031,6 +6087,15 @@ func (r *OrmBuilder) cloneInternal() *OrmBuilder {
 	r.notifyInternalDerive(&query)
 
 	return &query
+}
+
+// cloneOwned returns an internal per-call copy marked owned so single-statement compile/write
+// paths can adjust From, temporary selects, or WithZero on it without mutating a shared builder.
+func (r *OrmBuilder) cloneOwned() *OrmBuilder {
+	query := r.cloneInternal()
+	query.owned = true
+
+	return query
 }
 
 func (r *OrmBuilder) updatingWith(origModel, dest any) (any, error) {

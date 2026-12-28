@@ -303,13 +303,16 @@ func (r *OrmBuilder) ValueFound(column string, dest any) (bool, error) {
 
 // compileOnceWithColumns compiles a select with columns installed only when r carries no explicit
 // select list — mirroring Laravel's Query\Builder::get($columns) ($original = $this->columns).
-// The original select list and select bindings are restored immediately after compilation so the
-// receiver is never mutated and zero clones occur on unscoped queries.
+// An unowned shared builder is cloned once via cloneOwned() so concurrent callers never race on
+// temporary select state, while an already-owned per-call builder mutates and restores in place.
 func (r *OrmBuilder) compileOnceWithColumns(columns []any) (string, []any, error) {
 	query := r
 	var restore func()
 
 	if query.query.Selects() == nil {
+		if !query.owned {
+			query = query.cloneOwned()
+		}
 		state := query.query.State()
 		prevCols := state.Columns
 		prevSelectBindings := state.Bindings["select"]
@@ -941,16 +944,16 @@ func (r *OrmBuilder) applyDefaultsAndPendingAttributes(dest any) ([]string, erro
 	return pendingZeroCols, nil
 }
 
-func (r *OrmBuilder) withZeroColumns(columns []string) func() {
-	if len(columns) == 0 {
-		return func() {}
+func (r *OrmBuilder) withZeroColumns(columns []string) *OrmBuilder {
+	target := r
+	if !target.owned {
+		target = target.cloneOwned()
 	}
-	own := r.withZero
-	r.WithZero(columns...)
+	if len(columns) > 0 {
+		target.WithZero(columns...)
+	}
 
-	return func() {
-		r.withZero = own
-	}
+	return target
 }
 // applyModelDefaults seeds DefaultAttributes() onto unset zero fields of a newly constructed model.
 func (r *OrmBuilder) applyModelDefaults(dest any) error {
@@ -1172,8 +1175,8 @@ func (r *OrmBuilder) Touch(column ...string) (*contractsdb.Result, error) {
 	if !r.InTransaction() {
 		bound = r.bindConnection()
 	}
-	custom := *bound
-	custom.withoutTimestamps++
+	custom := bound.cloneOwned()
+	custom.withoutTimestamps = 1
 
 	return custom.Update(assignments)
 }

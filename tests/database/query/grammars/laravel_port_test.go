@@ -106,11 +106,13 @@ func TestDatabasePostgresQueryGrammar_CustomOperators(t *testing.T) {
 func TestDatabasePostgresQueryGrammar_CompileTruncate(t *testing.T) {
 	grammar := NewPostgresGrammar("")
 	query := &grammarTestQuery{state: core.State{From: "users"}}
-	defer CascadeOnTruncate(strings.HasSuffix(grammar.CompileTruncate(query)[0].SQL, " cascade"))
-	CascadeOnTruncate(true)
 	assert.Equal(t, []core.Statement{{SQL: `truncate "users" restart identity cascade`}}, grammar.CompileTruncate(query))
-	CascadeOnTruncate(false)
-	assert.Equal(t, []core.Statement{{SQL: `truncate "users" restart identity`}}, grammar.CompileTruncate(query))
-	CascadeOnTruncate(true)
+
+	withoutCascade := grammar.WithCascadeOnTruncate(false)
+	assert.Equal(t, []core.Statement{{SQL: `truncate "users" restart identity`}}, withoutCascade.CompileTruncate(query))
 	assert.Equal(t, []core.Statement{{SQL: `truncate "users" restart identity cascade`}}, grammar.CompileTruncate(query))
+
+	withCascade := withoutCascade.WithCascadeOnTruncate(true)
+	assert.Equal(t, []core.Statement{{SQL: `truncate "users" restart identity cascade`}}, withCascade.CompileTruncate(query))
+	assert.Equal(t, []core.Statement{{SQL: `truncate "users" restart identity`}}, withoutCascade.CompileTruncate(query))
 }

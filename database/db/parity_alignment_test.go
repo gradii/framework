@@ -30,7 +30,15 @@ func TestTX2_RootBeginTransactionIsolatesStateWhileWithContextSharesSessionState
 
 	rootDB, err := NewDB(context.Background(), nil, mysqlTestDriver{Driver: mockDriver}, nil, nil, nil)
 	require.NoError(t, err)
-	rootDB.Sticky(true)
+	// Sticky on unisolated rootDB forks an isolated session and leaves rootDB untouched.
+	stickySession := rootDB.Sticky(true).(*DB)
+	assert.True(t, stickySession.isolated)
+	assert.True(t, stickySession.state.sticky)
+	assert.False(t, rootDB.isolated)
+	assert.False(t, rootDB.state.sticky)
+
+	// Configured sticky on unisolated rootDB propagates to BeginTransaction and WithContext.
+	rootDB.state.sticky = true
 	rootDB.state.serverVersion = func(context.Context) (string, error) { return "3.45.0", nil }
 	rootDB.state.pretending = true
 

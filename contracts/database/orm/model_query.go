@@ -283,19 +283,20 @@ func (q Query[T]) WithContext(ctx context.Context) Query[T] {
 	return q
 }
 
-// Observe registers observer for model T on this query builder instance.
+// Observe returns an isolated copy of Query[T] with observer registered for model T, leaving q untouched.
 func (q Query[T]) Observe(observer Observer) Query[T] {
 	if observer == nil {
 		return q
 	}
-	raw := q.rawQuery()
-	if qwo, ok := raw.(QueryWithObserver); ok {
+	next := q.cloneRaw()
+	if qwo, ok := next.(QueryWithObserver); ok {
 		qwo.Observe(new(T), observer)
-		return q
+		return q.withQuery(next)
 	}
-	if unwrapper, ok := raw.(interface{ UnwrapBuilder() EngineQuery }); ok {
+	if unwrapper, ok := next.(interface{ UnwrapBuilder() EngineQuery }); ok {
 		if inner, ok := unwrapper.UnwrapBuilder().(QueryWithObserver); ok {
 			inner.Observe(new(T), observer)
+			return q.withQuery(next)
 		}
 	}
 
@@ -1719,8 +1720,9 @@ func (q Query[T]) WithAttributes(attributes any, args ...any) Query[T] {
 	return q.withQuery(q.rawQuery().WithAttributes(attributes, args...))
 }
 
+// WithoutEvents returns an isolated copy of Query[T] with model event firing disabled, leaving q untouched.
 func (q Query[T]) WithoutEvents() Query[T] {
-	return q.withQuery(q.rawQuery().WithoutEvents())
+	return q.withQuery(q.cloneRaw().WithoutEvents())
 }
 
 // WithoutTouching returns an isolated copy of Query[T] with relationship touching disabled for all
@@ -1735,8 +1737,10 @@ func (q Query[T]) WithoutTouchingOn(models ...any) Query[T] {
 	return q.withQuery(q.cloneRaw().WithoutTouchingOn(models...))
 }
 
-func (q Query[T]) WithoutTimestamps(callback func() error) error {
-	return q.rawQuery().WithoutTimestamps(callback)
+// WithoutTimestamps returns an isolated copy of Query[T] with automatic timestamp stamping disabled,
+// leaving q untouched.
+func (q Query[T]) WithoutTimestamps() Query[T] {
+	return q.withQuery(q.cloneRaw().WithoutTimestamps())
 }
 
 func (q Query[T]) UsesTimestamps() bool {

@@ -3,6 +3,8 @@ package schema
 import (
 	"sync/atomic"
 
+	"github.com/spf13/cast"
+
 	"github.com/gradii/framework/contracts/database/driver"
 	"github.com/gradii/framework/errors"
 )
@@ -17,6 +19,7 @@ func SetDefaultStringLength(length int) error {
 	configuredStringLength.Store(int64(length))
 	return nil
 }
+
 func SetDefaultTimePrecision(precision int) error {
 	if precision < 0 {
 		return errors.SchemaInvalidPrecision
@@ -24,14 +27,83 @@ func SetDefaultTimePrecision(precision int) error {
 	configuredTimePrecision.Store(int64(precision))
 	return nil
 }
+
 func currentStringLength() int {
 	if length := configuredStringLength.Load(); length > 0 {
 		return int(length)
 	}
 	return DefaultStringLength
 }
-func (r *Schema) DefaultStringLength(length int) error     { return SetDefaultStringLength(length) }
-func (r *Schema) DefaultTimePrecision(precision int) error { return SetDefaultTimePrecision(precision) }
+
+func currentTimePrecision() int {
+	return int(configuredTimePrecision.Load())
+}
+
+func (r *Schema) DefaultStringLength(length int) error {
+	if length <= 0 {
+		return errors.SchemaInvalidLength
+	}
+	value := length
+	r.defaultStringLength = &value
+	return nil
+}
+
+func (r *Schema) DefaultTimePrecision(precision int) error {
+	if precision < 0 {
+		return errors.SchemaInvalidPrecision
+	}
+	value := precision
+	r.defaultTimePrecision = &value
+	return nil
+}
+
+func (r *Schema) configConnectionName() string {
+	if conn := r.GetConnection(); conn != "" {
+		return conn
+	}
+	if r.config != nil {
+		return r.config.GetString("database.default")
+	}
+	return ""
+}
+
+func (r *Schema) effectiveDefaultStringLength() *int {
+	if r == nil {
+		return nil
+	}
+	if r.defaultStringLength != nil {
+		return copyOption(r.defaultStringLength)
+	}
+	if r.config != nil {
+		if conn := r.configConnectionName(); conn != "" {
+			if raw := r.config.Get("database.connections." + conn + ".default_string_length"); raw != nil {
+				if value, err := cast.ToIntE(raw); err == nil && value > 0 {
+					return &value
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Schema) effectiveDefaultTimePrecision() *int {
+	if r == nil {
+		return nil
+	}
+	if r.defaultTimePrecision != nil {
+		return copyOption(r.defaultTimePrecision)
+	}
+	if r.config != nil {
+		if conn := r.configConnectionName(); conn != "" {
+			if raw := r.config.Get("database.connections." + conn + ".default_time_precision"); raw != nil {
+				if value, err := cast.ToIntE(raw); err == nil && value >= 0 {
+					return &value
+				}
+			}
+		}
+	}
+	return nil
+}
 func (r *ColumnDefinition) StoredAs(expression any) driver.ColumnDefinition {
 	r.storedAs, r.storedSet = expression, true
 	return r

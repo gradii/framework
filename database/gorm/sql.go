@@ -321,10 +321,11 @@ func (r *OrmBuilder) compileMutatesBuilder(builder *querybuilder.Builder, isSele
 // compileBuilder prepares a querybuilder.Builder ready to render the current statement:
 //   - If scopes, soft-delete, or deferred wheres are pending, it delegates once through
 //     applyScopes() (which clones the builder once, matching Eloquent\Builder::applyScopes).
-//   - If no compile-time clause rewrites are needed (and forceClone is false), it runs on r.query
-//     directly with zero extra clones, restoring From via the returned cleanup hook when applyTable
-//     had to populate it from the model schema.
-//   - Otherwise it clones r.query once and applies all compile-time rewrites on that copy.
+//   - If r is already an owned per-call clone and no compile-time clause rewrites are needed (and
+//     forceClone is false), it runs on r.query directly with zero extra clones, restoring From via
+//     the returned cleanup hook when applyTable had to populate it from the model schema.
+//   - Otherwise (including on any unowned shared OrmBuilder) it clones r.query once and applies all
+//     compile-time rewrites on that copy so concurrent callers never race on From or error state.
 func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybuilder.Builder, func(), error) {
 	if err := r.err(); err != nil {
 		return nil, nil, err
@@ -343,7 +344,7 @@ func (r *OrmBuilder) compileBuilder(mode compileMode, forceClone bool) (*querybu
 	needsRelSelect := mode == compileModeSelect && r.needsSelectRewrite()
 	needsGrammarClone := r.compileMutatesBuilder(r.query, mode != compileModeWrite)
 
-	if !forceClone && !needsDeferred && !needsRelSelect && !needsGrammarClone {
+	if r.owned && !forceClone && !needsDeferred && !needsRelSelect && !needsGrammarClone {
 		builder := r.query
 		addedFrom := false
 		if builder.State().From == nil && r.parentModel() != nil {

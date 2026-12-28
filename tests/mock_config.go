@@ -33,6 +33,9 @@ func mockDatabaseConfigWithoutWriteAndRead(mockConfig *mocksconfig.Config, confi
 	mockConfig.EXPECT().Get("database.connections." + connection + ".search_path").Return(nil).Maybe()
 	mockConfig.EXPECT().GetBool("database.connections."+connection+".sticky", false).Return(false).Maybe()
 	mockConfig.EXPECT().GetBool("database.connections."+connection+".use_upsert_alias", false).Return(false).Maybe()
+	mockConfig.EXPECT().GetBool("database.connections."+connection+".truncate_cascade", true).Return(true).Maybe()
+	mockConfig.EXPECT().Get("database.connections." + connection + ".default_string_length").Return(nil).Maybe()
+	mockConfig.EXPECT().Get("database.connections." + connection + ".default_time_precision").Return(nil).Maybe()
 
 	mockConfig.EXPECT().GetBool("app.debug").Return(true)
 	mockConfig.EXPECT().GetInt("database.slow_threshold", 200).Return(200)

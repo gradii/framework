@@ -35,8 +35,8 @@ type Timestamps struct {
 
 // UsesTimestamps reports whether the model instance stamps its automatic timestamps — the
 // per-instance half of Eloquent's HasTimestamps::usesTimestamps, read from Disabled. Eloquent's
-// other half, the suspension a withoutTimestamps scope installs, lives on the query in Go
-// (Query.WithoutTimestamps); the query folds both when it decides whether a write stamps.
+// other half, session/query-level timestamp suppression, lives on the ORM / query handle in Go
+// (WithoutTimestamps()); the query folds both when it decides whether a write stamps.
 func (t Timestamps) UsesTimestamps() bool {
 	return !t.Disabled
 }

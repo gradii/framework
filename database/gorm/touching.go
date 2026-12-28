@@ -320,6 +320,7 @@ func (r *OrmBuilder) touchOwnersOfLoadedRelation(model any, name string, desc *r
 
 	relBase := r.fresh()
 	relBase.withoutEvents = r.withoutEvents
+	relBase.withoutTimestamps = r.withoutTimestamps
 	relBase.explicitConnection = r.explicitConnection
 	loaded, ok := ormBuilderOf(relBase.Related(model, name))
 	if !ok {

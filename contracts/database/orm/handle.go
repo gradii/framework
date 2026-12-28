@@ -12,31 +12,57 @@ import (
 	"github.com/gradii/framework/errors"
 )
 
-type touchScopedEngine struct {
+type scopedEngine struct {
 	Engine
-	ignoreAll    bool
-	ignoredItems []any
+	ignoreAllTouch    bool
+	ignoredItems      []any
+	withoutEvents     bool
+	withoutTimestamps bool
 }
 
-func (e *touchScopedEngine) apply(q EngineQuery) EngineQuery {
+func (e *scopedEngine) apply(q EngineQuery) EngineQuery {
 	if isNilValue(q) {
 		return q
 	}
-	if e.ignoreAll {
-		q = q.WithoutTouching()
+	if e.ignoreAllTouch {
+		if next := q.WithoutTouching(); !isNilValue(next) {
+			q = next
+		}
 	}
 	if len(e.ignoredItems) > 0 {
-		q = q.WithoutTouchingOn(e.ignoredItems...)
+		if next := q.WithoutTouchingOn(e.ignoredItems...); !isNilValue(next) {
+			q = next
+		}
+	}
+	if e.withoutEvents {
+		if next := q.WithoutEvents(); !isNilValue(next) {
+			q = next
+		}
+	}
+	if e.withoutTimestamps {
+		if next := q.WithoutTimestamps(); !isNilValue(next) {
+			q = next
+		}
 	}
 
 	return q
 }
 
-func (e *touchScopedEngine) NewQuery() EngineQuery {
+func (e *scopedEngine) withEngine(eng Engine) *scopedEngine {
+	return &scopedEngine{
+		Engine:            eng,
+		ignoreAllTouch:    e.ignoreAllTouch,
+		ignoredItems:      slices.Clone(e.ignoredItems),
+		withoutEvents:     e.withoutEvents,
+		withoutTimestamps: e.withoutTimestamps,
+	}
+}
+
+func (e *scopedEngine) NewQuery() EngineQuery {
 	return e.apply(e.Engine.NewQuery())
 }
 
-func (e *touchScopedEngine) Related(parent any, relation string) RelationQuery {
+func (e *scopedEngine) Related(parent any, relation string) RelationQuery {
 	q := e.NewQuery()
 	if isNilValue(q) {
 		return nil
@@ -45,7 +71,7 @@ func (e *touchScopedEngine) Related(parent any, relation string) RelationQuery {
 	return q.Related(parent, relation)
 }
 
-func (e *touchScopedEngine) Relation(parent any, name string) RelationWriter {
+func (e *scopedEngine) Relation(parent any, name string) RelationWriter {
 	q := e.NewQuery()
 	if isNilValue(q) {
 		return nil
@@ -54,36 +80,28 @@ func (e *touchScopedEngine) Relation(parent any, name string) RelationWriter {
 	return q.Relation(parent, name)
 }
 
-func (e *touchScopedEngine) Transaction(txFunc func(tx EngineQuery) error) error {
+func (e *scopedEngine) Transaction(txFunc func(tx EngineQuery) error) error {
 	return e.Engine.Transaction(func(tx EngineQuery) error {
 		return txFunc(e.apply(tx))
 	})
 }
 
-func (e *touchScopedEngine) Connection(name string) Engine {
+func (e *scopedEngine) Connection(name string) Engine {
 	conn := e.Engine.Connection(name)
 	if isNilValue(conn) {
 		return nil
 	}
 
-	return &touchScopedEngine{
-		Engine:       conn,
-		ignoreAll:    e.ignoreAll,
-		ignoredItems: slices.Clone(e.ignoredItems),
-	}
+	return e.withEngine(conn)
 }
 
-func (e *touchScopedEngine) WithContext(ctx context.Context) Engine {
+func (e *scopedEngine) WithContext(ctx context.Context) Engine {
 	next := e.Engine.WithContext(ctx)
 	if isNilValue(next) {
 		return nil
 	}
 
-	return &touchScopedEngine{
-		Engine:       next,
-		ignoreAll:    e.ignoreAll,
-		ignoredItems: slices.Clone(e.ignoredItems),
-	}
+	return e.withEngine(next)
 }
 
 // Orm is the concrete Go 1.27 generic-method ORM handle returned by facades.Orm() and schema.Orm().
@@ -159,21 +177,26 @@ func (o *Orm) WithContext(ctx context.Context) *Orm {
 	return Wrap(o.engine.WithContext(ctx))
 }
 
+func (o *Orm) cloneScopedEngine() *scopedEngine {
+	base := o.engine
+	if scoped, ok := base.(*scopedEngine); ok {
+		return scoped.withEngine(scoped.Engine)
+	}
+
+	return &scopedEngine{Engine: base}
+}
+
 // WithoutTouching returns a new isolated *Orm handle with relationship touching disabled for all
 // models, leaving the receiver handle untouched and goroutine-safe.
 func (o *Orm) WithoutTouching() *Orm {
 	if o == nil || isNilValue(o.engine) {
 		return nil
 	}
-	base := o.engine
-	if scoped, ok := base.(*touchScopedEngine); ok {
-		base = scoped.Engine
-	}
+	next := o.cloneScopedEngine()
+	next.ignoreAllTouch = true
+	next.ignoredItems = nil
 
-	return Wrap(&touchScopedEngine{
-		Engine:    base,
-		ignoreAll: true,
-	})
+	return Wrap(next)
 }
 
 // WithoutTouchingOn returns a new isolated *Orm handle with relationship touching disabled for the
@@ -182,23 +205,35 @@ func (o *Orm) WithoutTouchingOn(models ...any) *Orm {
 	if o == nil || isNilValue(o.engine) {
 		return nil
 	}
-	base := o.engine
-	var (
-		ignoreAll    bool
-		ignoredItems []any
-	)
-	if scoped, ok := base.(*touchScopedEngine); ok {
-		base = scoped.Engine
-		ignoreAll = scoped.ignoreAll
-		ignoredItems = slices.Clone(scoped.ignoredItems)
-	}
-	ignoredItems = append(ignoredItems, models...)
+	next := o.cloneScopedEngine()
+	next.ignoredItems = append(next.ignoredItems, models...)
 
-	return Wrap(&touchScopedEngine{
-		Engine:       base,
-		ignoreAll:    ignoreAll,
-		ignoredItems: ignoredItems,
-	})
+	return Wrap(next)
+}
+
+// WithoutEvents returns a new isolated *Orm handle with model event firing disabled across derived
+// queries, relationships, and transactions, leaving the receiver handle untouched.
+func (o *Orm) WithoutEvents() *Orm {
+	if o == nil || isNilValue(o.engine) {
+		return nil
+	}
+	next := o.cloneScopedEngine()
+	next.withoutEvents = true
+
+	return Wrap(next)
+}
+
+// WithoutTimestamps returns a new isolated *Orm handle with automatic created_at / updated_at
+// stamping disabled across derived queries, relationships, and transactions, leaving the receiver
+// handle untouched.
+func (o *Orm) WithoutTimestamps() *Orm {
+	if o == nil || isNilValue(o.engine) {
+		return nil
+	}
+	next := o.cloneScopedEngine()
+	next.withoutTimestamps = true
+
+	return Wrap(next)
 }
 
 // DB gets the underlying database connection.
@@ -457,22 +492,32 @@ func (tx *Tx) Resolver() RelationResolver {
 	return tx.resolver()
 }
 
-// Observe registers an observer for model on this transaction/session handle.
+// Observe returns a new isolated *Tx handle with observer registered for model, without mutating
+// the receiver transaction/session handle.
 func (tx *Tx) Observe(model any, observer Observer) *Tx {
 	if tx == nil || isNilValue(tx.query) || observer == nil {
 		return tx
 	}
-	if qwo, ok := tx.query.(QueryWithObserver); ok {
-		qwo.Observe(model, observer)
-		return tx
+	base := tx.freshEngineQuery()
+	if base == tx.query {
+		if ic, ok := base.(interface{ InternalClone() EngineQuery }); ok {
+			base = ic.InternalClone()
+		} else if cloner, ok := base.(QueryWithClone); ok {
+			base = cloner.Clone()
+		}
 	}
-	if unwrapper, ok := tx.query.(interface{ UnwrapBuilder() EngineQuery }); ok {
+	if qwo, ok := base.(QueryWithObserver); ok {
+		qwo.Observe(model, observer)
+		return NewTx(base)
+	}
+	if unwrapper, ok := base.(interface{ UnwrapBuilder() EngineQuery }); ok {
 		if inner, ok := unwrapper.UnwrapBuilder().(QueryWithObserver); ok {
 			inner.Observe(model, observer)
+			return NewTx(base)
 		}
 	}
 
-	return tx
+	return NewTx(base)
 }
 
 // WithoutEvents returns a *Tx handle with model event firing disabled.
@@ -519,13 +564,19 @@ func (tx *Tx) WithoutTouchingOn(models ...any) *Tx {
 	return NewTx(next)
 }
 
-// WithoutTimestamps runs callback with automatic timestamp stamping suspended on this transaction/session.
-func (tx *Tx) WithoutTimestamps(callback func() error) error {
+// WithoutTimestamps returns a new isolated *Tx handle with automatic timestamp stamping
+// disabled, without mutating the receiver transaction handle.
+func (tx *Tx) WithoutTimestamps() *Tx {
 	if tx == nil || isNilValue(tx.query) {
-		return errors.OrmInstanceNotInitialized
+		return nil
+	}
+	base := tx.freshEngineQuery()
+	next := base.WithoutTimestamps()
+	if isNilValue(next) {
+		return NewTx(base)
 	}
 
-	return tx.query.WithoutTimestamps(callback)
+	return NewTx(next)
 }
 
 // Context gets the context used by the transaction.

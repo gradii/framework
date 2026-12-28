@@ -1,7 +1,10 @@
 package seeder
 
 import (
+	"fmt"
 	"log"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -145,4 +148,72 @@ func (s *SeederTestSuite) TestResetCalled() {
 
 	s.seederFacade.ResetCalled()
 	s.Empty(s.seederFacade.Called)
+}
+
+type funcSeeder struct {
+	sig string
+	fn  func() error
+}
+
+func (f *funcSeeder) Signature() string { return f.sig }
+func (f *funcSeeder) Run() error {
+	if f.fn != nil {
+		return f.fn()
+	}
+	return nil
+}
+
+func (s *SeederTestSuite) TestConcurrentRegisterAndRecursiveCallOnce() {
+	facade := NewSeederFacade()
+
+	var sharedRuns atomic.Int64
+	sharedLeaf := &funcSeeder{
+		sig: "shared_leaf",
+		fn: func() error {
+			sharedRuns.Add(1)
+			return nil
+		},
+	}
+
+	var childRuns atomic.Int64
+	child := &funcSeeder{
+		sig: "recursive_child",
+		fn: func() error {
+			childRuns.Add(1)
+			return facade.CallOnce([]seeder.Seeder{sharedLeaf})
+		},
+	}
+
+	parent := &funcSeeder{
+		sig: "recursive_parent",
+		fn: func() error {
+			if err := facade.CallOnce([]seeder.Seeder{child}); err != nil {
+				return err
+			}
+			return facade.CallOnce([]seeder.Seeder{sharedLeaf})
+		},
+	}
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			local := &funcSeeder{sig: fmt.Sprintf("worker_%d", id)}
+			facade.Register([]seeder.Seeder{parent, child, sharedLeaf, local})
+
+			snapshot := facade.GetSeeders()
+			if len(snapshot) > 0 {
+				snapshot[0] = nil
+			}
+			s.NotNil(facade.GetSeeder("recursive_parent"))
+
+			s.NoError(facade.CallOnce([]seeder.Seeder{parent, local}))
+		}(worker)
+	}
+	wg.Wait()
+
+	s.Equal(int64(1), childRuns.Load())
+	s.Equal(int64(1), sharedRuns.Load())
+	s.Len(facade.GetSeeders(), 11)
 }

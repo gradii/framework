@@ -258,6 +258,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 
 	if err := query.resolveDeferredWheres(query.query, query.deferredWhereScope()); err != nil {
 		query.query.SetError(err)
+		query.owned = true
 
 		return query
 	}
@@ -273,6 +274,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 		})
 		if sdErr != nil {
 			query.query.SetError(sdErr)
+			query.owned = true
 
 			return query
 		}
@@ -294,6 +296,7 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 	if query.err() == nil && containsDeferredWhere(query.query.State().Wheres) {
 		if err := query.resolveDeferredWheres(query.query, query.deferredWhereScope()); err != nil {
 			query.query.SetError(err)
+			query.owned = true
 
 			return query
 		}
@@ -311,6 +314,8 @@ func (r *OrmBuilder) applyScopes() *OrmBuilder {
 		})
 		query.scopesApplied = true
 	}
+
+	query.owned = true
 
 	return query
 }
@@ -360,10 +365,10 @@ func (r *OrmBuilder) callScope(apply func(contractsorm.EngineQuery) contractsorm
 	}
 
 	query := scoped
+	if query != r {
+		query = query.cloneInternal()
+	}
 	if len(query.query.State().Wheres) > originalWhereCount {
-		if query != r {
-			query = query.cloneInternal()
-		}
 		query.addNewWheresWithinGroup(originalWhereCount)
 	}
 

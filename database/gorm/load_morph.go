@@ -74,6 +74,7 @@ func (r *OrmBuilder) LoadMorph(dest any, relation string, relationsMap map[strin
 		loader := r.fresh()
 		loader.explicitConnection = r.explicitConnection
 		loader.withoutEvents = r.withoutEvents
+		loader.withoutTimestamps = r.withoutTimestamps
 		if r.query.State().UseWritePdo {
 			loader.query.UseWritePdo()
 		}

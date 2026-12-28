@@ -51,13 +51,17 @@ func TestPreviewReportsUnsupportedUpdateFrom(t *testing.T) {
 	require.NoError(t, query.builder.Error())
 }
 
-func TestPluckPreviewConsumesCallbackAndRestoresColumns(t *testing.T) {
+func TestPluckPreviewLeavesReceiverUnmutatedAndRestoresColumns(t *testing.T) {
 	query := previewQuery()
 	calls := 0
 	query.BeforeQuery(func(q db.Query) db.Query { calls++; return q.Where("active", true) })
 	assert.Equal(t, "select \"name\" from \"users\" where \"active\" = ?", query.ToSql().Pluck("name", nil))
+	assert.True(t, query.builder.HasBeforeQueryCallbacks())
+	assert.Empty(t, query.GetBindings())
 	assert.Equal(t, "select * from \"users\" where \"active\" = ?", query.ToSql().Get())
-	assert.Equal(t, 1, calls)
+	assert.Equal(t, 2, calls)
+	assert.True(t, query.builder.HasBeforeQueryCallbacks())
+	assert.Empty(t, query.GetBindings())
 	var rows []map[string]any
 	assert.ErrorIs(t, query.Paginate(int(^uint(0)>>1), 2, &rows, nil), errors.QueryPaginationOverflow)
 }

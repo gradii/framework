@@ -670,8 +670,12 @@ func TestTxSessionIsolationPanicRecoveryAndErgonomics(t *testing.T) {
 		gotRel := orm.HasManyOf[mockBook](tx.Resolver(), parent, "Books")
 		assert.Same(t, relMock, gotRel.Unwrap())
 
-		tx.Observe(&mockUser{}, noopObserver{})
-		assert.True(t, sess.observerHit)
+		obsSession := &sessionMockQuery{EngineQuery: dirtyTx}
+		sess.sessionQuery = obsSession
+		observedTx := tx.Observe(&mockUser{}, noopObserver{})
+		assert.False(t, sess.observerHit, "root session must not be mutated in place by (*Tx).Observe")
+		assert.True(t, obsSession.observerHit, "derived session must receive observer registration")
+		assert.Same(t, obsSession, observedTx.Unwrap())
 	})
 
 	t.Run("(*Tx).Transaction recovers panic into errors.DatabaseTransactionPanic and rolls back savepoint", func(t *testing.T) {
@@ -715,22 +719,18 @@ func TestTxSessionIsolationPanicRecoveryAndErgonomics(t *testing.T) {
 	t.Run("(*Tx).WithoutEvents, WithoutTimestamps, and AllRelatedIdsOf", func(t *testing.T) {
 		txMock := mocksorm.NewEngineQuery(t)
 		quietMock := mocksorm.NewEngineQuery(t)
+		noTsMock := mocksorm.NewEngineQuery(t)
 
 		txMock.EXPECT().WithoutEvents().Return(quietMock).Once()
-		txMock.EXPECT().WithoutTimestamps(mock.Anything).RunAndReturn(func(cb func() error) error {
-			return cb()
-		}).Once()
+		txMock.EXPECT().WithoutTimestamps().Return(noTsMock).Once()
 
 		tx := orm.NewTx(txMock)
 		quietTx := tx.WithoutEvents()
 		assert.Same(t, quietMock, quietTx.Unwrap())
 
-		ran := false
-		require.NoError(t, tx.WithoutTimestamps(func() error {
-			ran = true
-			return nil
-		}))
-		assert.True(t, ran)
+		noTsTx := tx.WithoutTimestamps()
+		assert.Same(t, noTsMock, noTsTx.Unwrap())
+		assert.Same(t, txMock, tx.Unwrap(), "original Tx handle must remain untouched")
 
 		resolver := mocksorm.NewRelationResolver(t)
 		btmMock := mocksorm.NewBelongsToManyRelation(t)
@@ -1244,7 +1244,7 @@ func TestDirectTypedRelationAndJoinClosures(t *testing.T) {
 }
 
 func TestTxWithoutEvents_SessionIsolation(t *testing.T) {
-	// Root session query must NOT have WithoutEvents called directly when QueryWithSession is supported.
+	// Root session query must NOT have WithoutEvents or WithoutTimestamps called directly when QueryWithSession is supported.
 	rootEngine := mocksorm.NewEngineQuery(t)
 	freshSession := mocksorm.NewEngineQuery(t)
 	quietSession := mocksorm.NewEngineQuery(t)
@@ -1258,13 +1258,51 @@ func TestTxWithoutEvents_SessionIsolation(t *testing.T) {
 	assert.Same(t, quietSession, quietTx.Unwrap())
 	assert.Same(t, sess, tx.Unwrap(), "original Tx handle must remain bound to its untouched session")
 
-	// When base.WithoutEvents() returns nil, NewTx(base) is returned rather than the original tx.
+	// WithoutTimestamps follows the same isolated session derivation.
+	freshSessionTs := mocksorm.NewEngineQuery(t)
+	noTsSession := mocksorm.NewEngineQuery(t)
+	sess.sessionQuery = freshSessionTs
+	freshSessionTs.EXPECT().WithoutTimestamps().Return(noTsSession).Once()
+	noTsTx := tx.WithoutTimestamps()
+	require.NotNil(t, noTsTx)
+	assert.Same(t, noTsSession, noTsTx.Unwrap())
+	assert.Same(t, sess, tx.Unwrap(), "original Tx handle must remain bound to its untouched session")
+
+	// When base.WithoutEvents() or base.WithoutTimestamps() returns nil, NewTx(base) is returned rather than the original tx.
 	freshSession2 := mocksorm.NewEngineQuery(t)
 	sess.sessionQuery = freshSession2
 	freshSession2.EXPECT().WithoutEvents().Return(nil).Once()
 	fallbackTx := tx.WithoutEvents()
 	require.NotNil(t, fallbackTx)
 	assert.Same(t, freshSession2, fallbackTx.Unwrap())
+
+	freshSession3 := mocksorm.NewEngineQuery(t)
+	sess.sessionQuery = freshSession3
+	freshSession3.EXPECT().WithoutTimestamps().Return(nil).Once()
+	fallbackNoTsTx := tx.WithoutTimestamps()
+	require.NotNil(t, fallbackNoTsTx)
+	assert.Same(t, freshSession3, fallbackNoTsTx.Unwrap())
+
+	// Scoped *Orm chaining preserves WithoutTouching, WithoutEvents, and WithoutTimestamps across Connection, WithContext, and Transaction.
+	engineMock := mocksorm.NewEngine(t)
+	connMock := mocksorm.NewEngine(t)
+	ctxMock := mocksorm.NewEngine(t)
+	q1 := mocksorm.NewEngineQuery(t)
+	q2 := mocksorm.NewEngineQuery(t)
+	q3 := mocksorm.NewEngineQuery(t)
+	q4 := mocksorm.NewEngineQuery(t)
+
+	engineMock.EXPECT().Connection("analytics").Return(connMock).Once()
+	connMock.EXPECT().WithContext(mock.Anything).Return(ctxMock).Once()
+	ctxMock.EXPECT().NewQuery().Return(q1).Once()
+	q1.EXPECT().WithoutTouching().Return(q2).Once()
+	q2.EXPECT().WithoutEvents().Return(q3).Once()
+	q3.EXPECT().WithoutTimestamps().Return(q4).Once()
+
+	handle := orm.Wrap(engineMock)
+	scoped := handle.WithoutTouching().WithoutEvents().WithoutTimestamps().Connection("analytics").WithContext(t.Context())
+	gotQ := scoped.Query[mockUser]()
+	assert.Same(t, q4, gotQ. Tx().Unwrap())
 }
 
 func TestBindingOfficialGradiiDriverPackages(t *testing.T) {

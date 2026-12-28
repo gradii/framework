@@ -1346,8 +1346,7 @@ func TestParity_E93_R5_IncrementOrCreateSessionFlagsAndCrossConnectionPrefix(t *
 	builder, _, rec := newParityEnv(t)
 
 	t.Run("E-9.3: modelIncrementQuery preserves WithoutEvents, WithoutTimestamps, and WithoutTouching", func(t *testing.T) {
-		q := builder.NewSessionQuery().WithoutEvents().WithoutTouching().(*OrmBuilder)
-		q.withoutTimestamps = 1
+		q := builder.NewSessionQuery().WithoutEvents().WithoutTimestamps().WithoutTouching().(*OrmBuilder)
 		incQ := q.modelIncrementQuery(&pIncCounter{ID: 3, OwnerID: 9})
 		assert.True(t, incQ.withoutEvents)
 		assert.Equal(t, 1, incQ.withoutTimestamps)

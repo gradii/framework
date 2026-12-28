@@ -991,9 +991,14 @@ func TestGenericRelations_MorphToCrossTypeReassociateDissociateAndFluentWrapperP
 	assert.Equal(t, "ThroughOne Fallback", throughOneDefault.Title)
 
 	// S-H3: tx.WithoutEvents() suppresses observer events on derived queries AND derived relation queries
-	//       without mutating the parent *Tx session in place.
+	//       without mutating the parent *Tx session in place, and h.Observe returns an isolated *Tx.
 	obs := &grelRetrievedObserver{}
-	h.Observe(&grelUser{}, obs)
+	origH := h
+	h = h.Observe(&grelUser{}, obs)
+	unobservedFound, uErr := origH.Query[grelUser]().Find(alice.ID)
+	require.NoError(t, uErr)
+	require.NotNil(t, unobservedFound)
+	assert.Equal(t, 0, obs.retrievedCount, "(*Tx).Observe must not mutate original *Tx handle")
 	err = h.Transaction(func(tx *contractsorm.Tx) error {
 		quietFound, qErr := tx.WithoutEvents().Query[grelUser]().Find(alice.ID)
 		if qErr != nil {

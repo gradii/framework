@@ -376,18 +376,27 @@ func (r *Tx) BeforeStartingTransaction(callback func(db.Tx) error) {
 	if r.state == nil {
 		return
 	}
-	r.state.hooks.mu.Lock()
-	defer r.state.hooks.mu.Unlock()
-	r.state.hooks.beforeTransactions = append(r.state.hooks.beforeTransactions, callback)
+	hooks := r.state.targetHooks()
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	hooks.beforeTransactions = append(hooks.beforeTransactions, callback)
 }
 
 func (r *Tx) beforeStartingTransaction() error {
 	if r.state == nil {
 		return nil
 	}
-	r.state.hooks.mu.RLock()
-	callbacks := append([]func(db.Tx) error{}, r.state.hooks.beforeTransactions...)
-	r.state.hooks.mu.RUnlock()
+	var callbacks []func(db.Tx) error
+	if r.state.rootHooks != nil {
+		r.state.rootHooks.mu.RLock()
+		callbacks = append(callbacks, r.state.rootHooks.beforeTransactions...)
+		r.state.rootHooks.mu.RUnlock()
+	}
+	if r.state.localHooks != nil && r.state.localHooks != r.state.rootHooks {
+		r.state.localHooks.mu.RLock()
+		callbacks = append(callbacks, r.state.localHooks.beforeTransactions...)
+		r.state.localHooks.mu.RUnlock()
+	}
 	for _, callback := range callbacks {
 		if err := callback(r); err != nil {
 			return err

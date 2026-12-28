@@ -3,6 +3,7 @@ package migration
 import (
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/gradii/framework/contracts/console"
 	contractsmigration "github.com/gradii/framework/contracts/database/migration"
@@ -18,6 +19,8 @@ import (
 )
 
 type Migrator struct {
+	runMu      sync.Mutex
+	mu         sync.Mutex
 	artisan    console.Artisan
 	creator    *Creator
 	repository contractsmigration.Repository
@@ -93,6 +96,9 @@ func (r *Migrator) Fresh() error {
 }
 
 func (r *Migrator) Reset() error {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+
 	if !r.repository.RepositoryExists() {
 		color.Warningln("Migration table not found")
 
@@ -104,10 +110,17 @@ func (r *Migrator) Reset() error {
 		return err
 	}
 
-	return r.Rollback(len(ran), 0)
+	return r.rollbackLocked(len(ran), 0)
 }
 
 func (r *Migrator) Rollback(step, batch int) error {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+
+	return r.rollbackLocked(step, batch)
+}
+
+func (r *Migrator) rollbackLocked(step, batch int) error {
 	if !r.repository.RepositoryExists() {
 		color.Warningln("Migration table not found")
 
@@ -145,6 +158,9 @@ func (r *Migrator) Rollback(step, batch int) error {
 }
 
 func (r *Migrator) Run() error {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+
 	if err := r.prepareDatabase(); err != nil {
 		return err
 	}
@@ -295,6 +311,9 @@ type schemaOrmEngineAccessor interface {
 }
 
 func (r *Migrator) executeMigration(migration contractsschema.Migration, fn func() error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if r.schema == nil {
 		return errors.DatabaseConnectionIsNil
 	}

@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"unicode"
 
 	contractsdriver "github.com/gradii/framework/contracts/database/driver"
@@ -315,9 +314,19 @@ func (r *OrmBuilder) withAggregate(relation, explicitAlias string, column any, f
 	if err != nil {
 		return r.withError(err)
 	}
-	inner, err := eff.compileAggregateSubquery(desc, column, fn, cb)
+	counter := r.selfJoinCounter
+	localCount := r.selfJoinCount
+	if counter == nil {
+		counter = &localCount
+	}
+	effWithCounter := *eff
+	effWithCounter.selfJoinCounter = counter
+	inner, err := (&effWithCounter).compileAggregateSubquery(desc, column, fn, cb)
 	if err != nil {
 		return r.withError(err)
+	}
+	if r.selfJoinCounter == nil {
+		r.selfJoinCount = localCount
 	}
 	if inner == nil {
 		return r
@@ -657,6 +666,7 @@ func (r *OrmBuilder) compileExistenceSubqueryIn(desc *relationDescriptor, callba
 }
 
 func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor, callback contractsorm.RelationCallback, parentFrom, parentQualifier, leafOperator string, leafCount int, selectExprFn func(selfAlias string) string) (*querybuilder.Builder, string, error) {
+	r = r.withSelfJoinCounter()
 	subR := r.subqueryContext(desc.RelatedModel)
 	throughR := subR
 	if desc.ThroughModel != nil {
@@ -669,7 +679,7 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 	selfAlias := ""
 	relatedQualifier := desc.RelatedTable
 	if existenceLevelAliases(desc.Kind) && (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom && subR.dbConfig.Connection == r.dbConfig.Connection && subR.dbConfig.Prefix == r.dbConfig.Prefix {
-		selfAlias = nextSelfJoinAlias()
+		selfAlias = subR.nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(desc.RelatedTable, selfAlias)
 	}
@@ -721,7 +731,7 @@ func (r *OrmBuilder) compileExistenceSubqueryWithSelect(desc *relationDescriptor
 	case relKindHasOneThrough, relKindHasManyThrough:
 		joinTarget := throughR.tableRef(desc.ThroughTable)
 		if selfAlias == "" && (desc.ParentTable != "" || parentFrom != "") && desc.ThroughTable != "" && desc.ThroughTable == parentFrom && throughR.dbConfig.Connection == r.dbConfig.Connection && throughR.dbConfig.Prefix == r.dbConfig.Prefix {
-			throughAlias := nextSelfJoinAlias()
+			throughAlias := throughR.nextSelfJoinAlias()
 			throughQualifier = throughAlias
 			joinTarget = throughR.tableRef(desc.ThroughTable + " as " + throughAlias)
 		}
@@ -816,12 +826,13 @@ func (r *OrmBuilder) compileMorphExistenceSubquery(desc *relationDescriptor, mor
 }
 
 func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, morphValue string, callback contractsorm.RelationCallback, countSelect bool, parentFrom, parentQualifier string) (*querybuilder.Builder, error) {
+	r = r.withSelfJoinCounter()
 	subR := r.subqueryContext(desc.RelatedModel)
 	builder := subR.subqueryBuilder(desc.RelatedTable)
 	selfAlias := ""
 	relatedQualifier := desc.RelatedTable
 	if (desc.ParentTable != "" || parentFrom != "") && desc.RelatedTable != "" && desc.RelatedTable == parentFrom && subR.dbConfig.Connection == r.dbConfig.Connection && subR.dbConfig.Prefix == r.dbConfig.Prefix {
-		selfAlias = nextSelfJoinAlias()
+		selfAlias = subR.nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(desc.RelatedTable, selfAlias)
 	}
@@ -874,6 +885,7 @@ func (r *OrmBuilder) compileMorphExistenceSubqueryIn(desc *relationDescriptor, m
 //
 // so withExists('foo') reads `exists(select * from ...)`.
 func (r *OrmBuilder) compileAggregateSubquery(desc *relationDescriptor, column any, fn string, cb contractsorm.RelationCallback) (*querybuilder.Builder, error) {
+	r = r.withSelfJoinCounter()
 	parentFrom, parentQualifier := desc.ParentTable, desc.ParentTable
 	if alias := r.existenceAlias; alias != "" {
 		parentFrom, parentQualifier = desc.ParentTable+" as "+alias, alias
@@ -1005,6 +1017,7 @@ func (r *OrmBuilder) resolveDeferredWheres(builder *querybuilder.Builder, scope 
 		return nil
 	}
 
+	r = r.withSelfJoinCounter()
 	rendered := make(map[*deferredWhere]renderedDeferred)
 	wheres, err := r.resolveDeferredList(builder, state.Wheres, scope, rendered)
 	if err != nil {
@@ -1639,6 +1652,7 @@ func (r *OrmBuilder) applyMorphTypeClause(builder *querybuilder.Builder, desc *r
 // the operand order Laravel's per-type BelongsTo writes (flipping to the aliased owner key first on
 // self-referential targets, matching BelongsTo::getRelationExistenceQueryForSelfRelation).
 func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, relatedTable string, relatedModel any, callback contractsorm.RelationCallback, countSelect bool, parentFrom, parentQualifier string) (*querybuilder.Builder, error) {
+	r = r.withSelfJoinCounter()
 	ownerKey := desc.MorphOwnerKey
 	if ownerKey == "" {
 		ownerKey = primaryKeyColumnOrDefault(relatedModel, "id")
@@ -1649,7 +1663,7 @@ func (r *OrmBuilder) compileMorphToExistenceSubquery(desc *relationDescriptor, r
 	selfAlias := ""
 	relatedQualifier := relatedTable
 	if (desc.ParentTable != "" || parentFrom != "") && relatedTable != "" && relatedTable == parentFrom && subR.dbConfig.Connection == r.dbConfig.Connection && subR.dbConfig.Prefix == r.dbConfig.Prefix {
-		selfAlias = nextSelfJoinAlias()
+		selfAlias = subR.nextSelfJoinAlias()
 		relatedQualifier = selfAlias
 		builder.From(relatedTable, selfAlias)
 	}
@@ -1948,6 +1962,7 @@ func (r *OrmBuilder) subqueryContext(relatedModel any) *OrmBuilder {
 	}
 	if !r.InTransaction() {
 		if rel, ok := r.relatedQuery(relatedModel).(*OrmBuilder); ok && rel != nil && rel.err() == nil && rel.dbConfig.Connection == conn {
+			rel.selfJoinCounter = r.selfJoinCounter
 			return rel
 		}
 	}
@@ -2344,17 +2359,34 @@ func aggregateColumnValue(column any) (string, bool) {
 	return "", false
 }
 
-// selfJoinAliasCount names the aliased copies of a table that self-referencing subqueries read.
-// Laravel's Relation::$selfJoinCount is a process-wide static; the same numbering is reproduced
-// here, so the Nth self-join compiled in a process aliases laravel_reserved_(N-1) - the first is
-// laravel_reserved_0. Tests that assert the alias normalise the index, as Laravel's own corpus
-// tests do.
-var selfJoinAliasCount atomic.Int64
+// withSelfJoinCounter binds a per-tree self-join alias counter on a shallow copy of r when one is
+// not already active, so every top-level statement numbers its self-referencing subqueries
+// deterministically starting from laravel_reserved_0 (continuing after any call-time WithAggregate
+// subselects already compiled onto r) without a process-wide atomic counter.
+func (r *OrmBuilder) withSelfJoinCounter() *OrmBuilder {
+	if r == nil || r.selfJoinCounter != nil {
+		return r
+	}
+	count := r.selfJoinCount
+	cp := *r
+	cp.selfJoinCounter = &count
+	return &cp
+}
 
-// nextSelfJoinAlias hands out the next alias. The post-increment matches
-// Relation::getRelationCountHash(): the first alias a process hands out is laravel_reserved_0.
-func nextSelfJoinAlias() string {
-	return fmt.Sprintf("laravel_reserved_%d", selfJoinAliasCount.Add(1)-1)
+// nextSelfJoinAlias hands out the next alias within the active compilation tree, starting from
+// laravel_reserved_0 per top-level statement.
+func (r *OrmBuilder) nextSelfJoinAlias() string {
+	if r != nil && r.selfJoinCounter != nil {
+		idx := *r.selfJoinCounter
+		*r.selfJoinCounter = idx + 1
+		return fmt.Sprintf("laravel_reserved_%d", idx)
+	}
+	if r != nil {
+		idx := r.selfJoinCount
+		r.selfJoinCount = idx + 1
+		return fmt.Sprintf("laravel_reserved_%d", idx)
+	}
+	return "laravel_reserved_0"
 }
 
 // aggregateAlias derives the select alias for an aggregate without an explicit rename, byte for

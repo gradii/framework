@@ -267,10 +267,9 @@ func TestSoftDeletingTrait_DeleteSetsSoftDeletedColumn(t *testing.T) {
 
 	carbon.SetTestNow(deletedTime)
 	noTsQuery := query.Query[softDeletingUser]()
-	require.NoError(t, noTsQuery.WithoutTimestamps(func() error {
-		_, delErr := noTsQuery.Delete(&noTsUser)
-		return delErr
-	}))
+	_, err = noTsQuery.WithoutTimestamps().Delete(&noTsUser)
+	require.NoError(t, err)
+	assert.True(t, noTsQuery.UsesTimestamps(), "WithoutTimestamps must leave original query handle untouched")
 
 	noTsTrashed, err := query.Query[softDeletingUser]().WithTrashed().Find(noTsUser.ID)
 	require.NoError(t, err)

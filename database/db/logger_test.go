@@ -89,8 +89,11 @@ func (s *LoggerTestSuite) SetupTest() {
 
 func (s *LoggerTestSuite) TestLevel() {
 	result := s.logger.Level(logger.Error)
-	s.Equal(logger.Error, s.logger.level)
-	s.Equal(s.logger, result)
+	s.Equal(logger.Info, s.logger.level)
+	s.NotSame(s.logger, result)
+	s.Equal(logger.Error, result.(*Logger).level)
+	s.Equal(s.logger.log, result.(*Logger).log)
+	s.Equal(s.logger.slowThreshold, result.(*Logger).slowThreshold)
 }
 
 func (s *LoggerTestSuite) TestInfo() {

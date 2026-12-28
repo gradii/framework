@@ -273,7 +273,7 @@ func (e *errEngineQuery) RemovedScopes() []string                            { r
 func (e *errEngineQuery) Without(_ ...string) EngineQuery                    { return e }
 func (e *errEngineQuery) WithoutEagerLoads() EngineQuery                     { return e }
 func (e *errEngineQuery) AfterQuery(_ func(any) error) EngineQuery           { return e }
-func (e *errEngineQuery) WithoutTimestamps(_ func() error) error             { return e.err }
+func (e *errEngineQuery) WithoutTimestamps() EngineQuery                     { return e }
 func (e *errEngineQuery) WithTrashed() EngineQuery                           { return e }
 func (e *errEngineQuery) WithoutTrashed() EngineQuery                        { return e }
 func (e *errEngineQuery) OnlyTrashed() EngineQuery                           { return e }

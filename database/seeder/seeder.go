@@ -2,6 +2,7 @@ package seeder
 
 import (
 	"slices"
+	"sync"
 
 	"github.com/gradii/framework/contracts/database/seeder"
 	"github.com/gradii/framework/support/color"
@@ -10,6 +11,7 @@ import (
 var _ seeder.Facade = (*SeederFacade)(nil)
 
 type SeederFacade struct {
+	mu      sync.RWMutex
 	Seeders []seeder.Seeder
 	Called  []string
 }
@@ -19,6 +21,9 @@ func NewSeederFacade() *SeederFacade {
 }
 
 func (s *SeederFacade) Register(seeders []seeder.Seeder) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	existingSignatures := make(map[string]bool, len(s.Seeders)+len(seeders))
 	for _, existing := range s.Seeders {
 		existingSignatures[existing.Signature()] = true
@@ -38,23 +43,29 @@ func (s *SeederFacade) Register(seeders []seeder.Seeder) {
 
 // ResetCalled clears the tracked CallOnce history after a top-level seeding run finishes.
 func (s *SeederFacade) ResetCalled() {
+	s.mu.Lock()
 	s.Called = nil
+	s.mu.Unlock()
 }
 
 func (s *SeederFacade) GetSeeder(name string) seeder.Seeder {
-	var seeder seeder.Seeder
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	for _, item := range s.Seeders {
 		if item.Signature() == name {
-			seeder = item
-			break
+			return item
 		}
 	}
 
-	return seeder
+	return nil
 }
 
 func (s *SeederFacade) GetSeeders() []seeder.Seeder {
-	return s.Seeders
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return slices.Clone(s.Seeders)
 }
 
 // Call executes the specified seeder(s).
@@ -66,9 +77,11 @@ func (s *SeederFacade) Call(seeders []seeder.Seeder) error {
 			return err
 		}
 
+		s.mu.Lock()
 		if !slices.Contains(s.Called, signature) {
 			s.Called = append(s.Called, signature)
 		}
+		s.mu.Unlock()
 	}
 	return nil
 }
@@ -78,11 +91,20 @@ func (s *SeederFacade) CallOnce(seeders []seeder.Seeder) error {
 	for _, item := range seeders {
 		signature := item.Signature()
 
+		s.mu.Lock()
 		if slices.Contains(s.Called, signature) {
+			s.mu.Unlock()
 			continue
 		}
+		s.Called = append(s.Called, signature)
+		s.mu.Unlock()
 
-		if err := s.Call([]seeder.Seeder{item}); err != nil {
+		if err := item.Run(); err != nil {
+			s.mu.Lock()
+			if idx := slices.Index(s.Called, signature); idx >= 0 {
+				s.Called = slices.Delete(s.Called, idx, idx+1)
+			}
+			s.mu.Unlock()
 			return err
 		}
 	}

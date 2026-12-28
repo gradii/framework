@@ -1829,6 +1829,8 @@ func (r *OrmBuilder) oneOfManyConstraintQuery(desc *relationDescriptor, cfg *one
 // plain eager loads prepend it onto the outer query.
 func (r *OrmBuilder) eagerOneChild(table, column string, values []any, morphColumn, morphValue string) *OrmBuilder {
 	child := r.fresh()
+	child.withoutEvents = r.withoutEvents
+	child.withoutTimestamps = r.withoutTimestamps
 	child.query.From(table, "")
 	child.ensureRelationState().eager = &eagerWhereInConstraint{
 		column:      column,

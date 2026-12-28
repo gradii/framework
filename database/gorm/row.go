@@ -54,6 +54,7 @@ func (r *Row) Scan(value any) error {
 		// the cursor statement's eager-load entries.
 		query := r.query.fresh()
 		query.withoutEvents = r.query.withoutEvents
+		query.withoutTimestamps = r.query.withoutTimestamps
 		query.eagerLoad = append([]eagerLoadEntry(nil), r.query.eagerLoad...)
 		if err := query.applyEagerLoads(value); err != nil {
 			return err
