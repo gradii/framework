@@ -1477,5 +1477,21 @@ func modelName(model any) string {
 		return "<nil>"
 	}
 
-	return reflect.Indirect(reflect.ValueOf(model)).Type().String()
+	rv := reflect.ValueOf(model)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			break
+		}
+		rv = rv.Elem()
+	}
+
+	t := rv.Type()
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Interface {
+		return "<nil>"
+	}
+
+	return t.String()
 }

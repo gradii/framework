@@ -1619,7 +1619,11 @@ func (r *OrmBuilder) findOrFailKeyList(dest any, id any) error {
 		reportedKeys = keys
 	}
 
-	return errors.OrmModelNotFound.Args(modelName(r.resolveModel(dest)), keyListString(reportedKeys))
+	if mName := modelName(r.resolveModel(dest)); mName != "" && mName != "<nil>" {
+		return errors.OrmModelNotFound.Args(mName, keyListString(reportedKeys))
+	}
+
+	return errors.OrmRecordNotFound
 }
 
 // findOrKeyList implements the key-list half of FindOr: a short result is answered by the callback.
@@ -1807,7 +1811,7 @@ func (r *OrmBuilder) FirstOrFail(dest any) error {
 		return err
 	}
 	if !found {
-		return r.forTarget(dest).modelNotFoundNoIdsError(dest)
+		return r.modelNotFoundNoIdsError(dest)
 	}
 
 	return nil
@@ -1837,7 +1841,7 @@ func (r *OrmBuilder) ValueOrFail(column string, dest any) error {
 	// null, no exception) — so dest is left alone and no error is reported.
 	if err := scoped.queryColumnValue(dest, column, statement, bindings); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.OrmModelNotFoundNoIds.Args(modelName(r.parentModel()))
+			return r.modelNotFoundNoIdsError(nil)
 		}
 
 		return err

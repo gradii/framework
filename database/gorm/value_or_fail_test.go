@@ -122,3 +122,79 @@ func TestValueOrFailScopeProvidedLimitMatchesTheOracle(t *testing.T) {
 		assert.Equal(t, "unchanged", email)
 	})
 }
+
+func TestModelNameHandlesNilAndTypedNilValues(t *testing.T) {
+	var typedNilPtr *getColumnsUser
+	var doubleNilPtr **getColumnsUser
+	var nilSlice []getColumnsUser
+	var nilSlicePtr *[]getColumnsUser
+	var nilIface any
+	var typedNilInIface any = (*getColumnsUser)(nil)
+
+	assert.Equal(t, "<nil>", modelName(nil))
+	assert.Equal(t, "<nil>", modelName(&nilIface))
+	assert.Equal(t, "<nil>", modelName((*any)(nil)))
+	assert.Equal(t, "<nil>", modelName(([]any)(nil)))
+	assert.Equal(t, "gorm.getColumnsUser", modelName(getColumnsUser{}))
+	assert.Equal(t, "gorm.getColumnsUser", modelName(&getColumnsUser{}))
+	assert.Equal(t, "gorm.getColumnsUser", modelName(typedNilPtr))
+	assert.Equal(t, "gorm.getColumnsUser", modelName(doubleNilPtr))
+	assert.Equal(t, "gorm.getColumnsUser", modelName(nilSlice))
+	assert.Equal(t, "gorm.getColumnsUser", modelName(nilSlicePtr))
+	assert.Equal(t, "gorm.getColumnsUser", modelName(&typedNilInIface))
+}
+
+func TestOrFailMethodsHandleTypedNilModelsAndTableOnlyQueries(t *testing.T) {
+	t.Run("typed-nil Model pointer does not panic on FirstOrFail, FindOrFail, Sole, or ValueOrFail", func(t *testing.T) {
+		base, _ := newGetColumnsQuery(t)
+
+		var user getColumnsUser
+		err := base.NewSessionQuery().Model((*getColumnsUser)(nil)).Table("users").FirstOrFail(&user)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+		assert.ErrorIs(t, err, errors.OrmModelNotFoundNoIds)
+		assert.EqualError(t, err, "No query results for model [gorm.getColumnsUser].")
+
+		err = base.NewSessionQuery().Model((*getColumnsUser)(nil)).Table("users").FindOrFail(&user, 42)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+		assert.ErrorIs(t, err, errors.OrmModelNotFound)
+		assert.EqualError(t, err, "No query results for model [gorm.getColumnsUser] 42")
+
+		var users []getColumnsUser
+		err = base.NewSessionQuery().Model((*getColumnsUser)(nil)).Table("users").FindOrFail(&users, []int{1, 2})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+		assert.ErrorIs(t, err, errors.OrmModelNotFound)
+		assert.EqualError(t, err, "No query results for model [gorm.getColumnsUser] 1, 2")
+
+		err = base.NewSessionQuery().Model((*getColumnsUser)(nil)).Table("users").Sole(&user)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+		assert.ErrorIs(t, err, errors.OrmModelNotFoundNoIds)
+		assert.EqualError(t, err, "No query results for model [gorm.getColumnsUser].")
+
+		var name string
+		err = base.NewSessionQuery().Model((*getColumnsUser)(nil)).Table("users").(*OrmBuilder).ValueOrFail("name", &name)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+		assert.ErrorIs(t, err, errors.OrmModelNotFoundNoIds)
+		assert.EqualError(t, err, "No query results for model [gorm.getColumnsUser].")
+	})
+
+	t.Run("table-only queries without a model fall back to OrmRecordNotFound", func(t *testing.T) {
+		base, _ := newGetColumnsQuery(t)
+
+		var row map[string]any
+		err := base.NewSessionQuery().Table("users").Where("id", 999).FirstOrFail(&row)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+		assert.EqualError(t, err, "record not found")
+
+		var name string
+		err = base.NewSessionQuery().Table("users").Where("id", 999).(*OrmBuilder).ValueOrFail("name", &name)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errors.OrmRecordNotFound)
+		assert.EqualError(t, err, "record not found")
+	})
+}
