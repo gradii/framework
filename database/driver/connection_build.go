@@ -45,6 +45,8 @@ func namedConnectionIdentity(logical string, pools []database.Pool) connectionId
 type cachedConnection struct {
 	db         *sql.DB
 	reader     *sql.DB
+	writerZone func() string
+	readerZone func() string
 	instrument *instrumentationdatabase.Instrument
 	versionMu  sync.Mutex
 	version    string
@@ -61,7 +63,8 @@ var (
 var readPools sync.Map
 
 type cachedReader struct {
-	pool *sql.DB
+	pool     *sql.DB
+	timezone func() string
 }
 
 // BuildConnection opens and caches a connection's writer pool.
@@ -97,7 +100,7 @@ func buildConnection(config config.Config, _ contractslogger.Logger, pool databa
 		return nil, nil
 	}
 
-	writer, err := openPool(pool.Writers[0], dialects...)
+	writer, writerZone, err := openPool(pool.Writers[0], dialects...)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +139,10 @@ func buildConnection(config config.Config, _ contractslogger.Logger, pool databa
 		return nil, err
 	}
 
-	cached := &cachedConnection{db: writer, reader: reader, instrument: instrument}
+	cached := &cachedConnection{db: writer, reader: reader, writerZone: writerZone, instrument: instrument}
+	if selected, ok := readPools.Load(identity); ok {
+		cached.readerZone = selected.(cachedReader).timezone
+	}
 	connectionToDB.Store(identity, cached)
 	return cached, nil
 }
@@ -154,22 +160,27 @@ func Instrument(connection string, pools ...database.Pool) *instrumentationdatab
 
 // openPool builds one connection's pool: the connector the driver supplied when there is one, and
 // otherwise the framework's own dialect opener.
-func openPool(connection database.Config, dialects ...contractsdriver.Dialect) (*sql.DB, error) {
-	if connection.Connector != nil {
-		return sql.OpenDB(connection.Connector), nil
-	}
-	if len(dialects) > 0 && dialects[0] != nil {
-		connector, err := dialects[0].NewConnector(connection)
+func openPool(connection database.Config, dialects ...contractsdriver.Dialect) (*sql.DB, func() string, error) {
+	connector := connection.Connector
+	if connector == nil {
+		if len(dialects) == 0 || dialects[0] == nil {
+			return nil, nil, errors.DatabaseDialectRequired.Args(connection.Driver)
+		}
+		var err error
+		connector, err = dialects[0].NewConnector(connection)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if connector == nil {
-			return nil, errors.DatabaseConfigNotFound
+			return nil, nil, errors.DatabaseConfigNotFound
 		}
-		return sql.OpenDB(connector), nil
 	}
-
-	return nil, errors.DatabaseDialectRequired.Args(connection.Driver)
+	// A connector can learn a different effective zone when it opens its first session.
+	if session, ok := connector.(interface{ Timezone() string }); ok {
+		return sql.OpenDB(connector), session.Timezone, nil
+	}
+	zone := connection.Timezone
+	return sql.OpenDB(connector), func() string { return zone }, nil
 }
 
 // openReader opens, on first use, the pool the framework's compiled reads run on for a connection:
@@ -206,7 +217,7 @@ func openReaderForIdentity(config config.Config, pool database.Pool, identity co
 			continue
 		}
 
-		reader, err := openPool(candidate, dialects...)
+		reader, timezone, err := openPool(candidate, dialects...)
 		if err != nil {
 			failures = append(failures, err)
 
@@ -232,7 +243,7 @@ func openReaderForIdentity(config config.Config, pool database.Pool, identity co
 		reader.SetMaxOpenConns(config.GetInt("database.pool.max_open_conns", 100))
 		reader.SetConnMaxIdleTime(config.GetDuration("database.pool.conn_max_idletime", 3600) * time.Second)
 		reader.SetConnMaxLifetime(config.GetDuration("database.pool.conn_max_lifetime", 3600) * time.Second)
-		readPools.Store(identity, cachedReader{pool: reader})
+		readPools.Store(identity, cachedReader{pool: reader, timezone: timezone})
 
 		return reader, nil
 	}

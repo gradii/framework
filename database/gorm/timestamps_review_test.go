@@ -1,10 +1,12 @@
 package gorm
 
 import (
+	"database/sql/driver"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/gradii/framework/database/orm"
 	"github.com/gradii/framework/support/carbon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,6 +71,68 @@ func assertTimestampUnitNow(t *testing.T, value any, started time.Time) {
 	actual := timestampUnitTime(t, value)
 	assert.False(t, actual.IsZero(), "automatic timestamp must be populated")
 	assert.True(t, !actual.Before(started.Add(-time.Second)) && !actual.After(time.Now().Add(time.Second)), "timestamp %s is outside operation window", actual)
+}
+
+func TestDefaultTimestampsUseUTCBindings(t *testing.T) {
+	previous := carbon.DefaultTimezone()
+	carbon.SetTimezone("Asia/Shanghai")
+	t.Cleanup(func() { carbon.SetTimezone(previous) })
+	now := carbon.Parse("2026-01-02 03:04:05")
+	carbon.SetTestNow(now)
+	t.Cleanup(carbon.ClearTestNow)
+
+	var model orm.Model
+	q, recorder := newWithZeroQuery(t, &model)
+	require.NoError(t, q.Table("users").Create(&model))
+	utc := now.StdTime().UTC()
+	assert.Equal(t, []driver.Value{utc, utc}, recorder.last(t).args)
+	assert.Equal(t, now.StdTime(), model.CreatedAt.StdTime())
+	assert.Equal(t, now.StdTime(), model.UpdatedAt.StdTime())
+
+	recorder.returnRows("select", []string{"created_at", "updated_at"}, []driver.Value{utc, []byte("2026-01-01 19:04:05")})
+	var loaded orm.Model
+	require.NoError(t, q.Table("users").First(&loaded))
+	assert.Equal(t, now.StdTime(), loaded.CreatedAt.StdTime())
+	assert.Equal(t, now.StdTime(), loaded.UpdatedAt.StdTime())
+
+	// WHERE predicates normalize timestamp bindings to UTC as well.
+	recorder.returnRows("select", []string{"created_at", "updated_at"}, []driver.Value{utc, utc})
+	var matched orm.Model
+	require.NoError(t, q.Table("users").Where("created_at", model.CreatedAt).First(&matched))
+	assert.Equal(t, []driver.Value{utc}, recorder.last(t).args)
+}
+
+func TestTimestampTextUsesConnectionTimezone(t *testing.T) {
+	previous := carbon.DefaultTimezone()
+	carbon.SetTimezone("Asia/Shanghai")
+	t.Cleanup(func() { carbon.SetTimezone(previous) })
+
+	type customTimestamps struct {
+		CreatedOn *carbon.DateTime `gorm:"column:created_on;autoCreateTime"`
+		UpdatedOn time.Time        `gorm:"column:updated_on;autoUpdateTime"`
+		DeletedAt orm.DeletedAt    `gorm:"column:deleted_at"`
+	}
+
+	for _, zone := range []string{"America/New_York", "-04:00"} {
+		q, recorder := newWithZeroQuery(t, &customTimestamps{})
+		q.dbConfig.Timezone = zone
+		recorder.returnRows("select", []string{"created_on", "updated_on", "deleted_at"}, []driver.Value{
+			[]byte("2026-07-01 20:04:05.123456"),
+			"2026-07-02T02:04:05.123456+02:00",
+			"2026-07-01 20:04:05.123456",
+		})
+		want := carbon.Parse("2026-07-02 08:04:05.123456").StdTime()
+		var model customTimestamps
+		require.NoError(t, q.Table("users").First(&model))
+		assert.Equal(t, want, model.CreatedOn.StdTime())
+		assert.Equal(t, want, model.UpdatedOn)
+		assert.True(t, model.DeletedAt.Valid)
+		assert.Equal(t, want, model.DeletedAt.Time)
+
+		var created time.Time
+		require.NoError(t, q.Table("users").Value("created_on", &created))
+		assert.Equal(t, want, created)
+	}
 }
 
 func TestTimestampShapesReviewAssignments(t *testing.T) {

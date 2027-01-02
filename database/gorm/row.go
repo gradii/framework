@@ -34,12 +34,11 @@ func (r *Row) Scan(value any) error {
 	if r.err != nil {
 		return r.err
 	}
-	if err := scanRow(r.row, value); err != nil {
-		return err
-	}
-
 	if r.query == nil {
-		return nil
+		return rowscan.Map(r.row, value, rowMapper)
+	}
+	if err := r.query.scanRow(r.row, value); err != nil {
+		return err
 	}
 
 	// A cursor row of a many-to-many relation read carries its pivot_ aliases like any other
@@ -83,6 +82,6 @@ func isModelStructTarget(value any) bool {
 }
 
 // scanRow maps cursor results with the same gorm tags used by SQL row scanning.
-func scanRow(row map[string]any, dest any) error {
-	return rowscan.Map(row, dest, rowMapper)
+func (r *OrmBuilder) scanRow(row map[string]any, dest any) error {
+	return rowscan.Map(row, dest, rowMapper, r.readTimezone())
 }

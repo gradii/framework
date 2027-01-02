@@ -259,7 +259,7 @@ func (r *OrmBuilder) loadCountGroup(structType reflect.Type, ptrs []reflect.Valu
 				continue
 			}
 			for _, targetPtr := range targets {
-				if err := scanRow(extra, targetPtr.Interface()); err != nil {
+				if err := countQuery.scanRow(extra, targetPtr.Interface()); err != nil {
 					return err
 				}
 			}

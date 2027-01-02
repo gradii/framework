@@ -3,6 +3,7 @@ package gorm
 import (
 	"database/sql"
 
+	rowscan "github.com/gradii/framework/database/internal/scan"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/support/carbon"
 )
@@ -18,10 +19,11 @@ type insertConnection struct {
 }
 
 func (c *insertConnection) Insert(statement string, values []any, sequence string) error {
-	c.statement, c.values, c.begin = statement, values, carbon.Now()
-	result, err := c.pool.ExecContext(c.query.ctx, querybuilder.ReplacePlaceholdersForBindings(statement, c.query.dbConfig.Driver, len(values)), values...)
+	prepared := rowscan.PrepareBindings(values)
+	c.statement, c.values, c.begin = statement, prepared, carbon.Now()
+	result, err := c.pool.ExecContext(c.query.ctx, querybuilder.ReplacePlaceholdersForBindings(statement, c.query.dbConfig.Driver, len(prepared)), prepared...)
 	if err != nil {
-		c.query.trace(c.begin, statement, values, -1, err)
+		c.query.trace(c.begin, statement, prepared, -1, err)
 		return err
 	}
 	c.result = result

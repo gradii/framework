@@ -66,7 +66,7 @@ func mockDatabaseConfigWithoutWriteAndRead(mockConfig *mocksconfig.Config, confi
 		})
 	}
 	if config.Driver == mysql.Name {
-		mockConfig.EXPECT().GetString(fmt.Sprintf("database.connections.%s.loc", connection)).Return(config.Timezone)
+		mockConfig.EXPECT().GetString(fmt.Sprintf("database.connections.%s.timezone", connection)).Return(config.Timezone)
 		mockConfig.EXPECT().GetString(fmt.Sprintf("database.connections.%s.charset", connection)).Return("utf8mb4")
 		mockConfig.EXPECT().Get(fmt.Sprintf("database.connections.%s.via", connection)).Return(func() (driver.Driver, error) {
 			return mysql.NewMysql(mockConfig, utils.NewTestLog(), process.New(), connection), nil

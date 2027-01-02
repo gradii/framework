@@ -329,6 +329,64 @@ func assertTimestampReviewEqual(t *testing.T, model any, field string, want time
 	assert.True(t, want.Equal(actual), "%s: want %s, got %s", field, want, actual)
 }
 
+func TestTimestampsInNonUTCAppTimezoneOnSQLite(t *testing.T) {
+	previous := carbon.DefaultTimezone()
+	carbon.SetTimezone("Asia/Shanghai")
+	t.Cleanup(func() { carbon.SetTimezone(previous) })
+
+	now := carbon.Parse("2026-07-02 08:04:05")
+	carbon.SetTestNow(now)
+	t.Cleanup(carbon.ClearTestNow)
+
+	fixture := NewTestQueryBuilder().Sqlite("", false)
+	schema := newSchema(fixture, map[string]*TestQuery{sqlite.Name: fixture})
+	require.NoError(t, schema.Create("review_tz_timestamps", func(b contractsschema.Blueprint) {
+		b.Integer("id")
+		b.Primary("id")
+		b.String("label")
+		b.Timestamps()
+	}))
+	t.Cleanup(func() {
+		assert.NoError(t, schema.DropIfExists("review_tz_timestamps"))
+		assert.NoError(t, fixture.DB().Purge())
+		database, err := fixture.Driver().Docker()
+		if assert.NoError(t, err) {
+			assert.NoError(t, database.Shutdown())
+		}
+	})
+
+	type tzModel struct {
+		ID        int              `gorm:"column:id;primaryKey" db:"id"`
+		Label     string           `gorm:"column:label" db:"label"`
+		CreatedAt *carbon.DateTime `gorm:"column:created_at;autoCreateTime" db:"created_at"`
+		UpdatedAt time.Time        `gorm:"column:updated_at;autoUpdateTime" db:"updated_at"`
+	}
+
+	record := tzModel{ID: 1, Label: "orm"}
+	require.NoError(t, fixture.EngineQuery().Table("review_tz_timestamps").Create(&record))
+	assert.Equal(t, "Asia/Shanghai", record.CreatedAt.Timezone())
+	assert.Equal(t, "Asia/Shanghai", record.UpdatedAt.Location().String())
+
+	// Filtering by in-memory app-timezone timestamps matches UTC-encoded SQLite rows.
+	var matched tzModel
+	require.NoError(t, fixture.EngineQuery().Table("review_tz_timestamps").
+		Where("created_at", record.CreatedAt).
+		Where("updated_at", ">=", record.UpdatedAt.Add(-time.Second)).
+		First(&matched))
+	assert.Equal(t, 1, matched.ID)
+	assert.Equal(t, now.StdTime(), matched.CreatedAt.StdTime())
+	assert.Equal(t, now.StdTime(), matched.UpdatedAt)
+
+	// DB facade queries share the same UTC binding normalization and app-timezone hydration.
+	var dbLoaded tzModel
+	require.NoError(t, fixture.DB().Table("review_tz_timestamps").
+		Where("created_at", record.CreatedAt).
+		First(&dbLoaded))
+	assert.Equal(t, 1, dbLoaded.ID)
+	assert.Equal(t, now.StdTime(), dbLoaded.CreatedAt.StdTime())
+	assert.Equal(t, now.StdTime(), dbLoaded.UpdatedAt)
+}
+
 func TestTimestampShapesReview(t *testing.T) {
 	queries := NewTestQueryBuilder().All("", false)
 	if queries[sqlserver.Name] == nil && os.Getenv("GRADII_TEST_SQLSERVER_DSN") != "" {

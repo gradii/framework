@@ -11,6 +11,7 @@ import (
 
 	contractsdb "github.com/gradii/framework/contracts/database/db"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	"github.com/gradii/framework/database/internal/scan"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
 	"github.com/gradii/framework/errors"
@@ -406,13 +407,14 @@ func (r *OrmBuilder) queryColumnValue(dest any, column string, statement string,
 		return err
 	}
 
-	value, ok := row[stripTableForPluck(column)]
+	name := stripTableForPluck(column)
+	value, ok := row[name]
 	if !ok {
 		return nil
 	}
 
 	destValue := reflect.ValueOf(dest)
-	destValue.Elem().Set(pluckValue(value, destValue.Elem().Type()))
+	destValue.Elem().Set(r.pluckValue(value, destValue.Elem().Type()))
 
 	return nil
 }
@@ -508,7 +510,6 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 	if keyColumn != "" {
 		keyType := destType.Key()
 		elementType := destType.Elem()
-		shared := keyColumn == column
 
 		if target.IsNil() {
 			target.Set(reflect.MakeMap(destType))
@@ -520,13 +521,7 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 				return err
 			}
 
-			value := row[valueKey]
-			if shared {
-				target.SetMapIndex(pluckValue(value, keyType), pluckValue(value, elementType))
-				continue
-			}
-
-			target.SetMapIndex(pluckValue(row[keyKey], keyType), pluckValue(value, elementType))
+			target.SetMapIndex(query.pluckValue(row[keyKey], keyType), query.pluckValue(row[valueKey], elementType))
 		}
 
 		if err := rows.Err(); err != nil {
@@ -543,7 +538,7 @@ func (r *OrmBuilder) Pluck(column string, dest any, key ...string) error {
 			return err
 		}
 
-		target = reflect.Append(target, pluckValue(row[valueKey], elementType))
+		target = reflect.Append(target, query.pluckValue(row[valueKey], elementType))
 	}
 
 	if err := rows.Err(); err != nil {
@@ -598,8 +593,14 @@ func stripTableForPluck(column string) string {
 // pluckValue converts a scanned column value to the destination's type, the way the flat pluck
 // converts a column to its slice element; a value that cannot be converted stays the zero value of
 // the target type.
-func pluckValue(value any, targetType reflect.Type) reflect.Value {
+func (r *OrmBuilder) pluckValue(value any, targetType reflect.Type) reflect.Value {
 	element := reflect.New(targetType).Elem()
+	if scan.IsTimestampType(targetType) {
+		if err := scan.AssignFromDatabase(element, value, r.readTimezone()); err != nil {
+			return reflect.Zero(targetType)
+		}
+		return element
+	}
 	if converted := castKey(value, targetType); converted != nil {
 		convertedValue := reflect.ValueOf(converted)
 		switch {
@@ -955,6 +956,7 @@ func (r *OrmBuilder) withZeroColumns(columns []string) *OrmBuilder {
 
 	return target
 }
+
 // applyModelDefaults seeds DefaultAttributes() onto unset zero fields of a newly constructed model.
 func (r *OrmBuilder) applyModelDefaults(dest any) error {
 	if dest == nil {

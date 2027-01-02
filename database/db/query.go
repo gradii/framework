@@ -40,6 +40,7 @@ type Query struct {
 	txLogs              *[]TxLog
 	builder             *querybuilder.Builder
 	components          databasedriver.QueryComponents
+	timezone            func(useWriter bool) string
 }
 
 // NewQuery creates a query bound to a table. grammar selects the dialect and driver is its name,
@@ -1134,7 +1135,7 @@ func (r *Query) Value(column string, dest any) error {
 		return nil
 	}
 
-	return assignPluckValue(target.Elem(), extractColumnFromRow(row, column))
+	return assignPluckValue(target.Elem(), extractColumnFromRow(row, column), r.readTimezone())
 }
 
 // RawValue retrieves a single raw expression value from the first row. It mirrors Laravel's
@@ -1169,9 +1170,10 @@ func (r *Query) Pluck(column string, dest any) error {
 	}
 
 	slice := reflect.MakeSlice(sliceType, 0, len(rows))
+	zone := r.readTimezone()
 	for _, row := range rows {
 		elem := reflect.New(elemType).Elem()
-		if err := assignPluckValue(elem, extractColumnFromRow(row, column)); err != nil {
+		if err := assignPluckValue(elem, extractColumnFromRow(row, column), zone); err != nil {
 			return err
 		}
 		slice = reflect.Append(slice, elem)
@@ -1224,7 +1226,7 @@ func isPluckRowTarget(elemType reflect.Type) bool {
 }
 
 // assignPluckValue assigns a single column value from a map-scanned row into a slice element.
-func assignPluckValue(elem reflect.Value, value any) error {
+func assignPluckValue(elem reflect.Value, value any, timezone string) error {
 	if value == nil {
 		if elem.Kind() != reflect.Pointer && elem.CanAddr() {
 			if scanner, ok := elem.Addr().Interface().(databasesql.Scanner); ok {
@@ -1235,7 +1237,7 @@ func assignPluckValue(elem reflect.Value, value any) error {
 		return nil
 	}
 
-	if err := rowscan.Assign(elem, value); err != nil {
+	if err := rowscan.AssignFromDatabase(elem, value, timezone); err != nil {
 		base := elem.Type()
 		for base.Kind() == reflect.Pointer {
 			base = base.Elem()
@@ -1436,7 +1438,7 @@ func (r *Query) CursorPaginate(perPage int, cursor string, dest any) (db.CursorP
 	}
 
 	paginator := querybuilder.NewCursorPaginator(items, page.PerPage, page.Cursor, page.HasCursor, page.Parameters)
-	if err := assignCursorRows(dest, paginator.Items); err != nil {
+	if err := assignCursorRows(dest, paginator.Items, r.readTimezone()); err != nil {
 		return db.CursorPaginator{}, err
 	}
 
@@ -1480,7 +1482,7 @@ func (r *Query) cursorRows(sql string, args []any) ([]map[string]any, error) {
 // the rows as they are; any other pointer to a slice has each row decoded into its element type by
 // the framework's row scanner, so a typed page and the paginator's own map-keyed rows come from the
 // same single execution.
-func assignCursorRows(dest any, items []map[string]any) error {
+func assignCursorRows(dest any, items []map[string]any, timezone string) error {
 	if dest == nil {
 		return errors.DatabaseUnsupportedType.Args("nil", "pointer to slice")
 	}
@@ -1501,7 +1503,7 @@ func assignCursorRows(dest any, items []map[string]any) error {
 	for _, item := range items {
 		if elementType.Kind() == reflect.Pointer {
 			element := reflect.New(elementType.Elem())
-			if err := NewRow(item, nil).Scan(element.Interface()); err != nil {
+			if err := newTimezoneRow(item, nil, timezone).Scan(element.Interface()); err != nil {
 				return err
 			}
 
@@ -1511,7 +1513,7 @@ func assignCursorRows(dest any, items []map[string]any) error {
 		}
 
 		element := reflect.New(elementType).Elem()
-		if err := NewRow(item, nil).Scan(element.Addr().Interface()); err != nil {
+		if err := newTimezoneRow(item, nil, timezone).Scan(element.Addr().Interface()); err != nil {
 			return err
 		}
 
@@ -1588,7 +1590,7 @@ func (r *Query) Cursor() chan db.Row {
 				return
 			}
 
-			ch <- NewRow(row, nil)
+			ch <- newTimezoneRow(row, nil, r.readTimezone())
 			count++
 		}
 
@@ -1755,8 +1757,9 @@ func (r *Query) collectChunk() ([]map[string]any, []db.Row, error) {
 		return nil, nil, err
 	}
 	rows := make([]db.Row, len(items))
+	zone := r.readTimezone()
 	for i, item := range items {
-		rows[i] = NewRow(item, nil)
+		rows[i] = newTimezoneRow(item, nil, zone)
 	}
 	return items, rows, nil
 }

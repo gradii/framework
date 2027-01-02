@@ -21,6 +21,7 @@ var NameMapper = func(s string) string {
 // transaction plumbing; the SQL itself is produced by database/query.
 type Builder struct {
 	*sqlx.DB
+	timezone func() string
 }
 
 // sqlxDriverName reduces a connection's driver name to the string sqlx keys its bind-type lookup on.
@@ -74,6 +75,7 @@ func Explain(statement string, args ...any) string {
 // TxBuilder executes statements inside a transaction.
 type TxBuilder struct {
 	*sqlx.Tx
+	timezone func() string
 }
 
 // NewTxBuilder opens a transaction on the given pool.

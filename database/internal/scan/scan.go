@@ -17,13 +17,23 @@ import (
 )
 
 // Row scans a SQL row into fields selected by the mapper's cached metadata.
-func Row(rows *sql.Rows, columns []string, dest any, mapper *reflectx.Mapper) error {
-	return scanFields(dest, columns, mapper, rows.Scan)
+func Row(rows *sql.Rows, columns []string, dest any, mapper *reflectx.Mapper, timezone ...string) error {
+	return scanFields(dest, columns, mapper, rows.Scan, firstZone(timezone))
 }
 
 // Map scans a materialized row with the same mapping and conversions as Row.
-func Map(row map[string]any, dest any, mapper *reflectx.Mapper) error {
-	return mapWith(row, dest, mapper, Assign)
+func Map(row map[string]any, dest any, mapper *reflectx.Mapper, timezone ...string) error {
+	zone := firstZone(timezone)
+	return mapWith(row, dest, mapper, func(target reflect.Value, source any) error {
+		return AssignFromDatabase(target, source, zone)
+	})
+}
+
+func firstZone(timezone []string) string {
+	if len(timezone) > 0 {
+		return timezone[0]
+	}
+	return ""
 }
 
 func mapWith(row map[string]any, dest any, mapper *reflectx.Mapper, assign func(reflect.Value, any) error) error {
@@ -43,10 +53,10 @@ func mapWith(row map[string]any, dest any, mapper *reflectx.Mapper, assign func(
 			}
 		}
 		return nil
-	})
+	}, "")
 }
 
-func scanFields(dest any, columns []string, mapper *reflectx.Mapper, scan func(...any) error) error {
+func scanFields(dest any, columns []string, mapper *reflectx.Mapper, scan func(...any) error, timezone string) error {
 	target := reflect.ValueOf(dest)
 	if target.Kind() != reflect.Pointer || target.IsNil() {
 		return errors.DatabaseUnsupportedType.Args(target.Kind(), "non-nil pointer")
@@ -84,7 +94,7 @@ func scanFields(dest any, columns []string, mapper *reflectx.Mapper, scan func(.
 			if !fieldValue.CanSet() {
 				return errors.DatabaseFieldNotSettable.Args(column, target.Type())
 			}
-			values[index] = valueScanner{target: fieldValue}
+			values[index] = valueScanner{target: fieldValue, timezone: timezone}
 		}
 		return scan(values...)
 	case reflect.Map:
@@ -92,7 +102,7 @@ func scanFields(dest any, columns []string, mapper *reflectx.Mapper, scan func(.
 			return errors.DatabaseUnsupportedType.Args(target.Type().Key(), "string map key")
 		}
 		for index := range columns {
-			values[index] = valueScanner{target: reflect.New(target.Type().Elem()).Elem()}
+			values[index] = valueScanner{target: reflect.New(target.Type().Elem()).Elem(), timezone: timezone}
 		}
 		if err := scan(values...); err != nil {
 			return err
@@ -111,12 +121,21 @@ func scanFields(dest any, columns []string, mapper *reflectx.Mapper, scan func(.
 }
 
 type valueScanner struct {
-	target reflect.Value
+	target   reflect.Value
+	timezone string
 }
 
 func (s valueScanner) Scan(source any) error {
 	if !s.target.IsValid() {
 		return nil
 	}
-	return Assign(s.target, source)
+	return AssignFromDatabase(s.target, source, s.timezone)
+}
+
+// AssignFromDatabase assigns a SQL column value, applying connection timezone conversion for timestamp targets.
+func AssignFromDatabase(target reflect.Value, source any, timezone string) error {
+	if timezone != "" && IsTimestampType(target.Type()) {
+		source = FromDatabase(source, timezone)
+	}
+	return Assign(target, source)
 }

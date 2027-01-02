@@ -118,6 +118,20 @@ func (r *Connection) Instrument() *instrumentationdatabase.Instrument {
 	return r.instrument
 }
 
+// Timezone returns the effective timezone of the writer or selected reader pool.
+func (r *Connection) Timezone(writer bool) string {
+	if r == nil || r.resources == nil {
+		return ""
+	}
+	if !writer && r.resources.readerZone != nil {
+		return r.resources.readerZone()
+	}
+	if r.resources.writerZone != nil {
+		return r.resources.writerZone()
+	}
+	return ""
+}
+
 // Reader returns a logical connection's cached replica, or nil when it has none. Supply its pool
 // when the driver's configured source has a different name. Managed callers use Connection.Reader.
 func Reader(connection string, pools ...database.Pool) *sql.DB {

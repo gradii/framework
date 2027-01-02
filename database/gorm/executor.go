@@ -1,6 +1,7 @@
 package gorm
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"reflect"
@@ -84,11 +85,7 @@ func (r *OrmBuilder) queryPool() (statementPool, error) {
 // only correct routing, since a FOR UPDATE (or a shared lock) sent to a replica locks nothing the
 // writer can see.
 func (r *OrmBuilder) readPool() (statementPool, error) {
-	if r.query.State().UseWritePdo || r.query.State().Lock != nil {
-		return r.queryPool()
-	}
-
-	if r.inTransaction() {
+	if r.readsFromWriter() {
 		return r.queryPool()
 	}
 
@@ -101,6 +98,14 @@ func (r *OrmBuilder) readPool() (statementPool, error) {
 	}
 
 	return r.queryPool()
+}
+
+func (r *OrmBuilder) readsFromWriter() bool {
+	return r.query.State().UseWritePdo || r.query.State().Lock != nil || r.inTransaction()
+}
+
+func (r *OrmBuilder) readTimezone() string {
+	return cmp.Or(r.connection.Timezone(r.readsFromWriter()), r.dbConfig.Timezone, carbon.UTC)
 }
 
 // inTransaction reports whether the query executes inside a transaction. GORM swaps the
@@ -182,10 +187,11 @@ func (r *OrmBuilder) queryRows(statement string, bindings []any) (*sql.Rows, err
 		return nil, err
 	}
 
+	prepared := rowscan.PrepareBindings(bindings)
 	ctx, end := r.startStatementSpan(resolverModeRead)
 	begin := carbon.Now()
-	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(bindings)), bindings...)
-	r.trace(begin, statement, bindings, -1, err)
+	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(prepared)), prepared...)
+	r.trace(begin, statement, prepared, -1, err)
 	end(statement, r.statementTable(), -1, err)
 
 	return rows, err
@@ -215,11 +221,12 @@ func (r *OrmBuilder) writerScalar(dest any, statement string, bindings []any) er
 // scanScalar runs a statement expected to yield one row on the given pool and scans its single
 // column into dest.
 func (r *OrmBuilder) scanScalar(pool statementPool, dest any, statement string, bindings []any) error {
+	prepared := rowscan.PrepareBindings(bindings)
 	ctx, end := r.startStatementSpan(r.poolResolverMode(pool))
 	begin := carbon.Now()
-	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(bindings)), bindings...)
+	rows, err := pool.QueryContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(prepared)), prepared...)
 	if err != nil {
-		r.trace(begin, statement, bindings, -1, err)
+		r.trace(begin, statement, prepared, -1, err)
 		end(statement, r.statementTable(), -1, err)
 
 		return err
@@ -230,26 +237,30 @@ func (r *OrmBuilder) scanScalar(pool statementPool, dest any, statement string, 
 
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			r.trace(begin, statement, bindings, -1, err)
+			r.trace(begin, statement, prepared, -1, err)
 			end(statement, r.statementTable(), -1, err)
 
 			return err
 		}
 
-		r.trace(begin, statement, bindings, 0, nil)
+		r.trace(begin, statement, prepared, 0, nil)
 		end(statement, r.statementTable(), 0, nil)
 
 		return sql.ErrNoRows
 	}
 
 	if err := rows.Scan(dest); err != nil {
-		r.trace(begin, statement, bindings, -1, err)
+		r.trace(begin, statement, prepared, -1, err)
 		end(statement, r.statementTable(), -1, err)
 
 		return err
 	}
+	if destValue := reflect.ValueOf(dest); destValue.Kind() == reflect.Pointer && !destValue.IsNil() && rowscan.IsTimestampType(destValue.Elem().Type()) {
+		zone := cmp.Or(r.connection.Timezone(r.poolResolverMode(pool) == resolverModeWrite), r.dbConfig.Timezone, carbon.UTC)
+		_ = rowscan.AssignFromDatabase(destValue.Elem(), destValue.Elem().Interface(), zone)
+	}
 
-	r.trace(begin, statement, bindings, 1, nil)
+	r.trace(begin, statement, prepared, 1, nil)
 	end(statement, r.statementTable(), 1, nil)
 
 	return nil
@@ -266,11 +277,12 @@ func (r *OrmBuilder) execStatement(statement string, bindings []any) (*contracts
 		return nil, err
 	}
 
+	prepared := rowscan.PrepareBindings(bindings)
 	ctx, end := r.startStatementSpan(resolverModeWrite)
 	begin := carbon.Now()
-	result, err := pool.ExecContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(bindings)), bindings...)
+	result, err := pool.ExecContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, r.dbConfig.Driver, len(prepared)), prepared...)
 	if err != nil {
-		r.trace(begin, statement, bindings, -1, err)
+		r.trace(begin, statement, prepared, -1, err)
 		end(statement, r.statementTable(), -1, err)
 
 		return nil, err
@@ -278,13 +290,13 @@ func (r *OrmBuilder) execStatement(statement string, bindings []any) (*contracts
 
 	affected, err := result.RowsAffected()
 	if err != nil {
-		r.trace(begin, statement, bindings, -1, err)
+		r.trace(begin, statement, prepared, -1, err)
 		end(statement, r.statementTable(), -1, err)
 
 		return nil, err
 	}
 
-	r.trace(begin, statement, bindings, affected, nil)
+	r.trace(begin, statement, prepared, affected, nil)
 	end(statement, r.statementTable(), affected, nil)
 
 	return &contractsdb.Result{RowsAffected: affected}, nil
@@ -392,14 +404,14 @@ func (r *OrmBuilder) scanRows(rows *sql.Rows, dest any) (int, error) {
 // BelongsToMany::hydratePivotRelation migrates them off each returned model.
 func (r *OrmBuilder) scanStreamedRow(rows *sql.Rows, columns []string, dest any) error {
 	if cfg := r.pivotRead(); cfg == nil || cfg.plan == nil {
-		return rowscan.Row(rows, columns, dest, rowMapper)
+		return rowscan.Row(rows, columns, dest, rowMapper, r.readTimezone())
 	}
 
 	row, err := scanRowMap(rows, columns)
 	if err != nil {
 		return err
 	}
-	if err := scanRow(row, dest); err != nil {
+	if err := r.scanRow(row, dest); err != nil {
 		return err
 	}
 

@@ -305,6 +305,7 @@ func (r *DB) BeginTransaction() (contractsdb.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
+	txBuilder.timezone = func() string { return conn.Timezone(true) }
 
 	tx := newTx(r.ctx, r.config, r.driver, r.logger, nil, conn, txBuilder, &[]TxLog{}, inst, r.versionSource())
 	tx.state = r.transactionState()
@@ -853,7 +854,9 @@ func (r *Tx) Table(name string) contractsdb.Query {
 
 	if r.txBuilder != nil {
 		builder := r.transactionalBuilder()
-		return NewQuery(ctx, builder, builder, r.queryGrammar, r.driverName, r.logger, name, r.txLogs, r.components)
+		q := NewQuery(ctx, builder, builder, r.queryGrammar, r.driverName, r.logger, name, r.txLogs, r.components)
+		q.timezone = r.readTimezoneFunc
+		return q
 	}
 
 	readBuilder, err := r.readBuilder()
@@ -868,7 +871,9 @@ func (r *Tx) Table(name string) contractsdb.Query {
 		return nil
 	}
 
-	return NewQuery(ctx, readBuilder, writeBuilder, r.queryGrammar, r.driverName, r.logger, name, nil, r.components)
+	q := NewQuery(ctx, readBuilder, writeBuilder, r.queryGrammar, r.driverName, r.logger, name, nil, r.components)
+	q.timezone = r.readTimezoneFunc
+	return q
 }
 
 func (r *Tx) Update(sql string, args ...any) (*contractsdb.Result, error) {
@@ -943,7 +948,7 @@ func (r *Tx) writeBuilder() (contractsdb.CommonBuilder, error) {
 
 func (r *Tx) rawBuilder(writer bool) (contractsdb.CommonBuilder, error) {
 	if r.pinned != nil {
-		return &connectionBuilder{Conn: r.pinned.connection, lease: r.pinned}, nil
+		return &connectionBuilder{Conn: r.pinned.connection, lease: r.pinned, timezone: r.timezoneFunc(true)}, nil
 	}
 	conn, inst := r.currentConnection()
 	if conn == nil {
@@ -957,8 +962,24 @@ func (r *Tx) rawBuilder(writer bool) (contractsdb.CommonBuilder, error) {
 	if err != nil {
 		return nil, err
 	}
+	builder.timezone = func() string { return conn.Timezone(writer) }
 	if inst != nil {
 		return instrumentationdatabase.WrapBuilder(builder, inst), nil
 	}
 	return builder, nil
+}
+
+func (r *Tx) timezoneFunc(writer bool) func() string {
+	return func() string {
+		conn, _ := r.currentConnection()
+		return conn.Timezone(writer)
+	}
+}
+
+func (r *Tx) readTimezoneFunc(useWriter bool) string {
+	if r.txBuilder != nil || r.pinned != nil || r.state.useWriter() {
+		useWriter = true
+	}
+	conn, _ := r.currentConnection()
+	return conn.Timezone(useWriter)
 }

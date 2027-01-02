@@ -967,7 +967,7 @@ func (r *OrmBuilder) pageInto(dest any) ([]map[string]any, error) {
 
 		if elementType.Kind() == reflect.Pointer {
 			element := reflect.New(elementType.Elem())
-			if err := scanRow(row, element.Interface()); err != nil {
+			if err := r.scanRow(row, element.Interface()); err != nil {
 				return nil, err
 			}
 			if err := r.hydratePivotRow(row, element); err != nil {
@@ -980,7 +980,7 @@ func (r *OrmBuilder) pageInto(dest any) ([]map[string]any, error) {
 		}
 
 		element := reflect.New(elementType).Elem()
-		if err := scanRow(row, element.Addr().Interface()); err != nil {
+		if err := r.scanRow(row, element.Addr().Interface()); err != nil {
 			return nil, err
 		}
 		if err := r.hydratePivotRow(row, element); err != nil {
@@ -3301,10 +3301,16 @@ func (r *OrmBuilder) assignCursorRowsWithPivot(dest any, items []map[string]any)
 
 	elementType := target.Elem().Type().Elem()
 	slice := reflect.MakeSlice(target.Elem().Type(), 0, len(items))
+	scanItem := func(row map[string]any, dest any) error {
+		if r == nil {
+			return rowscan.Map(row, dest, rowMapper)
+		}
+		return r.scanRow(row, dest)
+	}
 	for _, item := range items {
 		if elementType.Kind() == reflect.Pointer {
 			element := reflect.New(elementType.Elem())
-			if err := scanRow(item, element.Interface()); err != nil {
+			if err := scanItem(item, element.Interface()); err != nil {
 				return err
 			}
 			if r != nil {
@@ -3319,7 +3325,7 @@ func (r *OrmBuilder) assignCursorRowsWithPivot(dest any, items []map[string]any)
 		}
 
 		element := reflect.New(elementType).Elem()
-		if err := scanRow(item, element.Addr().Interface()); err != nil {
+		if err := scanItem(item, element.Addr().Interface()); err != nil {
 			return err
 		}
 		if r != nil {

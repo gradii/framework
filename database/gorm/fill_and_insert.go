@@ -9,6 +9,7 @@ import (
 
 	contractsdb "github.com/gradii/framework/contracts/database/db"
 	contractsorm "github.com/gradii/framework/contracts/database/orm"
+	rowscan "github.com/gradii/framework/database/internal/scan"
 	querybuilder "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/errors"
 	"github.com/gradii/framework/support/carbon"
@@ -148,11 +149,12 @@ type fillInsertGetIdConnection struct {
 }
 
 func (c *fillInsertGetIdConnection) Insert(statement string, values []any, _ string) error {
+	prepared := rowscan.PrepareBindings(values)
 	ctx, end := c.query.startStatementSpan(resolverModeWrite)
 	begin := carbon.Now()
-	result, err := c.pool.ExecContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, c.query.dbConfig.Driver, len(values)), values...)
+	result, err := c.pool.ExecContext(ctx, querybuilder.ReplacePlaceholdersForBindings(statement, c.query.dbConfig.Driver, len(prepared)), prepared...)
 	if err != nil {
-		c.query.trace(begin, statement, values, -1, err)
+		c.query.trace(begin, statement, prepared, -1, err)
 		end(statement, c.query.statementTable(), -1, err)
 		return err
 	}
@@ -162,7 +164,7 @@ func (c *fillInsertGetIdConnection) Insert(statement string, values []any, _ str
 	if affected, affErr := result.RowsAffected(); affErr == nil {
 		rows = affected
 	}
-	c.query.trace(begin, statement, values, rows, idErr)
+	c.query.trace(begin, statement, prepared, rows, idErr)
 	end(statement, c.query.statementTable(), rows, idErr)
 	return nil
 }

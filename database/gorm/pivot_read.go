@@ -3,6 +3,8 @@ package gorm
 import (
 	"reflect"
 	"strings"
+
+	rowscan "github.com/gradii/framework/database/internal/scan"
 )
 
 // This file completes Laravel's many-to-many read shape next to applyPivotReadSelect:
@@ -42,8 +44,12 @@ func (r *OrmBuilder) hydratePivotRow(row map[string]any, dest reflect.Value) err
 	}
 
 	data := make(map[string]any, len(cfg.plan.extraColumns)+2)
+	zone := r.readTimezone()
 	for key, value := range row {
 		if column, ok := strings.CutPrefix(key, "pivot_"); ok {
+			if field, mapped := cfg.plan.fieldByColumn[column]; mapped && rowscan.IsTimestampType(field.FieldType) {
+				value = rowscan.FromDatabase(value, zone)
+			}
 			data[column] = value
 		}
 	}

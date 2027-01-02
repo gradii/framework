@@ -8,6 +8,7 @@ import (
 
 	"github.com/gradii/framework/contracts/database/db"
 	databasedriver "github.com/gradii/framework/database/driver"
+	rowscan "github.com/gradii/framework/database/internal/scan"
 	"github.com/gradii/framework/errors"
 	"github.com/jmoiron/sqlx"
 )
@@ -126,7 +127,8 @@ func (r *writeConnection) close(discard bool) error {
 
 type connectionBuilder struct {
 	*sqlx.Conn
-	lease *leasedConnectionState
+	lease    *leasedConnectionState
+	timezone func() string
 }
 
 func (b *connectionBuilder) ready() error {
@@ -144,31 +146,25 @@ func (b *connectionBuilder) ExecContext(ctx context.Context, statement string, a
 	if err := b.ready(); err != nil {
 		return nil, err
 	}
-	return b.Conn.ExecContext(ctx, statement, args...)
+	return b.Conn.ExecContext(ctx, statement, rowscan.PrepareBindings(args)...)
 }
 func (b *connectionBuilder) QueryxContext(ctx context.Context, statement string, args ...any) (*sqlx.Rows, error) {
 	if err := b.ready(); err != nil {
 		return nil, err
 	}
-	return b.Conn.QueryxContext(ctx, statement, args...)
+	return b.Conn.QueryxContext(ctx, statement, rowscan.PrepareBindings(args)...)
 }
 func (b *connectionBuilder) GetContext(ctx context.Context, dest any, statement string, args ...any) error {
 	if err := b.ready(); err != nil {
 		return err
 	}
-	if target, ok := dest.(*map[string]any); ok {
-		return getMap(ctx, b, target, statement, args...)
-	}
-	return b.Conn.GetContext(ctx, dest, statement, args...)
+	return getDest(ctx, b.Conn, dest, statement, b.timezone, args...)
 }
 func (b *connectionBuilder) SelectContext(ctx context.Context, dest any, statement string, args ...any) error {
 	if err := b.ready(); err != nil {
 		return err
 	}
-	if target, ok := dest.(*[]map[string]any); ok {
-		return selectMaps(ctx, b, target, statement, args...)
-	}
-	return b.Conn.SelectContext(ctx, dest, statement, args...)
+	return selectDest(ctx, b.Conn, dest, statement, b.timezone, args...)
 }
 func (r *Tx) beginPinnedTransaction() (db.Tx, error) {
 	r.pinned.mu.Lock()
@@ -191,7 +187,7 @@ func (r *Tx) beginPinnedTransaction() (db.Tx, error) {
 		if err != nil {
 			return nil, err
 		}
-		builder = &TxBuilder{Tx: tx}
+		builder = &TxBuilder{Tx: tx, timezone: r.timezoneFunc(true)}
 		sqlTx = tx.Tx
 	}
 	child := *r

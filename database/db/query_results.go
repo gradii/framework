@@ -19,6 +19,17 @@ func (r *Query) resolveReader() {
 	}
 }
 
+func (r *Query) readTimezone() string {
+	if r.timezone == nil {
+		return carbon.UTC
+	}
+	zone := r.timezone(r.builder.State().UseWritePdo || r.builder.State().Lock != nil)
+	if zone == "" {
+		return carbon.UTC
+	}
+	return zone
+}
+
 func (r *Query) onceWithColumns(columns []any, callback func() error) error {
 	original := r.builder.Selects()
 	if original == nil {
@@ -131,7 +142,7 @@ func (r *Query) SoleValue(column string, dest any) error {
 		case 0:
 			return errors.QueryRecordsNotFound
 		case 1:
-			return assignPluckValue(target.Elem(), extractColumnFromRow(rows[0], column))
+			return assignPluckValue(target.Elem(), extractColumnFromRow(rows[0], column), r.readTimezone())
 		default:
 			return errors.QueryMultipleRecordsFound.Args(len(rows))
 		}
@@ -224,7 +235,7 @@ func (r *Query) lazy(size uint64, columns []string, byID, descending bool) db.Ro
 				return
 			}
 			for _, row := range rows {
-				if !yield(NewRow(row, nil), nil) {
+				if !yield(newTimezoneRow(row, nil, r.readTimezone()), nil) {
 					return
 				}
 			}

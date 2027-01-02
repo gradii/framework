@@ -912,7 +912,7 @@ func (r *OrmBuilder) runMany2ManyQueryCompiled(child *OrmBuilder, desc *relation
 		}
 
 		element := reflect.New(relatedType)
-		if err := scanRow(row, element.Interface()); err != nil {
+		if err := child.scanRow(row, element.Interface()); err != nil {
 			return nil, nil, nil, err
 		}
 		if err := child.hydratePivotRow(row, element); err != nil {
@@ -1249,7 +1249,7 @@ func (r *OrmBuilder) runThroughQueryCompiled(child *OrmBuilder, desc *relationDe
 		}
 
 		element := reflect.New(relatedType)
-		if err := scanRow(row, element.Interface()); err != nil {
+		if err := child.scanRow(row, element.Interface()); err != nil {
 			return nil, nil, nil, err
 		}
 
